@@ -29,12 +29,12 @@ files. A version with a hyphen (`0.1.0-rc.1`) becomes a **pre-release**.
 
 The checks run by themselves, but GitHub still lets a failing pull request be
 merged until a rule says otherwise. Set it once, in the repository's
-**Settings → Rules → Rulesets → New branch ruleset**: set *Enforcement status*
-to *Active*, target the default branch, tick **Require status checks to pass**
-and add `All checks passed`.
+**Settings → Rules → Rulesets → New ruleset → New branch ruleset**: set
+*Enforcement status* to *Active*, target the default branch, tick **Require
+status checks to pass** and add `All checks passed`.
 
-The rule also rejects a direct push to `main`, including the last command
-below: push a branch and open a pull request instead.
+The rule also rejects a direct push of a commit that has not passed, such as the
+last command below: push a branch and open a pull request instead.
 
 ## From your own copy of the files
 
