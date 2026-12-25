@@ -8,22 +8,43 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 
 use crate::i18n::{ExcelLang, Lang};
 
 /// Modalities that produce rows. An empty modality is accepted too.
 pub const XRAY_MODALITIES: [&str; 9] = ["DX", "CR", "RF", "XA", "MG", "DR", "PX", "IO", "OP"];
 
-/// dGy·cm² → Gy·m² (DICOM tag 0018,115E is defined in dGy·cm²).
+/// dGy·cm² → Gy·m².
 pub const DOSE_CONVERSION: f64 = 1e-5;
 
-/// Raw values at or above this are taken to be in dGy·cm²; below it, the
-/// original script assumes the vendor already wrote Gy·m².
-pub const DOSE_UNIT_THRESHOLD: f64 = 0.1;
+/// Unit of the Image and Fluoroscopy Area Dose Product (0018,115E) in the files
+/// being read. The workbook always shows Gy·m².
+///
+/// DICOM defines dGy·cm². The original script guessed per value (0.1 and above:
+/// dGy·cm², below: Gy·m²), which turns a small dGy·cm² exposure into one
+/// 100 000 times too large. The unit is now chosen, never guessed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, clap::ValueEnum)]
+pub enum DapUnit {
+    /// What the DICOM standard defines.
+    #[default]
+    #[serde(rename = "dgycm2")]
+    #[value(name = "dgycm2")]
+    DGyCm2,
+    /// Some devices write the converted value.
+    #[serde(rename = "gym2")]
+    #[value(name = "gym2")]
+    GyM2,
+}
 
-/// Below [`DOSE_UNIT_THRESHOLD`] but above this, a value is implausible as
-/// Gy·m² and plausible as dGy·cm² (small extremity or neonatal exams).
-pub const DOSE_AMBIGUOUS_FLOOR: f64 = 1e-3;
+impl DapUnit {
+    pub fn symbol(self) -> &'static str {
+        match self {
+            DapUnit::DGyCm2 => "dGy·cm²",
+            DapUnit::GyM2 => "Gy·m²",
+        }
+    }
+}
 
 pub const AGE_LABELS: [&str; 4] = ["0 - 1", "1 - 16", "16 - 60", "> 60"];
 
@@ -369,20 +390,28 @@ pub fn parse_dose(raw: &str) -> Option<f64> {
     raw.trim().parse::<f64>().ok()
 }
 
-/// Raw DICOM dose → `X.XXe-XX Gy.m2`, or empty when it is not a number.
-pub fn format_dose(raw: &str) -> String {
-    let Some(mut value) = parse_dose(raw) else {
+/// Raw dose-area product → `X.XXe-XX Gy.m2`, or empty when it is not a number.
+pub fn format_dose(raw: &str, unit: DapUnit) -> String {
+    let Some(value) = parse_dose(raw) else {
         return String::new();
     };
-    if value >= DOSE_UNIT_THRESHOLD {
-        value *= DOSE_CONVERSION;
-    }
-    format!("{} Gy.m2", python_exponential(value))
+    let gy_m2 = match unit {
+        DapUnit::DGyCm2 => value * DOSE_CONVERSION,
+        DapUnit::GyM2 => value,
+    };
+    format!("{} Gy.m2", python_exponential(gy_m2))
 }
 
-/// True when the magnitude rule had to guess and could plausibly be wrong.
-pub fn dose_is_ambiguous(raw: &str) -> bool {
-    parse_dose(raw).is_some_and(|v| (DOSE_AMBIGUOUS_FLOOR..DOSE_UNIT_THRESHOLD).contains(&v))
+/// A value that an X-ray exam can hardly give in `unit`: the unit is probably
+/// wrong, or the device wrote nonsense. The workbook highlights such cells.
+pub fn dose_is_suspicious(raw: &str, unit: DapUnit) -> bool {
+    let plausible = match unit {
+        // Under 0.1 mGy·cm²: the device probably writes Gy·m².
+        DapUnit::DGyCm2 => 1e-3..1e6,
+        // 100 Gy·cm² or more: the device probably writes dGy·cm².
+        DapUnit::GyM2 => 1e-8..1e-2,
+    };
+    parse_dose(raw).is_some_and(|value| !plausible.contains(&value))
 }
 
 #[cfg(test)]
@@ -492,33 +521,52 @@ mod tests {
 
     /// Expected strings were produced by CPython's `f"{v:.2e}"`.
     #[test]
-    fn dose_matches_python() {
-        for (raw, expected) in [
-            ("1.5", "1.50e-05 Gy.m2"),
-            ("0.1", "1.00e-06 Gy.m2"),
-            ("0.0999", "9.99e-02 Gy.m2"),
-            ("12345", "1.23e-01 Gy.m2"),
-            ("0.0000123", "1.23e-05 Gy.m2"),
-            ("0", "0.00e+00 Gy.m2"),
-            ("-1", "-1.00e+00 Gy.m2"),
-            ("2000000", "2.00e+01 Gy.m2"),
-            ("1e300", "1.00e+295 Gy.m2"),
-            (" 3.25 ", "3.25e-05 Gy.m2"),
-            ("nan", "nan Gy.m2"),
-            ("", ""),
-            ("abc", ""),
-            ("1.5\\2.0", ""),
+    fn dose_is_read_in_the_chosen_unit() {
+        use DapUnit::{DGyCm2, GyM2};
+        for (raw, unit, expected) in [
+            ("1.5", DGyCm2, "1.50e-05 Gy.m2"),
+            // The original script read these two as already being in Gy·m².
+            ("0.0999", DGyCm2, "9.99e-07 Gy.m2"),
+            ("0.05", DGyCm2, "5.00e-07 Gy.m2"),
+            ("0.1", DGyCm2, "1.00e-06 Gy.m2"),
+            ("12345", DGyCm2, "1.23e-01 Gy.m2"),
+            (" 3.25 ", DGyCm2, "3.25e-05 Gy.m2"),
+            ("1e300", DGyCm2, "1.00e+295 Gy.m2"),
+            ("-1", DGyCm2, "-1.00e-05 Gy.m2"),
+            ("0.0000123", GyM2, "1.23e-05 Gy.m2"),
+            ("1.5", GyM2, "1.50e+00 Gy.m2"),
+            ("0", GyM2, "0.00e+00 Gy.m2"),
+            ("nan", DGyCm2, "nan Gy.m2"),
+            ("", DGyCm2, ""),
+            ("abc", GyM2, ""),
+            ("1.5\\2.0", DGyCm2, ""),
         ] {
-            assert_eq!(format_dose(raw), expected, "raw = {raw:?}");
+            assert_eq!(format_dose(raw, unit), expected, "{raw:?} {unit:?}");
         }
     }
 
     #[test]
-    fn ambiguous_dose_window() {
-        assert!(dose_is_ambiguous("0.05"));
-        assert!(dose_is_ambiguous("0.001"));
-        assert!(!dose_is_ambiguous("0.1"));
-        assert!(!dose_is_ambiguous("0.00002"));
-        assert!(!dose_is_ambiguous("x"));
+    fn suspicious_doses_depend_on_the_unit() {
+        use DapUnit::{DGyCm2, GyM2};
+        // What a Gy·m² device writes, read as dGy·cm².
+        assert!(dose_is_suspicious("0.000015", DGyCm2));
+        assert!(!dose_is_suspicious("0.000015", GyM2));
+        // What a dGy·cm² device writes, read as Gy·m².
+        for raw in ["1.5", "0.05"] {
+            assert!(!dose_is_suspicious(raw, DGyCm2), "{raw}");
+            assert!(dose_is_suspicious(raw, GyM2), "{raw}");
+        }
+        for unit in [DGyCm2, GyM2] {
+            for raw in ["0", "-3.5", "nan", "inf"] {
+                assert!(dose_is_suspicious(raw, unit), "{raw} {unit:?}");
+            }
+            assert!(!dose_is_suspicious("", unit));
+            assert!(!dose_is_suspicious("abc", unit));
+        }
+        // The limits.
+        assert!(!dose_is_suspicious("0.001", DGyCm2));
+        assert!(dose_is_suspicious("0.000999", DGyCm2));
+        assert!(!dose_is_suspicious("0.00999", GyM2));
+        assert!(dose_is_suspicious("0.01", GyM2));
     }
 }

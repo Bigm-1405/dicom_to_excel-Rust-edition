@@ -1024,7 +1024,7 @@ dependencies = [
 
 [[package]]
 name = "dicom_to_excel"
-version = "0.1.0-rc.1"
+version = "0.1.0-rc.2"
 dependencies = [
  "calamine",
  "clap",
@@ -1045,6 +1045,7 @@ dependencies = [
  "tempfile",
  "winit",
  "winresource",
+ "zip",
 ]
 
 [[package]]

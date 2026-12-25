@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::Context;
 
 use crate::debug_dump::{DebugDump, debug_dump};
+use crate::domain::DapUnit;
 use crate::excel::{SaveError, SaveOutcome, build_workbook, save_workbook};
 use crate::i18n::ExcelLang;
 use crate::scan::{Cancelled, ScanProgress, ScanResult, StudyRecord, scan};
@@ -87,13 +88,14 @@ pub fn spawn_scan(root: PathBuf, debug_count: Option<u32>, ctx: Context) -> Job 
 pub fn spawn_export(
     records: Vec<StudyRecord>,
     excel: ExcelLang,
+    unit: DapUnit,
     target: PathBuf,
     ctx: Context,
 ) -> Job {
     let (tx, rx) = channel();
     thread::spawn(move || {
         let refs: Vec<&StudyRecord> = records.iter().collect();
-        let outcome = build_workbook(&refs, excel)
+        let outcome = build_workbook(&refs, excel, unit)
             .map_err(|e| ExportError::Build(e.to_string()))
             .and_then(|bytes| save_workbook(&bytes, &target).map_err(ExportError::Save));
         let rows = refs.len();

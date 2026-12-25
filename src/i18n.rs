@@ -6,6 +6,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::domain::DapUnit;
+
 /// A supported language. Italian is the default everywhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -51,6 +53,13 @@ pub struct ExcelText {
     pub col_type: &'static str,
     pub summary_title: &'static str,
     pub total: &'static str,
+    pub sheet_notes: &'static str,
+    pub notes_title: &'static str,
+    pub note_not_medical: &'static str,
+    pub note_unit_dgycm2: &'static str,
+    pub note_unit_gym2: &'static str,
+    pub note_first_image: &'static str,
+    pub note_entrance: &'static str,
 }
 
 const EXCEL_IT: ExcelText = ExcelText {
@@ -58,11 +67,18 @@ const EXCEL_IT: ExcelText = ExcelText {
     sheet_summary: "Riepilogo Mensile",
     title_archive: "ARCHIVIO ESAMI RX",
     group_age: "ETA'",
-    group_dose: "DOSE DAP",
+    group_dose: "DOSE DAP (vedi Note)",
     col_date: "DATA ESAME",
     col_type: "TIPO ESAME",
     summary_title: "RIEPILOGO MENSILE ESAMI",
     total: "TOTALE",
+    sheet_notes: "Note",
+    notes_title: "NOTE: LEGGERE PRIMA DI USARE I DATI",
+    note_not_medical: "Questo programma non è un dispositivo medico e non è approvato per diagnosi, trattamenti o decisioni cliniche. Prima di usare un valore, controllarlo sulla console dell'apparecchio.",
+    note_unit_dgycm2: "Dose: il prodotto dose-area del tag DICOM (0018,115E) è stato letto in dGy·cm², come previsto dallo standard, e convertito in Gy·m² (× 0,00001). Se l'apparecchio scrive già in Gy·m², i valori di questo file sono 100 000 volte troppo bassi: esportare di nuovo scegliendo Gy·m².",
+    note_unit_gym2: "Dose: il prodotto dose-area del tag DICOM (0018,115E) è stato letto come già espresso in Gy·m², senza conversione, per scelta di chi ha esportato. Lo standard DICOM prevede dGy·cm²: se l'apparecchio segue lo standard, i valori di questo file sono 100 000 volte troppo alti.",
+    note_first_image: "Per ogni studio è riportata la dose della prima immagine che la contiene, non la somma delle immagini.",
+    note_entrance: "La dose di ingresso (Entrance Dose) non è un prodotto dose-area e non è riportata.",
 };
 
 const EXCEL_EN: ExcelText = ExcelText {
@@ -70,11 +86,18 @@ const EXCEL_EN: ExcelText = ExcelText {
     sheet_summary: "Monthly Summary",
     title_archive: "X-RAY EXAM ARCHIVE",
     group_age: "AGE",
-    group_dose: "DAP DOSE",
+    group_dose: "DAP DOSE (see Notes)",
     col_date: "EXAM DATE",
     col_type: "EXAM TYPE",
     summary_title: "MONTHLY EXAM SUMMARY",
     total: "TOTAL",
+    sheet_notes: "Notes",
+    notes_title: "NOTES: READ BEFORE USING THE DATA",
+    note_not_medical: "This program is not a medical device and is not approved for diagnosis, treatment or clinical decisions. Check a value on the device console before using it.",
+    note_unit_dgycm2: "Dose: the dose-area product in DICOM tag (0018,115E) was read as dGy·cm², as the standard defines it, and converted to Gy·m² (× 0.00001). If your device already writes Gy·m², the values in this file are 100,000 times too low: export again with Gy·m² selected.",
+    note_unit_gym2: "Dose: the dose-area product in DICOM tag (0018,115E) was read as already being in Gy·m², with no conversion, as chosen by whoever exported. The DICOM standard defines dGy·cm²: if your device follows it, the values in this file are 100,000 times too high.",
+    note_first_image: "Each study shows the dose of its first image that has one, not the sum of its images.",
+    note_entrance: "An entrance dose is not a dose-area product and is not reported.",
 };
 
 impl ExcelLang {
@@ -82,6 +105,42 @@ impl ExcelLang {
         match self.0 {
             Lang::It => &EXCEL_IT,
             Lang::En => &EXCEL_EN,
+        }
+    }
+
+    pub fn note_multiple_doses(self, n: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Studi le cui immagini riportano dosi diverse (qui ne compare una sola): {n}."
+            ),
+            Lang::En => {
+                format!("Studies whose images carry different doses (only one is shown here): {n}.")
+            }
+        }
+    }
+
+    pub fn note_entrance_only(self, n: usize) -> String {
+        match self.0 {
+            Lang::It => format!("Studi con la sola dose di ingresso, lasciati senza dose: {n}."),
+            Lang::En => format!("Studies with only an entrance dose, left without a dose: {n}."),
+        }
+    }
+
+    pub fn note_suspicious_doses(self, n: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Celle di dose evidenziate in giallo, implausibili in questa unità e da controllare: {n}."
+            ),
+            Lang::En => format!(
+                "Dose cells highlighted in yellow, implausible in this unit and to be checked: {n}."
+            ),
+        }
+    }
+
+    pub fn note_created_with(self, version: &str) -> String {
+        match self.0 {
+            Lang::It => format!("Creato con DICOM to Excel, edizione Rust {version}."),
+            Lang::En => format!("Created with DICOM to Excel, Rust edition {version}."),
         }
     }
 }
@@ -136,6 +195,10 @@ ui_strings! {
     debug_hint:
         "Durante la scansione mostra i tag dei primi N file DICOM",
         "While scanning, list the tags of the first N DICOM files";
+    dap_unit_label: "DAP nei file DICOM:", "DAP in the DICOM files:";
+    dap_unit_hint:
+        "Unità in cui l'apparecchio scrive il tag (0018,115E). Lo standard DICOM prevede dGy·cm²; alcuni apparecchi scrivono già in Gy·m². Il file Excel è sempre in Gy·m².",
+        "Unit in which the device writes tag (0018,115E). The DICOM standard is dGy·cm²; some devices already write Gy·m². The workbook is always in Gy·m².";
 
     export_excel: "Esporta Excel", "Export Excel";
     cancel: "Annulla", "Cancel";
@@ -221,6 +284,9 @@ ui_strings! {
     cli_help_debug_count: "Numero di file per --debug", "Number of files for --debug";
     cli_help_ui_lang: "Lingua dell'interfaccia", "Interface language";
     cli_help_excel_lang: "Lingua del file Excel", "Excel workbook language";
+    cli_help_dap_unit:
+        "Unità del DAP nei file DICOM: dgycm2 (standard, predefinita) o gym2",
+        "Unit of the DAP in the DICOM files: dgycm2 (standard, default) or gym2";
     cli_help_gui: "Apre l'interfaccia grafica", "Open the graphical interface";
     cli_help_licenses: "Mostra le licenze ed esce", "Print the licenses and exit";
     about_licenses: "Licenze", "Licenses";
@@ -269,10 +335,12 @@ impl UiLang {
     pub fn progress(self, done: u64, total: u64, studies: usize, skipped: u64) -> String {
         match self.0 {
             Lang::It => {
-                format!("{done}/{total} file, {studies} studi, {skipped} non RX esclusi")
+                format!("{done}/{total} file, {studies} studi, {skipped} file non RX esclusi")
             }
             Lang::En => {
-                format!("{done}/{total} files, {studies} studies, {skipped} non-X-ray skipped")
+                format!(
+                    "{done}/{total} files, {studies} studies, {skipped} non-X-ray files skipped"
+                )
             }
         }
     }
@@ -287,10 +355,10 @@ impl UiLang {
     pub fn scan_done(self, files: u64, studies: usize, skipped: u64, secs: f64) -> String {
         match self.0 {
             Lang::It => format!(
-                "Scansione completata: {files} file | {studies} studi | {skipped} non RX esclusi | {secs:.1}s"
+                "Scansione completata: {files} file | {studies} studi | {skipped} file non RX esclusi | {secs:.1}s"
             ),
             Lang::En => format!(
-                "Scan done: {files} files | {studies} studies | {skipped} non-X-ray skipped | {secs:.1}s"
+                "Scan done: {files} files | {studies} studies | {skipped} non-X-ray files skipped | {secs:.1}s"
             ),
         }
     }
@@ -451,37 +519,56 @@ impl UiLang {
         }
     }
 
-    pub fn warn_entrance_dose(self, n: usize) -> String {
+    pub fn warn_entrance_only(self, n: usize) -> String {
         match self.0 {
             Lang::It => format!(
-                "Studi la cui dose viene da un tag Entrance Dose (NON è un prodotto dose-area): {n}."
+                "Studi con la sola dose di ingresso (Entrance Dose): {n}. Non è un prodotto dose-area, quindi la dose resta vuota."
             ),
             Lang::En => format!(
-                "Studies whose dose comes from an Entrance Dose tag (NOT a dose-area product): {n}."
+                "Studies with only an entrance dose: {n}. It is not a dose-area product, so their dose is left empty."
             ),
         }
     }
 
-    pub fn warn_ambiguous_dose(self, n: usize) -> String {
-        match self.0 {
-            Lang::It => format!(
-                "Studi con dose grezza tra 0.001 e 0.1, letta come già in Gy·m² (regola originale): {n}. Se l'apparecchio scrive in dGy·cm², il valore è 100 000 volte troppo alto. Verificare."
+    pub fn warn_suspicious_dose(self, n: usize, unit: DapUnit) -> String {
+        let read_as = unit.symbol();
+        match (self.0, unit) {
+            (Lang::It, DapUnit::DGyCm2) => format!(
+                "Studi con un DAP implausibile se letto in {read_as}: {n}. Se l'apparecchio scrive già in Gy·m², scegliere quell'unità. Controllare sulla console."
             ),
-            Lang::En => format!(
-                "Studies with a raw dose between 0.001 and 0.1, read as already being in Gy·m² (original rule): {n}. If your device writes dGy·cm², the value is 100,000× too high. Please verify."
+            (Lang::It, DapUnit::GyM2) => format!(
+                "Studi con un DAP implausibile se letto in {read_as}: {n}. Se l'apparecchio scrive in dGy·cm² (standard DICOM), scegliere quell'unità. Controllare sulla console."
+            ),
+            (Lang::En, DapUnit::DGyCm2) => format!(
+                "Studies with a DAP that is implausible read as {read_as}: {n}. If your device already writes Gy·m², choose that unit. Check on the console."
+            ),
+            (Lang::En, DapUnit::GyM2) => format!(
+                "Studies with a DAP that is implausible read as {read_as}: {n}. If your device writes dGy·cm² (the DICOM standard), choose that unit. Check on the console."
             ),
         }
     }
 
     // ── CLI-only ─────────────────────────────────────────────────────
 
+    pub fn cli_dap_unit(self, unit: DapUnit) -> String {
+        let read_as = unit.symbol();
+        match self.0 {
+            Lang::It => {
+                format!("DAP nei file letto in {read_as}. Si cambia con --dap-unit dgycm2|gym2.")
+            }
+            Lang::En => {
+                format!("DAP in the files read as {read_as}. Change with --dap-unit dgycm2|gym2.")
+            }
+        }
+    }
+
     pub fn cli_progress(self, files: u64, studies: usize, skipped: u64) -> String {
         match self.0 {
             Lang::It => {
-                format!("  … {files} file, {studies} studi, {skipped} non RX esclusi")
+                format!("  … {files} file, {studies} studi, {skipped} file non RX esclusi")
             }
             Lang::En => {
-                format!("  … {files} files, {studies} studies, {skipped} non-X-ray skipped")
+                format!("  … {files} files, {studies} studies, {skipped} non-X-ray files skipped")
             }
         }
     }

@@ -14,9 +14,18 @@ checkout of it.
         --reference ../dicom_to_excel/dicom_to_excel.py \
         --binary target/release/dicom_to_excel --seeds 20
 
-Two deliberate differences are neutralised on the Python side, both of them
-places where the original depends on chance: os.walk order (sorted here, as the
-Rust version does) and pandas' unstable sort of same-day rows (made stable).
+Two places where the original depends on chance are neutralised on the Python
+side: os.walk order (sorted here, as the Rust version does) and pandas'
+unstable sort of same-day rows (made stable).
+
+The Rust version also differs on purpose in the dose column, and the reference is
+adjusted to the same rules so that everything else must still match:
+
+  * the dose-area product is read in one chosen unit (--dap-unit), never
+    guessed from its size;
+  * an entrance dose is not put in the dose column;
+  * implausible dose cells are highlighted, the column header points to a third
+    sheet of notes, and that sheet exists only in the Rust workbook.
 """
 
 from __future__ import annotations
@@ -27,6 +36,7 @@ import importlib.util
 import io
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -269,6 +279,39 @@ def load_reference(path: Path):
     return module
 
 
+NOTES_SHEET = "Note"
+DOSE_HEADER = "DOSE DAP (vedi Note)"
+HIGHLIGHT = "FFE699"
+
+
+def drop_entrance_dose(reference) -> None:
+    """Make the reference look at the dose-area product only."""
+    original = reference._tag
+    entrance = {(0x0040, 0x8302), (0x0040, 0x0302)}
+
+    def tag(ds, *tags, default=""):
+        return original(ds, *(t for t in tags if t not in entrance), default=default)
+
+    reference._tag = tag
+
+
+def dose_formatter(unit: str, suspicious: dict[str, set[bool]]):
+    """The reference's format_dose with a chosen unit; records, for each output,
+    whether the Rust version should highlight it."""
+    low, high = (1e-3, 1e6) if unit == "dgycm2" else (1e-8, 1e-2)
+
+    def format_dose(raw):
+        try:
+            value = float(raw)
+        except (ValueError, TypeError):
+            return ""
+        text = f"{value * (1e-5 if unit == 'dgycm2' else 1):.2e} Gy.m2"
+        suspicious.setdefault(text, set()).add(not low <= value < high)
+        return text
+
+    return format_dose
+
+
 def rgb(color) -> str | None:
     value = getattr(color, "rgb", None)
     return value[-6:] if isinstance(value, str) else None
@@ -292,12 +335,16 @@ def widths(sheet) -> dict[int, float]:
     return out
 
 
-def compare(expected_path: Path, actual_path: Path) -> list[str]:
+def compare(expected_path: Path, actual_path: Path,
+            suspicious: dict[str, set[bool]]) -> list[str]:
     expected = openpyxl.load_workbook(expected_path)
     actual = openpyxl.load_workbook(actual_path)
     problems: list[str] = []
-    if expected.sheetnames != actual.sheetnames:
-        return [f"sheets: {expected.sheetnames} != {actual.sheetnames}"]
+    if expected.sheetnames + [NOTES_SHEET] != actual.sheetnames:
+        return [f"sheets: {expected.sheetnames} + notes != {actual.sheetnames}"]
+    highlighted = 0
+    archive = expected.sheetnames[0]
+    expected[archive]["G1"].value = DOSE_HEADER
     for name in expected.sheetnames:
         a, b = expected[name], actual[name]
         merged_a = sorted(str(r) for r in a.merged_cells.ranges)
@@ -328,10 +375,24 @@ def compare(expected_path: Path, actual_path: Path) -> list[str]:
                 left, right = a.cell(row, column), b.cell(row, column)
                 if left.value != right.value:
                     problems.append(f"{name} {left.coordinate}: {left.value!r} != {right.value!r}")
+                elif name == archive and column == 7 and row >= 3:
+                    # The same style apart from the fill, which marks doubt.
+                    plain, marked = style_of(left), style_of(right)
+                    fill = marked[3]
+                    highlighted += fill == HIGHLIGHT
+                    wanted = suspicious.get(right.value, {False})
+                    if plain[:3] + plain[4:] != marked[:3] + marked[4:]:
+                        problems.append(f"{name} {right.coordinate} style: {plain} != {marked}")
+                    if fill not in {HIGHLIGHT if flag else None for flag in wanted}:
+                        problems.append(f"{name} {right.coordinate} {right.value!r}: fill {fill}")
                 elif (row, column) not in hidden and style_of(left) != style_of(right):
                     problems.append(f"{name} {left.coordinate} style: {style_of(left)} != {style_of(right)}")
             if len(problems) > 25:
                 return problems
+    notes = "\n".join(str(cell.value) for cell in actual[NOTES_SHEET]["A"])
+    said = re.search(r"evidenziate in giallo.*: (\d+)\.", notes)
+    if int(said.group(1) if said else 0) != highlighted:
+        problems.append(f"notes say {said and said.group(1)} highlighted, found {highlighted}")
     return problems
 
 
@@ -344,6 +405,9 @@ def check_no_patient_identity(path: Path) -> list[str]:
 
 def run_one(seed: int, args, reference) -> tuple[list[str], int, int]:
     rng = random.Random(seed)
+    unit = "gym2" if seed % 3 == 0 else "dgycm2"
+    suspicious: dict[str, set[bool]] = {}
+    reference.format_dose = dose_formatter(unit, suspicious)
     work = Path(tempfile.mkdtemp(prefix=f"parity-{seed}-"))
     try:
         tree = work / "tree"
@@ -355,13 +419,15 @@ def run_one(seed: int, args, reference) -> tuple[list[str], int, int]:
         with deterministic_reference(), contextlib.redirect_stdout(log):
             frame = reference.scan_folder(str(tree))
             reference.build_excel(frame, str(expected))
+        # The default unit is left unsaid, so that the default is what is tested.
+        chosen = ["--dap-unit", unit] if unit != "dgycm2" else []
         done = subprocess.run(
-            [str(args.binary), str(tree), "--output", str(actual)],
+            [str(args.binary), str(tree), "--output", str(actual), *chosen],
             capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=600,
         )
         if done.returncode != 0:
             return [f"binary failed: {done.stdout}\n{done.stderr}"], files, 0
-        problems = compare(expected, actual) + check_no_patient_identity(actual)
+        problems = compare(expected, actual, suspicious) + check_no_patient_identity(actual)
         if "Traceback" in done.stderr or "panicked" in done.stderr:
             problems.append(done.stderr)
         if problems and args.keep:
@@ -382,6 +448,7 @@ def main() -> int:
     args = parser.parse_args()
     args.binary = args.binary.resolve()
     reference = load_reference(args.reference.resolve())
+    drop_entrance_dose(reference)
 
     failed, total_files, total_rows = 0, 0, 0
     for seed in range(args.first_seed, args.first_seed + args.seeds):
@@ -393,7 +460,7 @@ def main() -> int:
             print(f"seed {seed}: FAIL")
             for problem in problems[:25]:
                 print(f"    {problem}")
-    print(f"{args.seeds - failed}/{args.seeds} seeds identical "
+    print(f"{args.seeds - failed}/{args.seeds} seeds match "
           f"({total_files} DICOM files, {total_rows} exported rows)")
     return 1 if failed else 0
 

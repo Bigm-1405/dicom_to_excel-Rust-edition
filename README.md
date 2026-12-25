@@ -1,5 +1,18 @@
 # DICOM to Excel — Rust edition
 
+> [!WARNING]
+> **Do not rely on the doses from v0.1.0-rc.1: they can be wrong by a factor of
+> 100,000.** It takes a raw value under 0.1 as already being in Gy·m², and puts
+> the entrance dose in the DAP column when there is no dose-area product. Use
+> [v0.1.0-rc.2](https://github.com/Bigm-1405/dicom_to_excel-Rust-edition/releases/tag/v0.1.0-rc.2) or later and export again.
+> If your device writes Gy·m², select that unit.
+>
+> **Non affidarsi alle dosi di v0.1.0-rc.1: possono essere sbagliate di 100 000
+> volte.** Un valore grezzo sotto 0,1 è considerato già in Gy·m² e, senza un
+> prodotto dose-area, nella colonna DAP finisce la dose di ingresso. Usare la
+> v0.1.0-rc.2 o successiva e rifare le esportazioni. Se l'apparecchio scrive in
+> Gy·m², scegliere quell'unità.
+
 Reads the DICOM headers in an OsiriX MD study folder and writes a formatted
 Excel archive of X-ray exams: one row per study, plus a monthly summary. One
 program with a graphical interface and a command line, for Windows, Linux and
@@ -59,8 +72,10 @@ Run it with no arguments.
 
 1. **Source & output** — choose the OsiriX folder (or drop it on the window),
    press **Scan**, choose the `.xlsx` file.
-2. **Years & filters** — tick the years to export. **Debug** also prints the
-   raw tag values of the first *N* files.
+2. **Years & filters** — tick the years to export, and check **DAP in the
+   DICOM files**: the unit in which your device writes the dose (see
+   [below](#verify-these-before-you-trust-the-numbers)). **Debug** also prints
+   the raw tag values of the first *N* files.
 3. **Export Excel.** If the workbook is open in another program, it is saved
    next to it as `name_<timestamp>.xlsx` and a banner says so.
 
@@ -68,22 +83,23 @@ The **Summary** tab lists data-quality checks above the monthly table. Read
 them: they tell you which numbers to distrust.
 
 The top bar holds two independent language selectors, the light/dark switch
-and **About / Disclaimer**. Theme and languages are remembered; folder paths
-are not.
+and **About / Disclaimer**. Theme, languages and the dose unit are remembered;
+folder paths are not.
 
 ## Command line
 
 ```text
 dicom_to_excel [OPTIONS] [FOLDER]
 
-  -o, --output <FILE>       default: Archivio_Esami_RX.xlsx
-  -y, --year <YYYY[,YYYY]>  export only these years
-      --debug               print tag values of the first DICOM files and exit
-      --debug-count <N>     number of files for --debug (default 10)
-      --ui-lang <it|en>     language of the program (default it)
-      --excel-lang <it|en>  language of the workbook (default it)
-      --gui                 open the graphical interface
-      --licenses            print the licences and exit
+  -o, --output <FILE>           default: Archivio_Esami_RX.xlsx
+  -y, --year <YYYY[,YYYY]>      export only these years
+      --debug                   print tag values of the first DICOM files and exit
+      --debug-count <N>         number of files for --debug (default 10)
+      --ui-lang <it|en>         language of the program (default it)
+      --excel-lang <it|en>      language of the workbook (default it)
+      --dap-unit <dgycm2|gym2>  unit of the dose in the files (default dgycm2)
+      --gui                     open the graphical interface
+      --licenses                print the licences and exit
 ```
 
 ```bash
@@ -115,6 +131,7 @@ Italian result, so switching language never changes which studies are counted.
 - Columns: exam date, exam type, age group (`0 - 1`, `1 - 16`, `16 - 60`,
   `> 60`), dose-area product in Gy·m².
 - A second sheet counts exams per type and month.
+- A third sheet, *Note* / *Notes*, says how the dose was read and what to check.
 - Exam type comes from the first non-empty of:
   `AcquisitionDeviceProcessingDescription`, `SeriesDescription`,
   `StudyDescription`, `RequestedProcedureDescription`,
@@ -123,23 +140,33 @@ Italian result, so switching language never changes which studies are counted.
 
 ### Verify these before you trust the numbers
 
-These behaviours come from the original program and are kept, so that results
-match it. The application flags the affected studies where it can.
+The application flags the affected studies where it can.
 
-- **The dose unit is a guess.** DICOM defines `0018,115E` in dGy·cm². A raw
-  value of 0.1 or more is converted (× 10⁻⁵); a smaller one is assumed to be
-  in Gy·m² already. If your device writes dGy·cm², every value below 0.1 comes
-  out **100,000 times too high**.
-- **Entrance dose lands in the DAP column.** When there is no dose-area
-  product, `0040,8302` or `0040,0302` is used. These are not the same quantity.
-- **Only the first image's dose counts.** Doses of a study's images are not
-  summed.
+- **Check the dose unit.** `0018,115E` is read as dGy·cm², as DICOM defines it,
+  and written in Gy·m². Some devices already write Gy·m² (the original script
+  names Fujifilm CALNEO): then choose `Gy·m²` in the window or pass
+  `--dap-unit gym2`, or every value is **100,000 times too low**. Values that
+  an X-ray exam can hardly give in the chosen unit are highlighted in yellow:
+  under 0.001 read as dGy·cm², 0.01 or more read as Gy·m², and zero or negative
+  values. The highlight catches most wrong choices, not all, so compare a few
+  studies with the device console.
+- **One image's dose per study.** Doses of a study's images are not summed: an
+  exam with two views shows the dose of one of them.
+
+These behaviours of the original program are kept:
+
 - **`--year` with no matching year exports every year**, after a warning.
 - **The folder-name fallback can mislabel.** A study with no description takes
   its name from a parent folder that looks like an exam.
 
 ### Deliberate differences from the original
 
+- The dose unit is chosen, not guessed from the size of the number. The
+  original takes values under 0.1 as already being in Gy·m², which turns a
+  small dGy·cm² exposure into one 100,000 times too large.
+- An entrance dose (`0040,8302`, `0040,0302`) is never put in the DAP column.
+  The original used it when there was no dose-area product.
+- Doubtful dose cells are highlighted, and a sheet of notes is added.
 - Text from files is always written as text. The original turns a value such
   as `=1+1` into a live Excel formula.
 - Control characters and piped input no longer crash the program.

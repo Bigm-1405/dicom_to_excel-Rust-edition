@@ -18,8 +18,8 @@ from pathlib import Path
 
 CONSOLE = {"it": "Salvato →", "en": "Saved →"}
 SHEETS = {
-    "it": ["Archivio Esami RX", "Riepilogo Mensile"],
-    "en": ["X-Ray Exam Archive", "Monthly Summary"],
+    "it": ["Archivio Esami RX", "Riepilogo Mensile", "Note"],
+    "en": ["X-Ray Exam Archive", "Monthly Summary", "Notes"],
 }
 EXAMS = {
     "it": ["RX TORACE PA", "RX GINOCCHIO LL", "RX PIEDE AP"],

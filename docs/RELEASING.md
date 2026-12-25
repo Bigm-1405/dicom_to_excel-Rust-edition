@@ -23,17 +23,18 @@ files. A version with a hyphen (`0.1.0-rc.1`) becomes a **pre-release**.
 4. The [manual checklist](TESTING.md#by-hand-before-a-stable-release) for a
    stable release.
 
-## From your own copy of the files (first time)
+## From your own copy of the files
 
-The GitHub repository already has one commit (a README). These commands keep
-it and put your files on top. Run them in the folder that holds the files.
+For files in a plain folder that is not a clone of this repository. These
+commands keep the repository's history and put your files on top. Run them in
+the folder that holds the files.
 
 ```bash
 git init -b main
 ```
 
 ```bash
-git remote add origin https://github.com/Bigm-1405/Bigm-1405-dicom_to_excel-Rust-edition.git
+git remote add origin https://github.com/Bigm-1405/dicom_to_excel-Rust-edition.git
 ```
 
 ```bash
@@ -61,11 +62,11 @@ git push -u origin main
 From a clean checkout of the commit to release:
 
 ```bash
-git tag -a v0.1.0-rc.1 -m "v0.1.0-rc.1"
+git tag -a v0.1.0-rc.2 -m "v0.1.0-rc.2"
 ```
 
 ```bash
-git push origin v0.1.0-rc.1
+git push origin v0.1.0-rc.2
 ```
 
 Follow it under **Actions → Release**. The tag must equal `v` + the version in
@@ -80,7 +81,7 @@ offers this button only once the workflow file is on the default branch.
   jobs**. Publishing is safe to repeat: it reuses the draft, replaces files of
   the same name and refuses to touch a published stable release.
 - The code must change: do not move a pushed tag. Raise the version
-  (`0.1.0-rc.2`), commit and tag again.
+  (`0.1.0-rc.3`), commit and tag again.
 - A file in the release is not one of the four: the publish step stops before
   the release leaves draft. Delete the stray file, then re-run it.
 

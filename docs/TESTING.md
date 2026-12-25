@@ -35,16 +35,19 @@ A push to a `claude/**` or `release/**` branch runs this without publishing.
 | All tests | ✔ | ✔ | ✔ | ✔ |
 | Release build | glibc 2.28 | MSVC | bundle | bundle |
 | Packaged download: four language pairs | ✔ | ✔ | ✔ | ✔ |
-| Packaged download draws its window | required | warning only | warning only | warning only |
+| Packaged download draws its window | required | required | required | required |
 
-Format and licence notices are checked on Linux only. The window check is a
-warning on Windows and macOS because hosted runners may have no usable
-graphics adapter; look for the warning in the run summary.
+Format and licence notices are checked on Linux only. A release is not
+published unless the window opens on all four: if a hosted runner ever loses
+its graphics adapter, the run fails and says so.
 
 ## Comparison with the original program
 
 `tools/parity_check.py` generates random archives, runs the original Python
-script and this program on them, and compares the workbooks cell by cell.
+script and this program on them, and compares the workbooks cell by cell. The
+dose column differs on purpose (chosen unit, no entrance dose, highlighting),
+so the tool applies the same rules to the original before comparing; every
+third archive is read with `--dap-unit gym2`.
 
 ```bash
 pip install "pydicom>=2.4,<3" "pandas>=2,<3" "openpyxl>=3.1,<4"
@@ -72,7 +75,9 @@ with a **copy** of real data.
 - [ ] The workbook opens in Excel without a repair prompt.
 - [ ] With the workbook open in Excel, export again: a timestamped copy is
       saved and the banner says so.
-- [ ] Totals agree with the original program on the same folder.
+- [ ] Exam totals agree with the original program on the same folder (doses
+      differ on purpose).
+- [ ] With the right unit chosen, a few doses match the device console.
 - [ ] A large archive: the window stays responsive while scanning and after.
 - [ ] Text is sharp on a high-DPI screen; both themes are readable.
 - [ ] Linux: the AppImage starts on the oldest distribution you care about.
