@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=DICOM to Excel
+Comment=Export an OsiriX DICOM archive to an Excel workbook
+Comment[it]=Esporta un archivio DICOM di OsiriX in un file Excel
+Exec=dicom_to_excel --gui %f
+Icon=dicom_to_excel
+Terminal=false
+Categories=Science;MedicalSoftware;
+StartupWMClass=dicom_to_excel

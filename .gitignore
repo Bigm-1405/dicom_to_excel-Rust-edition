@@ -1,0 +1,14 @@
+/target
+/dist
+*.AppImage
+
+# Patient data must never be committed.
+*.dcm
+*.DCM
+DICOMDIR
+*.xlsx
+*.xls
+
+# Python caches from the helper scripts.
+__pycache__/
+*.pyc

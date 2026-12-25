@@ -1,0 +1,557 @@
+//! Command line interface, compatible with the original script's flags.
+
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::io::{self, BufRead, IsTerminal, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::atomic::AtomicBool;
+
+use clap::{ArgAction, CommandFactory, FromArgMatches, Parser};
+
+use crate::debug_dump::debug_dump;
+use crate::domain::{AGE_LABELS, printable};
+use crate::excel::{SaveError, SaveOutcome, build_workbook, save_workbook};
+use crate::i18n::{ExcelLang, Lang, UiLang};
+use crate::licenses;
+use crate::platform;
+use crate::scan::{StudyRecord, scan};
+use crate::summary::{age_counts, filter_years, monthly_table, years};
+
+// `println!` panics once the reader has gone away (`… | head`), which would
+// stop an export half way through. These ignore that instead.
+macro_rules! say {
+    ($($arg:tt)*) => {{
+        let _ = writeln!(io::stdout(), $($arg)*);
+    }};
+}
+
+macro_rules! complain {
+    ($($arg:tt)*) => {{
+        let _ = writeln!(io::stderr(), $($arg)*);
+    }};
+}
+
+pub const DEFAULT_OUTPUT: &str = "Archivio_Esami_RX.xlsx";
+const PROGRESS_EVERY: u64 = 200;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "dicom_to_excel",
+    version,
+    disable_help_flag = true,
+    disable_version_flag = true
+)]
+pub struct Cli {
+    pub folder: Option<PathBuf>,
+
+    #[arg(short, long, value_name = "FILE", default_value = DEFAULT_OUTPUT)]
+    pub output: PathBuf,
+
+    #[arg(short, long, value_name = "YYYY[,YYYY]")]
+    pub year: Option<String>,
+
+    #[arg(long)]
+    pub debug: bool,
+
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = 10,
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    pub debug_count: u32,
+
+    #[arg(long, value_name = "it|en", value_enum, ignore_case = true)]
+    pub ui_lang: Option<Lang>,
+
+    #[arg(long, value_name = "it|en", value_enum, ignore_case = true)]
+    pub excel_lang: Option<Lang>,
+
+    #[arg(long)]
+    pub gui: bool,
+
+    #[arg(long)]
+    pub licenses: bool,
+
+    #[arg(short, long, action = ArgAction::Help)]
+    help: Option<bool>,
+
+    #[arg(short = 'V', long, action = ArgAction::Version)]
+    version: Option<bool>,
+}
+
+/// Values the graphical interface takes from the command line.
+#[derive(Debug, Default, Clone)]
+pub struct GuiOverrides {
+    pub ui_lang: Option<Lang>,
+    pub excel_lang: Option<Lang>,
+    pub folder: Option<PathBuf>,
+}
+
+#[derive(Debug)]
+pub enum Launch {
+    Gui(GuiOverrides),
+    Cli(Box<Cli>),
+    /// Help, version, licences or a usage error was already printed.
+    Exit(u8),
+}
+
+/// The interface language has to be known before clap builds the help text.
+pub fn ui_lang_from_args(args: &[OsString]) -> UiLang {
+    let mut found = Lang::default();
+    let mut iter = args.iter().map(|a| a.to_string_lossy());
+    while let Some(arg) = iter.next() {
+        if arg == "--" {
+            break;
+        }
+        let value = if arg == "--ui-lang" {
+            iter.next().map(|v| v.into_owned())
+        } else {
+            arg.strip_prefix("--ui-lang=").map(str::to_string)
+        };
+        if let Some(lang) = value.as_deref().and_then(Lang::parse) {
+            found = lang;
+        }
+    }
+    UiLang(found)
+}
+
+/// The clap command with all help text in the interface language.
+pub fn command(ui: UiLang) -> clap::Command {
+    let template = format!(
+        "{{about}}\n\n{usage}: {{usage}}\n\n{arguments}:\n{{positionals}}\n\n{options}:\n{{options}}{{after-help}}",
+        usage = ui.cli_usage_heading(),
+        arguments = ui.cli_arguments_heading(),
+        options = ui.cli_options_heading(),
+    );
+    Cli::command()
+        .about(ui.cli_about())
+        .after_help(ui.cli_footer())
+        .help_template(template)
+        .mut_arg("folder", |a| a.help(ui.cli_help_folder()))
+        .mut_arg("output", |a| a.help(ui.cli_help_output()))
+        .mut_arg("year", |a| a.help(ui.cli_help_year()))
+        .mut_arg("debug", |a| a.help(ui.cli_help_debug()))
+        .mut_arg("debug_count", |a| a.help(ui.cli_help_debug_count()))
+        .mut_arg("ui_lang", |a| {
+            a.help(ui.cli_help_ui_lang()).hide_possible_values(true)
+        })
+        .mut_arg("excel_lang", |a| {
+            a.help(ui.cli_help_excel_lang()).hide_possible_values(true)
+        })
+        .mut_arg("gui", |a| a.help(ui.cli_help_gui()))
+        .mut_arg("licenses", |a| a.help(ui.cli_help_licenses()))
+        .mut_arg("help", |a| a.help(ui.cli_help_help()))
+        .mut_arg("version", |a| a.help(ui.cli_help_version()))
+}
+
+/// Decide between the graphical and command line interfaces.
+pub fn parse(args: Vec<OsString>) -> Launch {
+    // Old macOS versions pass a process serial number to launched apps.
+    let args: Vec<OsString> = args
+        .into_iter()
+        .enumerate()
+        .filter(|(i, a)| *i == 0 || !a.to_string_lossy().starts_with("-psn_"))
+        .map(|(_, a)| a)
+        .collect();
+
+    if args.len() <= 1 {
+        return Launch::Gui(GuiOverrides::default());
+    }
+    // A folder dropped onto the program icon (Windows).
+    if args.len() == 2 && platform::console_is_ours() && Path::new(&args[1]).is_dir() {
+        return Launch::Gui(GuiOverrides {
+            folder: Some(PathBuf::from(&args[1])),
+            ..GuiOverrides::default()
+        });
+    }
+
+    let ui = ui_lang_from_args(&args[1..]);
+    let parsed = command(ui)
+        .try_get_matches_from(args)
+        .and_then(|matches| Cli::from_arg_matches(&matches));
+    match parsed {
+        Ok(cli) if cli.licenses => {
+            say!("{}\n{}", licenses::PROJECT, licenses::THIRD_PARTY);
+            Launch::Exit(0)
+        }
+        Ok(cli) if cli.gui => Launch::Gui(GuiOverrides {
+            ui_lang: cli.ui_lang,
+            excel_lang: cli.excel_lang,
+            folder: cli.folder,
+        }),
+        Ok(cli) => Launch::Cli(Box::new(cli)),
+        Err(error) => {
+            let _ = error.print();
+            Launch::Exit(error.exit_code() as u8)
+        }
+    }
+}
+
+fn print_warnings(warnings: &[String]) {
+    for warning in warnings {
+        if warning.starts_with(' ') {
+            complain!("{warning}");
+        } else {
+            complain!("⚠️  {warning}");
+        }
+    }
+}
+
+/// Ask which years to export; `None` if the input was closed.
+fn prompt_years(
+    ui: UiLang,
+    available: &[(String, usize)],
+    input: &mut dyn BufRead,
+) -> io::Result<Option<BTreeSet<String>>> {
+    say!("\n📅  {}", ui.cli_years_found());
+    for (index, (year, count)) in available.iter().enumerate() {
+        say!("  [{}] {year}  ({})", index + 1, ui.studies_count(*count));
+    }
+    let names: Vec<&str> = available.iter().map(|(y, _)| y.as_str()).collect();
+    let example_one = names[names.len() - 1];
+    let example_many = names[..2].join(",");
+    loop {
+        let prompt = ui.cli_year_prompt(example_one, &example_many);
+        let _ = write!(io::stdout(), "\n{prompt}");
+        let _ = io::stdout().flush();
+        let mut line = String::new();
+        if input.read_line(&mut line)? == 0 {
+            say!();
+            return Ok(None);
+        }
+        let tokens: Vec<&str> = line
+            .split(',')
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .collect();
+        if tokens.is_empty() {
+            return Ok(Some(names.iter().map(|n| n.to_string()).collect()));
+        }
+        let invalid: Vec<&str> = tokens
+            .iter()
+            .copied()
+            .filter(|t| !names.contains(t))
+            .collect();
+        if invalid.is_empty() {
+            return Ok(Some(tokens.iter().map(|t| t.to_string()).collect()));
+        }
+        say!(
+            "  ⚠️  {}",
+            ui.cli_years_not_found(&invalid.join(", "), &names.join(", "))
+        );
+    }
+}
+
+/// Apply `--year`, or ask when several years are present.
+fn choose_records<'a>(
+    ui: UiLang,
+    records: &'a [StudyRecord],
+    requested: Option<&str>,
+) -> io::Result<Option<Vec<&'a StudyRecord>>> {
+    let available = years(records);
+    let all = || -> Vec<&StudyRecord> { records.iter().collect() };
+
+    if let Some(requested) = requested {
+        let names: Vec<&str> = available.iter().map(|(y, _)| y.as_str()).collect();
+        let tokens: Vec<&str> = requested
+            .split(',')
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .collect();
+        let (valid, invalid): (Vec<&str>, Vec<&str>) =
+            tokens.into_iter().partition(|t| names.contains(t));
+        if !invalid.is_empty() {
+            complain!(
+                "⚠️  {}",
+                ui.cli_years_not_found(&invalid.join(", "), &names.join(", "))
+            );
+        }
+        if valid.is_empty() {
+            complain!("⚠️  {}", ui.cli_no_matching_years(records.len()));
+            return Ok(Some(all()));
+        }
+        let selected = valid.iter().map(|t| t.to_string()).collect();
+        let filtered = filter_years(records, &selected);
+        say!(
+            "  → {}",
+            ui.cli_selected_years(filtered.len(), &valid.join(", "))
+        );
+        return Ok(Some(filtered));
+    }
+
+    if available.len() <= 1 {
+        return Ok(Some(all()));
+    }
+    if !io::stdin().is_terminal() {
+        say!("  → {}", ui.cli_non_interactive());
+        return Ok(Some(all()));
+    }
+    let Some(selected) = prompt_years(ui, &available, &mut io::stdin().lock())? else {
+        return Ok(None);
+    };
+    let filtered = filter_years(records, &selected);
+    if selected.len() == available.len() {
+        say!("  → {}", ui.cli_exporting_all(filtered.len()));
+    } else {
+        let names: Vec<&str> = selected.iter().map(String::as_str).collect();
+        say!(
+            "  → {}",
+            ui.cli_selected_years(filtered.len(), &names.join(", "))
+        );
+    }
+    Ok(Some(filtered))
+}
+
+fn print_summary(ui: UiLang, excel: ExcelLang, records: &[&StudyRecord]) {
+    let rule = "─".repeat(50);
+    say!("\n{rule}");
+    say!("  {}", ui.cli_summary_title(records.len()));
+    say!("{rule}");
+
+    if let Some(table) = monthly_table(records, excel) {
+        let total_label = ui.col_total();
+        let type_width = table
+            .rows
+            .iter()
+            .map(|r| r.exam_type.chars().count())
+            .chain([total_label.chars().count()])
+            .max()
+            .map_or(20, |w| (w + 2).max(20));
+        let columns: Vec<&str> = table
+            .months
+            .iter()
+            .map(String::as_str)
+            .chain([total_label])
+            .collect();
+        let width = columns
+            .iter()
+            .map(|c| c.chars().count() + 1)
+            .max()
+            .unwrap_or(0)
+            .max(7);
+        let separator = format!(
+            "    {}",
+            "─".repeat(type_width + (width + 1) * columns.len())
+        );
+        let line = |name: &str, counts: &[usize], total: usize| {
+            let mut line = format!("    {name:<type_width$}");
+            for count in counts.iter().chain([&total]) {
+                line.push_str(&format!(" {count:>width$}"));
+            }
+            line
+        };
+
+        say!("\n  {}\n", ui.cli_exam_count_by_month());
+        let mut header = format!("    {:<type_width$}", ui.col_exam_type());
+        for column in &columns {
+            header.push_str(&format!(" {column:>width$}"));
+        }
+        say!("{header}");
+        say!("{separator}");
+        for row in &table.rows {
+            say!(
+                "{}",
+                line(&printable(&row.exam_type), &row.counts, row.total)
+            );
+        }
+        say!("{separator}");
+        say!(
+            "{}",
+            line(total_label, &table.month_totals, table.grand_total)
+        );
+        say!();
+    }
+
+    let ages = age_counts(records);
+    say!("\n  {}", ui.cli_by_age());
+    for (label, count) in AGE_LABELS.iter().zip(ages.groups) {
+        say!("    {label:<30}  {count:>4}");
+    }
+    if ages.unknown > 0 {
+        say!("    {:<30}  {:>4}", ui.unknown_age(), ages.unknown);
+    }
+    say!();
+}
+
+fn save_error_message(ui: UiLang, error: SaveError) -> String {
+    match error {
+        SaveError::IsDicom(path) => ui.refuse_dicom_overwrite(&path.to_string_lossy()),
+        SaveError::IsDirectory(path) => ui.output_is_folder(&path.to_string_lossy()),
+        SaveError::Io(e) => ui.error(&e.to_string()),
+    }
+}
+
+/// Run the command line interface.
+pub fn run(cli: Cli) -> ExitCode {
+    let ui = UiLang(cli.ui_lang.unwrap_or_default());
+    let excel = ExcelLang(cli.excel_lang.unwrap_or_default());
+
+    let Some(folder) = cli.folder else {
+        complain!("❌  {}", ui.cli_folder_required());
+        return ExitCode::from(2);
+    };
+    if !folder.is_dir() {
+        complain!("❌  {}", ui.not_a_folder(&folder.to_string_lossy()));
+        return ExitCode::FAILURE;
+    }
+    let cancel = AtomicBool::new(false);
+
+    if cli.debug {
+        match debug_dump(&folder, cli.debug_count, &cancel) {
+            Ok(dump) => {
+                let _ = write!(io::stdout(), "\n{}", dump.render(ui));
+            }
+            Err(_) => return ExitCode::FAILURE,
+        }
+        complain!("⚠️  {}", ui.debug_privacy());
+        return ExitCode::SUCCESS;
+    }
+
+    say!("🔍  {}", ui.scanning_path(&folder.to_string_lossy()));
+    let result = scan(&folder, &cancel, &mut |p| {
+        if p.done % PROGRESS_EVERY == 0 {
+            say!("{}", ui.cli_progress(p.done, p.studies, p.skipped));
+        }
+    });
+    let Ok(result) = result else {
+        return ExitCode::FAILURE;
+    };
+    let report = &result.report;
+    say!(
+        "\n  {}\n",
+        ui.scan_done(
+            report.files_scanned,
+            report.studies_found,
+            report.skipped_non_xray,
+            report.elapsed.as_secs_f64()
+        )
+    );
+    print_warnings(&report.warnings(ui));
+
+    if result.records.is_empty() {
+        say!("⚠️  {}", ui.no_studies());
+        say!("    {}", ui.no_studies_tip());
+        return ExitCode::SUCCESS;
+    }
+
+    let records = match choose_records(ui, &result.records, cli.year.as_deref()) {
+        Ok(Some(records)) => records,
+        Ok(None) => {
+            complain!("{}", ui.cli_aborted());
+            return ExitCode::FAILURE;
+        }
+        Err(e) => {
+            complain!("❌  {}", ui.error(&e.to_string()));
+            return ExitCode::FAILURE;
+        }
+    };
+    if records.is_empty() {
+        say!("⚠️  {}", ui.cli_no_studies_after_filter());
+        return ExitCode::SUCCESS;
+    }
+
+    say!("📊  {}", ui.cli_building());
+    let bytes = match build_workbook(&records, excel) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            complain!("❌  {}", ui.error(&e.to_string()));
+            return ExitCode::FAILURE;
+        }
+    };
+    match save_workbook(&bytes, &cli.output) {
+        Ok(SaveOutcome::Saved(path)) => {
+            say!("✅  {}", ui.saved(&path.to_string_lossy(), records.len()));
+        }
+        Ok(SaveOutcome::SavedElsewhere {
+            requested,
+            actual,
+            cause,
+        }) => {
+            complain!("❌  {}", ui.locked(&requested.to_string_lossy(), &cause));
+            say!(
+                "✅  {}",
+                ui.saved_alternate(&actual.to_string_lossy(), records.len())
+            );
+        }
+        Err(error) => {
+            complain!("❌  {}", save_error_message(ui, error));
+            return ExitCode::FAILURE;
+        }
+    }
+    print_summary(ui, excel, &records);
+    ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn os(args: &[&str]) -> Vec<OsString> {
+        args.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn no_arguments_opens_the_gui() {
+        assert!(matches!(parse(os(&["app"])), Launch::Gui(_)));
+        assert!(matches!(parse(os(&["app", "-psn_0_1"])), Launch::Gui(_)));
+    }
+
+    #[test]
+    fn gui_flag_carries_languages_and_folder() {
+        let Launch::Gui(o) = parse(os(&["app", "--gui", "--excel-lang", "EN", "/x"])) else {
+            panic!("expected the GUI");
+        };
+        assert_eq!(o.excel_lang, Some(Lang::En));
+        assert_eq!(o.ui_lang, None);
+        assert_eq!(o.folder, Some(PathBuf::from("/x")));
+    }
+
+    #[test]
+    fn language_flags_are_independent() {
+        let Launch::Cli(cli) = parse(os(&["app", "/x", "--ui-lang=en", "--excel-lang", "it"]))
+        else {
+            panic!("expected the CLI");
+        };
+        assert_eq!(cli.ui_lang, Some(Lang::En));
+        assert_eq!(cli.excel_lang, Some(Lang::It));
+        assert_eq!(cli.output, PathBuf::from(DEFAULT_OUTPUT));
+        assert_eq!(cli.debug_count, 10);
+    }
+
+    #[test]
+    fn help_follows_the_interface_language() {
+        let italian = command(UiLang(Lang::It)).render_help().to_string();
+        let english = command(UiLang(Lang::En)).render_help().to_string();
+        assert!(italian.contains("Opzioni:"), "{italian}");
+        assert!(italian.contains("Lingua del file Excel"));
+        assert!(english.contains("Options:"), "{english}");
+        assert!(english.contains("Excel workbook language"));
+        assert_eq!(ui_lang_from_args(&os(&["--ui-lang", "en"])).0, Lang::En);
+        assert_eq!(ui_lang_from_args(&os(&["--", "--ui-lang=en"])).0, Lang::It);
+    }
+
+    #[test]
+    fn year_prompt_repeats_until_valid() {
+        let available = vec![("2023".to_string(), 1), ("2024".to_string(), 2)];
+        let mut input = io::Cursor::new("1999\n2024\n");
+        let selected = prompt_years(UiLang::default(), &available, &mut input)
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected.into_iter().collect::<Vec<_>>(), ["2024"]);
+
+        let mut enter = io::Cursor::new("\n");
+        let all = prompt_years(UiLang::default(), &available, &mut enter)
+            .unwrap()
+            .unwrap();
+        assert_eq!(all.len(), 2);
+
+        let mut closed = io::Cursor::new("");
+        assert!(
+            prompt_years(UiLang::default(), &available, &mut closed)
+                .unwrap()
+                .is_none()
+        );
+    }
+}

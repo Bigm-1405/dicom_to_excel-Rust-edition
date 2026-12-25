@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>it</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>it</string>
+        <string>en</string>
+    </array>
+    <key>CFBundleName</key>
+    <string>DICOM to Excel</string>
+    <key>CFBundleDisplayName</key>
+    <string>DICOM to Excel</string>
+    <key>CFBundleIdentifier</key>
+    <string>io.github.bigm-1405.dicom-to-excel</string>
+    <key>CFBundleExecutable</key>
+    <string>dicom_to_excel</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleShortVersionString</key>
+    <string>@VERSION@</string>
+    <key>CFBundleVersion</key>
+    <string>@VERSION@</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>11.0</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.medical</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSHumanReadableCopyright</key>
+    <string>MIT License © 2026 Bigm</string>
+    <!-- Shown by macOS when the app first reads or writes these places. -->
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>Per leggere la cartella DICOM scelta e salvare il file Excel. / To read the DICOM folder you choose and save the Excel file.</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>Per leggere la cartella DICOM scelta e salvare il file Excel. / To read the DICOM folder you choose and save the Excel file.</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>Per leggere la cartella DICOM scelta e salvare il file Excel. / To read the DICOM folder you choose and save the Excel file.</string>
+    <key>NSRemovableVolumesUsageDescription</key>
+    <string>Per leggere la cartella DICOM da un disco esterno. / To read the DICOM folder from an external disk.</string>
+    <key>NSNetworkVolumesUsageDescription</key>
+    <string>Per leggere la cartella DICOM da un disco di rete. / To read the DICOM folder from a network drive.</string>
+</dict>
+</plist>

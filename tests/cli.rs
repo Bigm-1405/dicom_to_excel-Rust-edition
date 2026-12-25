@@ -1,0 +1,441 @@
+//! End-to-end tests of the command line, including the language matrix.
+
+mod common;
+
+use std::ffi::OsStr;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+
+use calamine::{Data, Reader, Xlsx, open_workbook};
+
+fn run_in(dir: &Path, args: &[&dyn AsRef<OsStr>]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dicom_to_excel"));
+    command.current_dir(dir).stdin(Stdio::null());
+    for arg in args {
+        command.arg(arg.as_ref());
+    }
+    command.output().expect("start the program")
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn assert_ok(output: &Output) {
+    assert!(
+        output.status.success(),
+        "exit {:?}\n{}\n{}",
+        output.status.code(),
+        text(&output.stdout),
+        text(&output.stderr)
+    );
+}
+
+/// Sheet names and, for each, its rows as strings.
+fn workbook(path: &Path) -> Vec<(String, Vec<Vec<String>>)> {
+    let mut book: Xlsx<_> = open_workbook(path).expect("open the workbook");
+    book.sheet_names()
+        .into_iter()
+        .map(|name| {
+            let rows = book
+                .worksheet_range(&name)
+                .expect("read the sheet")
+                .rows()
+                .map(|row| {
+                    row.iter()
+                        .map(|cell| match cell {
+                            Data::Empty => String::new(),
+                            other => other.to_string(),
+                        })
+                        .collect()
+                })
+                .collect();
+            (name, rows)
+        })
+        .collect()
+}
+
+/// The exam types listed in the archive sheet (column B below the headers).
+fn archive_types(sheets: &[(String, Vec<Vec<String>>)]) -> Vec<String> {
+    sheets[0].1[2..].iter().map(|row| row[1].clone()).collect()
+}
+
+struct Interface {
+    code: &'static str,
+    scan_done: &'static str,
+    saved: &'static str,
+    by_month: &'static str,
+    type_column: &'static str,
+}
+
+const INTERFACES: [Interface; 2] = [
+    Interface {
+        code: "it",
+        scan_done: "Scansione completata: 6 file | 3 studi | 1 non RX esclusi",
+        saved: "Salvato →",
+        by_month: "Conteggio esami per mese:",
+        type_column: "TIPO ESAME",
+    },
+    Interface {
+        code: "en",
+        scan_done: "Scan done: 6 files | 3 studies | 1 non-X-ray skipped",
+        saved: "Saved →",
+        by_month: "Exam count by month:",
+        type_column: "EXAM TYPE",
+    },
+];
+
+struct Book {
+    code: &'static str,
+    sheets: [&'static str; 2],
+    title: &'static str,
+    headers: [&'static str; 2],
+    summary_title: &'static str,
+    total: &'static str,
+    types: [&'static str; 3],
+}
+
+const BOOKS: [Book; 2] = [
+    Book {
+        code: "it",
+        sheets: ["Archivio Esami RX", "Riepilogo Mensile"],
+        title: "ARCHIVIO ESAMI RX",
+        headers: ["DATA ESAME", "TIPO ESAME"],
+        summary_title: "RIEPILOGO MENSILE ESAMI",
+        total: "TOTALE",
+        types: ["RX TORACE PA", "RX GINOCCHIO LL", "RX PIEDE AP"],
+    },
+    Book {
+        code: "en",
+        sheets: ["X-Ray Exam Archive", "Monthly Summary"],
+        title: "X-RAY EXAM ARCHIVE",
+        headers: ["EXAM DATE", "EXAM TYPE"],
+        summary_title: "MONTHLY EXAM SUMMARY",
+        total: "TOTAL",
+        types: ["XR CHEST PA", "XR KNEE LAT", "XR FOOT AP"],
+    },
+];
+
+/// `it/it`, `it/en`, `en/it`, `en/en`: the two languages never affect each other.
+#[test]
+fn language_matrix() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in");
+    common::sample_tree(&input);
+
+    for ui in &INTERFACES {
+        for book in &BOOKS {
+            let case = format!("ui={} excel={}", ui.code, book.code);
+            let target = dir.path().join(format!("{}-{}.xlsx", ui.code, book.code));
+            let output = run_in(
+                dir.path(),
+                &[
+                    &input,
+                    &"-o",
+                    &target,
+                    &"--ui-lang",
+                    &ui.code,
+                    &"--excel-lang",
+                    &book.code,
+                ],
+            );
+            assert_ok(&output);
+            let stdout = text(&output.stdout);
+
+            // Interface language.
+            for expected in [ui.scan_done, ui.saved, ui.by_month, ui.type_column] {
+                assert!(stdout.contains(expected), "{case}: {expected}\n{stdout}");
+            }
+            // Exam names on the console follow the workbook language.
+            for exam in book.types {
+                assert!(stdout.contains(exam), "{case}: {exam}\n{stdout}");
+            }
+
+            // Workbook language.
+            let sheets = workbook(&target);
+            let names: Vec<&str> = sheets.iter().map(|(n, _)| n.as_str()).collect();
+            assert_eq!(names, book.sheets, "{case}");
+            let archive = &sheets[0].1;
+            assert_eq!(archive[0][0], book.title, "{case}");
+            assert_eq!(archive[1][..2], book.headers, "{case}");
+            assert_eq!(archive_types(&sheets), book.types, "{case}");
+            assert_eq!(archive[2][0], "15/01/2023", "{case}");
+            assert_eq!(archive[2][6], "1.50e-05 Gy.m2", "{case}");
+            let summary = &sheets[1].1;
+            assert_eq!(summary[0][0], book.summary_title, "{case}");
+            assert_eq!(summary.last().unwrap()[0], book.total, "{case}");
+            assert_eq!(summary.last().unwrap().last().unwrap(), "3", "{case}");
+
+            // Patient identity never leaves the source files.
+            let everything = format!("{sheets:?}{stdout}{}", text(&output.stderr));
+            assert!(!everything.contains("ZZSECRET"), "{case}");
+        }
+    }
+}
+
+#[test]
+fn italian_is_the_default_for_both() {
+    let dir = tempfile::tempdir().unwrap();
+    common::sample_tree(&dir.path().join("in"));
+    let output = run_in(dir.path(), &[&"in"]);
+    assert_ok(&output);
+    assert!(text(&output.stdout).contains("Scansione completata"));
+    // The default output name, relative to the working directory.
+    let sheets = workbook(&dir.path().join("Archivio_Esami_RX.xlsx"));
+    assert_eq!(sheets[0].0, "Archivio Esami RX");
+}
+
+#[test]
+fn year_filter() {
+    let dir = tempfile::tempdir().unwrap();
+    common::sample_tree(&dir.path().join("in"));
+    for (years, rows) in [("2023", 1), ("2024", 2), ("2024,2023", 3), ("1999", 3)] {
+        let output = run_in(
+            dir.path(),
+            &[&"in", &"--year", &years, &"-o", &"y.xlsx", &"--ui-lang=en"],
+        );
+        assert_ok(&output);
+        let sheets = workbook(&dir.path().join("y.xlsx"));
+        assert_eq!(archive_types(&sheets).len(), rows, "--year {years}");
+        // As the original: an unknown year exports everything, but says so.
+        assert_eq!(
+            text(&output.stderr).contains("exporting ALL"),
+            years == "1999"
+        );
+    }
+}
+
+#[test]
+fn never_overwrites_a_dicom_file() {
+    let dir = tempfile::tempdir().unwrap();
+    common::sample_tree(&dir.path().join("in"));
+    let source = dir.path().join("in/1/IM0001");
+    let before = std::fs::read(&source).unwrap();
+    let output = run_in(dir.path(), &[&"in", &"-o", &source, &"--ui-lang=en"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(text(&output.stderr).contains("will not be overwritten"));
+    assert_eq!(std::fs::read(&source).unwrap(), before);
+}
+
+#[test]
+fn nothing_is_written_without_studies() {
+    let dir = tempfile::tempdir().unwrap();
+    common::write_image(
+        &dir.path().join("in/ct"),
+        &common::Image {
+            modality: "CT",
+            ..common::Image::default()
+        },
+    );
+    let output = run_in(dir.path(), &[&"in"]);
+    assert_ok(&output);
+    assert!(text(&output.stdout).contains("Nessuno studio DICOM valido trovato."));
+    assert!(!dir.path().join("Archivio_Esami_RX.xlsx").exists());
+}
+
+#[test]
+fn errors_and_help_follow_the_interface_language() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = run_in(dir.path(), &[&"--ui-lang=en", &"does-not-exist"]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(text(&missing.stderr).contains("is not a valid folder"));
+
+    let no_folder = run_in(dir.path(), &[&"--debug"]);
+    assert_eq!(no_folder.status.code(), Some(2));
+    assert!(text(&no_folder.stderr).contains("Indica la cartella"));
+
+    let bad_language = run_in(dir.path(), &[&".", &"--excel-lang", &"fr"]);
+    assert_eq!(bad_language.status.code(), Some(2));
+
+    let italian = run_in(dir.path(), &[&"--help"]);
+    assert_ok(&italian);
+    assert!(text(&italian.stdout).contains("Lingua del file Excel"));
+    let english = run_in(dir.path(), &[&"--help", &"--ui-lang", &"en"]);
+    assert_ok(&english);
+    assert!(text(&english.stdout).contains("Excel workbook language"));
+
+    let version = run_in(dir.path(), &[&"--version"]);
+    assert!(text(&version.stdout).contains(env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
+fn debug_output() {
+    let dir = tempfile::tempdir().unwrap();
+    common::sample_tree(&dir.path().join("in"));
+    let output = run_in(
+        dir.path(),
+        &[&"in", &"--debug", &"--debug-count", &"2", &"--ui-lang=en"],
+    );
+    assert_ok(&output);
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.contains("DEBUG – first 2 valid DICOM files"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("File #2: IM0002"), "{stdout}");
+    assert!(!stdout.contains("File #3"), "{stdout}");
+    assert!(stdout.contains("→  1.50e-05 Gy.m2"), "{stdout}");
+    assert!(!stdout.contains("ZZSECRET"), "{stdout}");
+}
+
+/// A workbook open in another program must not lose the export.
+#[cfg(unix)]
+#[test]
+fn read_only_output_falls_back_to_another_name() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    common::sample_tree(&dir.path().join("in"));
+    let target = dir.path().join("out.xlsx");
+    std::fs::write(&target, "open elsewhere").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o400)).unwrap();
+    if std::fs::OpenOptions::new()
+        .write(true)
+        .open(&target)
+        .is_ok()
+    {
+        eprintln!("skipped: permissions do not apply (running as root)");
+        return;
+    }
+
+    let output = run_in(dir.path(), &[&"in", &"-o", &"out.xlsx", &"--ui-lang=en"]);
+    assert_ok(&output);
+    assert!(text(&output.stderr).contains("locked or open in another program"));
+    assert!(text(&output.stdout).contains("Saved to an alternate path"));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "open elsewhere");
+    let alternate = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("out_"))
+        })
+        .expect("the alternate file");
+    assert_eq!(archive_types(&workbook(&alternate)).len(), 3);
+}
+
+/// What Excel does: others may read the workbook, nobody else may write it.
+#[cfg(windows)]
+#[test]
+fn a_workbook_open_in_excel_falls_back_to_another_name() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+
+    let dir = tempfile::tempdir().unwrap();
+    common::sample_tree(&dir.path().join("in"));
+    let target = dir.path().join("out.xlsx");
+    std::fs::write(&target, "open in Excel").unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&target)
+        .unwrap();
+
+    let output = run_in(dir.path(), &[&"in", &"-o", &"out.xlsx", &"--ui-lang=en"]);
+    assert_ok(&output);
+    assert!(text(&output.stderr).contains("locked or open in another program"));
+    assert!(text(&output.stdout).contains("Saved to an alternate path"));
+    drop(held);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "open in Excel");
+    let alternates = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter(|e| {
+            let name = e.as_ref().unwrap().file_name();
+            name.to_string_lossy().starts_with("out_")
+        })
+        .count();
+    assert_eq!(alternates, 1);
+}
+
+/// Text from files goes into cells: it must not break the workbook or turn
+/// into a formula, however long or odd it is.
+#[test]
+fn hostile_content_still_makes_a_valid_workbook() {
+    let dir = tempfile::tempdir().unwrap();
+    let long = "A".repeat(40_000);
+    let images = [
+        ("\u{1}\u{b}TORACE\u{1f}\u{7f}", "=1+1", "nan"),
+        (long.as_str(), "20240101", "inf"),
+        ("=HYPERLINK(\"http://x\",\"y\")", "@SUM(A1)", "-inf"),
+        ("<a b='c'>&]]>\t\r\n", "20240102", "1e999"),
+    ];
+    for (i, (description, date, dose)) in images.into_iter().enumerate() {
+        common::write_image(
+            &dir.path().join(format!("in/{i}/IM0001")),
+            &common::Image {
+                study_uid: &format!("1.2.826.0.3.{i}"),
+                description,
+                date,
+                dose,
+                ..common::Image::default()
+            },
+        );
+    }
+
+    let output = run_in(dir.path(), &[&"in", &"-o", &"out.xlsx"]);
+    assert_ok(&output);
+    let mut book: Xlsx<_> = open_workbook(dir.path().join("out.xlsx")).expect("open");
+    for name in book.sheet_names() {
+        let formulas = book.worksheet_formula(&name).expect("formulas");
+        assert_eq!(formulas.used_cells().count(), 0, "{name}");
+        let cells = book.worksheet_range(&name).expect("values");
+        for (_, _, value) in cells.used_cells() {
+            if let Data::String(s) = value {
+                assert!(s.chars().count() <= 32_767);
+            }
+        }
+    }
+    let sheets = workbook(&dir.path().join("out.xlsx"));
+    let archive = &sheets[0].1;
+    assert_eq!(archive.len(), 2 + 4, "{archive:?}");
+    let all = format!("{archive:?}");
+    for expected in ["=1+1", "nan Gy.m2", "inf Gy.m2", "-inf Gy.m2"] {
+        assert!(all.contains(expected), "{expected}");
+    }
+}
+
+#[test]
+fn licences_are_carried_inside_the_binary() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = run_in(dir.path(), &[&"--licenses"]);
+    assert_ok(&output);
+    let out = text(&output.stdout);
+    for expected in [
+        "Copyright (c) 2026 Bigm",
+        "option-ext 0.2.0",
+        "SIL OPEN FONT",
+    ] {
+        assert!(out.contains(expected), "{expected}");
+    }
+}
+
+/// `… | head` closes the pipe early; the export must still finish.
+#[test]
+fn a_closed_output_pipe_does_not_stop_the_export() {
+    let dir = tempfile::tempdir().unwrap();
+    common::sample_tree(&dir.path().join("in"));
+    // The reading end is closed before the program starts, so every write fails.
+    let closed = || {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        Stdio::from(writer)
+    };
+    for args in [
+        &["in", "-o", "out.xlsx"][..],
+        &["in", "--debug"],
+        &["--licenses"],
+        &["--help"],
+    ] {
+        let status = Command::new(env!("CARGO_BIN_EXE_dicom_to_excel"))
+            .current_dir(dir.path())
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(closed())
+            .stderr(closed())
+            .status()
+            .unwrap();
+        assert!(status.success(), "{args:?}: {status:?}");
+    }
+    assert!(dir.path().join("out.xlsx").exists());
+}

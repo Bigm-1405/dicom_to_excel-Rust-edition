@@ -1,0 +1,68 @@
+[package]
+name = "dicom_to_excel"
+version = "0.1.0-rc.1"
+edition = "2024"
+rust-version = "1.95"
+description = "Extract DICOM study metadata from an OsiriX folder into a formatted Excel exam archive (CLI + GUI)"
+license = "MIT"
+authors = ["Bigm"]
+repository = "https://github.com/Bigm-1405/Bigm-1405-dicom_to_excel-Rust-edition"
+publish = false
+
+[dependencies]
+clap = { version = "4.6", features = ["derive"] }
+dicom-core = "0.10"
+dicom-dictionary-std = "0.10"
+dicom-parser = "0.10"
+dicom-transfer-syntax-registry = "0.10"
+directories = "6"
+# Only for the feature: the symbols used by the interface (warning, sun, moon).
+egui = { version = "0.38", default-features = false, features = ["monochrome_emoji_fonts"] }
+flate2 = "1"
+regex = "1"
+rfd = "0.18"
+rust_xlsxwriter = "0.107"
+serde = { version = "1", features = ["derive"] }
+tempfile = "3"
+
+# Linux: OpenGL (glow) is the safest choice inside an AppImage, Mesa is everywhere.
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.38", default-features = false, features = [
+    "accesskit",
+    "clipboard",
+    "default_fonts",
+    "glow",
+    "links",
+    "persistence",
+    "wayland",
+    "x11",
+] }
+# Client-side window decorations: GNOME on Wayland draws none without this.
+winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita"] }
+
+# Windows and macOS: wgpu (DirectX 12 / Metal). Windows without GPU drivers
+# (VMs, remote desktop) only offers OpenGL 1.1, which glow cannot use.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+eframe = { version = "0.38", default-features = false, features = [
+    "accesskit",
+    "clipboard",
+    "default_fonts",
+    "links",
+    "persistence",
+    "wgpu",
+] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[dev-dependencies]
+calamine = "0.41"
+egui_kittest = { version = "0.38", features = ["eframe"] }
+dicom-object = { version = "0.10", features = ["deflate"] }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = true
+# Keep unwinding: a panic while parsing one corrupt file must not kill the scan.
+panic = "unwind"

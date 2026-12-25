@@ -1,0 +1,402 @@
+#!/usr/bin/env python3
+"""Differential test: the Rust export must match the original Python export.
+
+Generates a random OsiriX-like tree of DICOM files (several transfer syntaxes,
+character sets and malformed cases), runs the original ``dicom_to_excel.py``
+and the Rust binary on it, and compares the two workbooks cell by cell,
+including widths, heights, merges, fills, fonts, borders and alignment.
+
+The original script is NOT part of this repository; point --reference at a
+checkout of it.
+
+    pip install "pydicom>=2.4,<3" "pandas>=2.0,<3" "openpyxl>=3.1,<4"
+    python3 tools/parity_check.py \
+        --reference ../dicom_to_excel/dicom_to_excel.py \
+        --binary target/release/dicom_to_excel --seeds 20
+
+Two deliberate differences are neutralised on the Python side, both of them
+places where the original depends on chance: os.walk order (sorted here, as the
+Rust version does) and pandas' unstable sort of same-day rows (made stable).
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import importlib.util
+import io
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+import zlib
+from pathlib import Path
+
+import openpyxl
+import pandas as pd
+import pydicom
+from pydicom.dataelem import DataElement
+from pydicom.dataset import Dataset, FileDataset, FileMetaDataset
+from pydicom.filebase import DicomBytesIO
+from pydicom.filewriter import write_dataset, write_file_meta_info
+from pydicom.sequence import Sequence
+
+pydicom.config.settings.writing_validation_mode = pydicom.config.IGNORE
+pydicom.config.settings.reading_validation_mode = pydicom.config.IGNORE
+
+IMPLICIT_LE = "1.2.840.10008.1.2"
+EXPLICIT_LE = "1.2.840.10008.1.2.1"
+EXPLICIT_BE = "1.2.840.10008.1.2.2"
+DEFLATED = "1.2.840.10008.1.2.1.99"
+JPEG = "1.2.840.10008.1.2.4.50"
+PRIVATE_SYNTAX = "1.3.6.1.4.1.99999.1"
+
+PATIENT_NAME = "Segretissimo^Mario"
+PATIENT_ID = "ID-TOPSECRET-42"
+
+MODALITIES = ["DX", "DX", "DX", "CR", "CR", "RF", "XA", "MG", "DR", "PX", "IO",
+              "OP", "dx", "", None, "SR", "KO", "PR", "SC", "CT", "MR", "US"]
+PROJECTIONS = ["AP", "PA", "LAT", "LL", "OBL", "AXIAL", "LATERAL", "SKYLINE", ""]
+NOISE = ["ORTO", "ORTHO", "ERECT", "SUPINE", "GRID", "TABLE", "WALL", "BUCKY",
+         "DECUBITUS", "STANDING", "2 PROIEZIONI", "DX", "SX", "BIL", ""]
+ITALIAN = ["TORACE", "MANO", "PIEDE", "COLONNA LOMBARE", "BACINO", "PIÈDE",
+           "ARTICOLAZIONE", "RX TORACE", "RXMANO", "COLLO PIEDE"]
+AGES = ["000Y", "001Y", "016Y", "017Y", "060Y", "061Y", "045Y", "102Y",
+        "006M", "018M", "200D", "010W", "abc", "45", "", None, "045Y "]
+
+
+def description(rng: random.Random, body_parts: list[str]) -> str:
+    kind = rng.random()
+    if kind < 0.04:
+        return rng.choice(["", "   ", "NONE", "none"])
+    if kind < 0.10:
+        return rng.choice(["ERECT", "STYLE_M", "PROC-1", "MENU 3", "0012_MANO",
+                           "7 - CHEST", "/", "//FOOT//", "FOOT_AP", "A/B C",
+                           "=HYPERLINK(1)", "<b>&\"'", "C SPINE", "LSPINE"])
+    part = rng.choice(body_parts + ITALIAN)
+    words = [part, rng.choice(PROJECTIONS), rng.choice(NOISE)]
+    if rng.random() < 0.2:
+        words.insert(0, rng.choice(body_parts))
+    text = " ".join(w for w in words if w)
+    if rng.random() < 0.3:
+        text = f"{part}/{text}/STYLE_{rng.choice('MQRS')}"
+    if rng.random() < 0.3:
+        text = text.lower()
+    if rng.random() < 0.1:
+        text = f"{rng.randint(1, 9999):04d}_{text}"
+    return text[:64]
+
+
+def dose_text(rng: random.Random) -> str:
+    kind = rng.random()
+    if kind < 0.6:
+        return f"{10 ** rng.uniform(-8, 4):.6g}"[:16]
+    if kind < 0.75:
+        return f"{rng.uniform(0, 500):.3f}"[:16]
+    return rng.choice(["0", "0.1", "0.09999999", "0.001", "1e-05", "-3.5",
+                       "100000", "2.5E+01", "", "NONE", " 1.5 ", "1.125"])
+
+
+def make_dataset(rng, body_parts, study, syntax):
+    ds = Dataset()
+    charset = study["charset"]
+    if charset:
+        ds.SpecificCharacterSet = charset
+    ds.SOPClassUID = study["sop"]
+    ds.SOPInstanceUID = f"1.2.826.0.1.{rng.getrandbits(60)}"
+    ds.PatientName = PATIENT_NAME
+    ds.PatientID = PATIENT_ID
+    if study["modality"] is not None:
+        ds.Modality = study["modality"]
+    if study["date"] is not None and rng.random() > 0.02:
+        ds.StudyDate = study["date"]
+    if study["age"] is not None:
+        ds.add(DataElement(0x00101010, "AS", study["age"]))
+    if study["uid"] is not None:
+        ds.StudyInstanceUID = study["uid"]
+    ds.SeriesInstanceUID = f"1.2.826.0.2.{rng.getrandbits(60)}"
+    ds.Manufacturer = rng.choice(["FUJIFILM", "AGFA", "", "Siemens"])
+
+    tags = [(0x00181400, "LO"), (0x0008103E, "LO"), (0x00081030, "LO"),
+            (0x00321060, "LO"), (0x00400254, "LO"), (0x00181030, "LO"),
+            (0x00180015, "CS")]
+    for tag, vr in rng.sample(tags, rng.choice([0, 1, 1, 2, 3])):
+        ds.add(DataElement(tag, vr, description(rng, body_parts)))
+
+    # Implicit VR readers parse DS values, so keep those files well formed.
+    dose = dose_text(rng)
+    well_formed = dose.strip() not in ("", "NONE")
+    roll = rng.random()
+    if roll < 0.55 and (syntax != IMPLICIT_LE or well_formed):
+        vr = "DS" if well_formed else "LO"
+        ds.add(DataElement(0x0018115E, vr, dose))
+    elif roll < 0.62 and well_formed:
+        ds.add(DataElement(0x00408302, "DS", dose))
+    elif roll < 0.66:
+        ds.add(DataElement(0x00400302, "US", rng.randint(0, 900)))
+
+    if rng.random() < 0.2:
+        item = Dataset()
+        item.CodeValue = "X"
+        item.StudyDate = "19000101"
+        item.SeriesDescription = "DECOY INSIDE SEQUENCE"
+        ds.add(DataElement(0x00081032, "SQ", Sequence([item])))
+    if rng.random() < 0.2:
+        item = Dataset()
+        item.CodeValue = "Y"
+        private = DataElement(0x00091010, "SQ", Sequence([item]))
+        private.is_undefined_length = True
+        ds.add(DataElement(0x00090010, "LO", "VENDOR"))
+        ds.add(private)
+    return ds
+
+
+def write_file(path: Path, ds: Dataset, syntax: str, rng) -> None:
+    meta = FileMetaDataset()
+    meta.MediaStorageSOPClassUID = ds.SOPClassUID
+    meta.MediaStorageSOPInstanceUID = ds.SOPInstanceUID
+    meta.TransferSyntaxUID = syntax
+    meta.ImplementationClassUID = "1.2.826.0.3"
+
+    if syntax == DEFLATED:
+        head = DicomBytesIO()
+        head.is_little_endian, head.is_implicit_VR = True, False
+        write_file_meta_info(head, meta, enforce_standard=True)
+        body = DicomBytesIO()
+        body.is_little_endian, body.is_implicit_VR = True, False
+        write_dataset(body, ds)
+        squeeze = zlib.compressobj(wbits=-15)
+        packed = squeeze.compress(body.getvalue()) + squeeze.flush()
+        path.write_bytes(bytes(128) + b"DICM" + head.getvalue() + packed)
+        return
+
+    full = FileDataset(str(path), {}, file_meta=meta, preamble=bytes(128))
+    full.update(ds)
+    full.is_little_endian = syntax != EXPLICIT_BE
+    full.is_implicit_VR = syntax == IMPLICIT_LE
+    if syntax == JPEG:
+        full.add(DataElement(0x7FE00010, "OB", pydicom.encaps.encapsulate([b"\xff\xd8\xff\xd9"])))
+        full[0x7FE00010].is_undefined_length = True
+    elif rng.random() < 0.5:
+        full.add(DataElement(0x7FE00010, "OW", bytes(64)))
+    full.save_as(str(path), write_like_original=False)
+
+
+def make_study(rng, index):
+    year = rng.choice(["2022", "2023", "2024", "2024"])
+    date = f"{year}{rng.randint(1, 12):02d}{rng.randint(1, 28):02d}"
+    roll = rng.random()
+    if roll < 0.03:
+        date = None
+    elif roll < 0.05:
+        date = f"{year}.01.05"
+    sop = "1.2.840.10008.5.1.4.1.1.1.1"
+    if rng.random() < 0.04:
+        sop = "1.2.840.10008.5.1.4.1.1.88.11"
+    return {
+        "uid": None if rng.random() < 0.05 else f"1.2.826.0.9.{index}.{rng.getrandbits(40)}",
+        "date": date,
+        "modality": rng.choice(MODALITIES),
+        "age": rng.choice(AGES),
+        "sop": sop,
+        "charset": rng.choice([None, "ISO_IR 100", "ISO_IR 192"]),
+    }
+
+
+def generate(root: Path, rng: random.Random, studies: int, body_parts: list[str]) -> int:
+    folders = ["", "OsiriX/DATABASE.noindex/10000", "OsiriX/DATABASE.noindex/20000",
+               "RX polso", "0012 RX mano", "ECO addome/sub", "b", "a", "B"]
+    written = 0
+    for index in range(studies):
+        study = make_study(rng, index)
+        syntax = rng.choice([IMPLICIT_LE, EXPLICIT_LE, EXPLICIT_LE, EXPLICIT_LE,
+                             EXPLICIT_BE, DEFLATED, JPEG, PRIVATE_SYNTAX])
+        for image in range(rng.choice([1, 1, 2, 3, 5])):
+            folder = root / rng.choice(folders)
+            folder.mkdir(parents=True, exist_ok=True)
+            name = f"IM{rng.randint(0, 999999):06d}-{index}-{image}.dcm"
+            path = folder / name
+            write_file(path, make_dataset(rng, body_parts, study, syntax), syntax, rng)
+            written += 1
+            roll = rng.random()
+            raw = path.read_bytes()
+            if roll < 0.01:
+                path.write_bytes(raw[132:])  # no preamble: both must skip it
+            elif roll < 0.02 and syntax == EXPLICIT_LE:
+                # Wrong file meta group length: pydicom tolerates this.
+                at = raw.index(b"\x02\x00\x00\x00UL")
+                path.write_bytes(raw[: at + 8] + (7).to_bytes(4, "little") + raw[at + 12:])
+            elif roll < 0.03 and syntax == EXPLICIT_LE:
+                # No group length element at all.
+                at = raw.index(b"\x02\x00\x00\x00UL")
+                path.write_bytes(raw[:at] + raw[at + 12:])
+
+    (root / "notes.txt").write_text("not dicom")
+    (root / "empty").write_bytes(b"")
+    (root / "noise.bin").write_bytes(rng.randbytes(4096))
+    (root / "._resource").write_bytes(b"\x00\x05\x16\x07" + bytes(200))
+    return written
+
+
+@contextlib.contextmanager
+def deterministic_reference():
+    walk, sort_values = os.walk, pd.DataFrame.sort_values
+
+    def sorted_walk(top, *args, **kwargs):
+        for directory, folders, files in walk(top, *args, **kwargs):
+            folders.sort()
+            files.sort()
+            yield directory, folders, files
+
+    def stable_sort(self, *args, **kwargs):
+        kwargs.setdefault("kind", "mergesort")
+        return sort_values(self, *args, **kwargs)
+
+    os.walk, pd.DataFrame.sort_values = sorted_walk, stable_sort
+    try:
+        yield
+    finally:
+        os.walk, pd.DataFrame.sort_values = walk, sort_values
+
+
+def load_reference(path: Path):
+    spec = importlib.util.spec_from_file_location("reference_dicom_to_excel", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def rgb(color) -> str | None:
+    value = getattr(color, "rgb", None)
+    return value[-6:] if isinstance(value, str) else None
+
+
+def style_of(cell) -> tuple:
+    fill = rgb(cell.fill.fgColor) if cell.fill.patternType == "solid" else None
+    border = tuple(getattr(cell.border, side).style for side in ("left", "right", "top", "bottom"))
+    return (
+        cell.font.name, float(cell.font.sz), bool(cell.font.b), fill, border,
+        cell.alignment.horizontal, cell.alignment.vertical, bool(cell.alignment.wrapText),
+    )
+
+
+def widths(sheet) -> dict[int, float]:
+    out = {}
+    for dim in sheet.column_dimensions.values():
+        if dim.width is not None and dim.min is not None:
+            for column in range(dim.min, dim.max + 1):
+                out[column] = round(dim.width, 2)
+    return out
+
+
+def compare(expected_path: Path, actual_path: Path) -> list[str]:
+    expected = openpyxl.load_workbook(expected_path)
+    actual = openpyxl.load_workbook(actual_path)
+    problems: list[str] = []
+    if expected.sheetnames != actual.sheetnames:
+        return [f"sheets: {expected.sheetnames} != {actual.sheetnames}"]
+    for name in expected.sheetnames:
+        a, b = expected[name], actual[name]
+        merged_a = sorted(str(r) for r in a.merged_cells.ranges)
+        merged_b = sorted(str(r) for r in b.merged_cells.ranges)
+        for label, left, right in [
+            ("merged", merged_a, merged_b),
+            ("freeze", a.freeze_panes, b.freeze_panes),
+            ("autofilter", a.auto_filter.ref, b.auto_filter.ref),
+            ("size", (a.max_row, a.max_column), (b.max_row, b.max_column)),
+            ("widths", widths(a), widths(b)),
+        ]:
+            if left != right:
+                problems.append(f"{name} {label}: {left} != {right}")
+        hidden = {
+            (row, column)
+            for r in a.merged_cells.ranges
+            for row in range(r.min_row, r.max_row + 1)
+            for column in range(r.min_col, r.max_col + 1)
+            if (row, column) != (r.min_row, r.min_col)
+        }
+        for row in range(1, max(a.max_row, b.max_row) + 1):
+            # 15 pt is Excel's default, which XlsxWriter leaves implicit.
+            height_a = a.row_dimensions[row].height or 15.0
+            height_b = b.row_dimensions[row].height or 15.0
+            if abs(height_a - height_b) > 0.3:
+                problems.append(f"{name} row {row} height: {height_a} != {height_b}")
+            for column in range(1, max(a.max_column, b.max_column) + 1):
+                left, right = a.cell(row, column), b.cell(row, column)
+                if left.value != right.value:
+                    problems.append(f"{name} {left.coordinate}: {left.value!r} != {right.value!r}")
+                elif (row, column) not in hidden and style_of(left) != style_of(right):
+                    problems.append(f"{name} {left.coordinate} style: {style_of(left)} != {style_of(right)}")
+            if len(problems) > 25:
+                return problems
+    return problems
+
+
+def check_no_patient_identity(path: Path) -> list[str]:
+    with zipfile.ZipFile(path) as archive:
+        text = b"".join(archive.read(n) for n in archive.namelist())
+    return [f"{secret} leaked into the workbook"
+            for secret in (b"Segretissimo", b"TOPSECRET") if secret in text]
+
+
+def run_one(seed: int, args, reference) -> tuple[list[str], int, int]:
+    rng = random.Random(seed)
+    work = Path(tempfile.mkdtemp(prefix=f"parity-{seed}-"))
+    try:
+        tree = work / "tree"
+        tree.mkdir()
+        body_parts = list(reference._BODY_PART_IT)
+        files = generate(tree, rng, args.studies, body_parts)
+        expected, actual = work / "expected.xlsx", work / "actual.xlsx"
+        log = io.StringIO()
+        with deterministic_reference(), contextlib.redirect_stdout(log):
+            frame = reference.scan_folder(str(tree))
+            reference.build_excel(frame, str(expected))
+        done = subprocess.run(
+            [str(args.binary), str(tree), "--output", str(actual)],
+            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=600,
+        )
+        if done.returncode != 0:
+            return [f"binary failed: {done.stdout}\n{done.stderr}"], files, 0
+        problems = compare(expected, actual) + check_no_patient_identity(actual)
+        if "Traceback" in done.stderr or "panicked" in done.stderr:
+            problems.append(done.stderr)
+        if problems and args.keep:
+            shutil.copytree(work, Path(args.keep) / f"seed-{seed}", dirs_exist_ok=True)
+        return problems, files, len(frame)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--reference", type=Path, required=True)
+    parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--seeds", type=int, default=10)
+    parser.add_argument("--first-seed", type=int, default=1)
+    parser.add_argument("--studies", type=int, default=150)
+    parser.add_argument("--keep", help="directory to keep failing cases in")
+    args = parser.parse_args()
+    args.binary = args.binary.resolve()
+    reference = load_reference(args.reference.resolve())
+
+    failed, total_files, total_rows = 0, 0, 0
+    for seed in range(args.first_seed, args.first_seed + args.seeds):
+        problems, files, rows = run_one(seed, args, reference)
+        total_files += files
+        total_rows += rows
+        if problems:
+            failed += 1
+            print(f"seed {seed}: FAIL")
+            for problem in problems[:25]:
+                print(f"    {problem}")
+    print(f"{args.seeds - failed}/{args.seeds} seeds identical "
+          f"({total_files} DICOM files, {total_rows} exported rows)")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

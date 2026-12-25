@@ -1,0 +1,1144 @@
+//! Application state and layout.
+
+use std::collections::BTreeSet;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::TryRecvError;
+
+use directories::UserDirs;
+use eframe::egui::style::ScrollStyle;
+use eframe::egui::{
+    self, Align, Button, Context, DragValue, Frame, Grid, Id, Key, Label, Layout, Margin, Modal,
+    ProgressBar, RichText, ScrollArea, TextEdit, TextStyle, Theme, Ui,
+};
+use serde::{Deserialize, Serialize};
+
+use super::about;
+use super::table;
+use super::theme::{self, ThemeChoice};
+use super::worker::{self, ExportError, Job, JobKind, Message, Picker, Picking};
+use crate::cli::{DEFAULT_OUTPUT, GuiOverrides};
+use crate::debug_dump::DebugDump;
+use crate::domain::AGE_LABELS;
+use crate::excel::{SaveError, SaveOutcome};
+use crate::i18n::{ExcelLang, Lang, UiLang};
+use crate::platform;
+use crate::scan::{Cancelled, ScanProgress, ScanReport, ScanResult, StudyRecord};
+use crate::summary::{self, AgeCounts, MonthlyTable};
+
+/// Remembered between sessions. Paths are deliberately left out: folder and
+/// file names can carry patient names.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub ui_lang: Lang,
+    pub excel_lang: Lang,
+    pub theme: ThemeChoice,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Summary,
+    Logs,
+    Debug,
+}
+
+/// Something that happened, kept as data so it follows the interface language.
+#[derive(Debug, Clone)]
+enum LogEvent {
+    Scanning(String),
+    ScanDone {
+        files: u64,
+        studies: usize,
+        skipped: u64,
+        secs: f64,
+    },
+    Warnings(Box<ScanReport>),
+    ChecksToReview(usize),
+    NoStudies,
+    ScanCancelled,
+    Exporting(usize),
+    Saved {
+        path: String,
+        rows: usize,
+    },
+    Locked {
+        requested: String,
+        cause: String,
+    },
+    SavedAlternate {
+        path: String,
+        rows: usize,
+    },
+    NotAFolder(String),
+    DicomTarget(String),
+    FolderTarget(String),
+    Failed(String),
+    OpenFailed(String),
+    WorkerFailed,
+}
+
+impl LogEvent {
+    fn text(&self, ui: UiLang) -> String {
+        match self {
+            LogEvent::Scanning(path) => ui.scanning_path(path),
+            LogEvent::ScanDone {
+                files,
+                studies,
+                skipped,
+                secs,
+            } => ui.scan_done(*files, *studies, *skipped, *secs),
+            LogEvent::Warnings(report) => report.warnings(ui).join("\n"),
+            LogEvent::ChecksToReview(n) => ui.checks_to_review(*n),
+            LogEvent::NoStudies => format!("{} {}", ui.no_studies(), ui.no_studies_tip()),
+            LogEvent::ScanCancelled => ui.scan_cancelled().to_string(),
+            LogEvent::Exporting(n) => ui.exporting_studies(*n),
+            LogEvent::Saved { path, rows } => ui.saved(path, *rows),
+            LogEvent::Locked { requested, cause } => ui.locked(requested, cause),
+            LogEvent::SavedAlternate { path, rows } => ui.saved_alternate(path, *rows),
+            LogEvent::NotAFolder(path) => ui.not_a_folder(path),
+            LogEvent::DicomTarget(path) => ui.refuse_dicom_overwrite(path),
+            LogEvent::FolderTarget(path) => ui.output_is_folder(path),
+            LogEvent::Failed(detail) => ui.error(detail),
+            LogEvent::OpenFailed(detail) => ui.open_folder_failed(detail),
+            LogEvent::WorkerFailed => ui.worker_failed().to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Severity {
+    Success,
+    Warning,
+    Error,
+}
+
+struct Banner {
+    severity: Severity,
+    events: Vec<LogEvent>,
+    reveal: Option<PathBuf>,
+}
+
+struct Scanned {
+    /// The source field as it was when the scan started.
+    root: String,
+    result: ScanResult,
+    years: Vec<(String, usize)>,
+    selected: BTreeSet<String>,
+}
+
+impl Scanned {
+    fn selected_count(&self) -> usize {
+        self.years
+            .iter()
+            .filter(|(year, _)| self.selected.contains(year))
+            .map(|(_, count)| count)
+            .sum()
+    }
+}
+
+/// Figures for the Summary tab, rebuilt only when their inputs change.
+struct SummaryView {
+    studies: usize,
+    table: Option<MonthlyTable>,
+    ages: AgeCounts,
+}
+
+/// A path shown as editable text. A path chosen in a dialog is kept as is, so
+/// names that are not valid Unicode still work.
+#[derive(Default)]
+struct PathField {
+    text: String,
+    picked: Option<PathBuf>,
+}
+
+impl PathField {
+    fn set(&mut self, path: PathBuf) {
+        self.text = path.display().to_string();
+        self.picked = Some(path);
+    }
+
+    fn path(&self) -> Option<PathBuf> {
+        match &self.picked {
+            Some(path) if path.display().to_string() == self.text => Some(path.clone()),
+            _ => clean_path(&self.text),
+        }
+    }
+}
+
+fn home_dir() -> Option<PathBuf> {
+    UserDirs::new().map(|dirs| dirs.home_dir().to_path_buf())
+}
+
+/// Where a bare file name is saved. A GUI has no meaningful working directory
+/// (it is `/` for macOS applications).
+fn default_folder() -> PathBuf {
+    UserDirs::new()
+        .and_then(|dirs| dirs.document_dir().map(Path::to_path_buf))
+        .filter(|dir| dir.is_dir())
+        .or_else(home_dir)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Typed or pasted text as a path: trimmed, without the quotes Windows adds
+/// with "Copy as path", with a leading `~` expanded.
+fn clean_path(text: &str) -> Option<PathBuf> {
+    let mut text = text.trim();
+    for quote in ['"', '\''] {
+        if let Some(inner) = text.strip_prefix(quote).and_then(|t| t.strip_suffix(quote)) {
+            text = inner.trim();
+        }
+    }
+    if text.is_empty() {
+        return None;
+    }
+    if let Some(rest) = text.strip_prefix('~')
+        && (rest.is_empty() || rest.starts_with(['/', '\\']))
+        && let Some(home) = home_dir()
+    {
+        return Some(home.join(rest.trim_start_matches(['/', '\\'])));
+    }
+    Some(PathBuf::from(text))
+}
+
+/// The workbook path for the output field: relative names go to the Documents
+/// folder and `.xlsx` is added when missing.
+fn output_path(field: &PathField) -> Option<PathBuf> {
+    let mut path = field.path()?;
+    if path.is_relative() {
+        path = default_folder().join(path);
+    }
+    let is_xlsx = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("xlsx"));
+    if !is_xlsx && !path.is_dir() {
+        let mut name = path.file_name()?.to_os_string();
+        name.push(".xlsx");
+        path.set_file_name(name);
+    }
+    Some(path)
+}
+
+pub struct App {
+    settings: Settings,
+    ui_lang: UiLang,
+    excel_lang: ExcelLang,
+    source: PathField,
+    output: PathField,
+    /// Output picked in the save dialog, which already asked about replacing.
+    replace_confirmed: Option<PathBuf>,
+    debug_enabled: bool,
+    debug_count: u32,
+    scan_root: String,
+    scanned: Option<Scanned>,
+    summary: Option<SummaryView>,
+    debug_dump: Option<DebugDump>,
+    debug_text: Option<(Lang, String)>,
+    job: Option<Job>,
+    progress: Option<ScanProgress>,
+    picker: Option<Picker>,
+    banner: Option<Banner>,
+    log: Vec<LogEvent>,
+    overwrite_prompt: Option<PathBuf>,
+    /// A setting changed and has not been written to disk yet.
+    unsaved_settings: bool,
+    about_open: bool,
+    tab: Tab,
+    /// Smoke test only: close the window after drawing this many more frames.
+    frames_left: Option<u32>,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, overrides: GuiOverrides) -> Self {
+        theme::install(&cc.egui_ctx);
+        let settings: Settings = cc
+            .storage
+            .and_then(|storage| eframe::get_value(storage, eframe::APP_KEY))
+            .unwrap_or_default();
+        cc.egui_ctx.set_theme(settings.theme.preference());
+
+        let mut output = PathField::default();
+        output.set(default_folder().join(DEFAULT_OUTPUT));
+        let mut app = App {
+            ui_lang: UiLang(overrides.ui_lang.unwrap_or(settings.ui_lang)),
+            excel_lang: ExcelLang(overrides.excel_lang.unwrap_or(settings.excel_lang)),
+            settings,
+            source: PathField::default(),
+            output,
+            replace_confirmed: None,
+            debug_enabled: false,
+            debug_count: 10,
+            scan_root: String::new(),
+            scanned: None,
+            summary: None,
+            debug_dump: None,
+            debug_text: None,
+            job: None,
+            progress: None,
+            picker: None,
+            banner: None,
+            log: Vec::new(),
+            overwrite_prompt: None,
+            unsaved_settings: false,
+            about_open: false,
+            tab: Tab::Summary,
+            frames_left: None,
+        };
+        if let Some(folder) = overrides.folder {
+            app.source.set(folder);
+            app.start_scan(&cc.egui_ctx);
+        }
+        app
+    }
+
+    // ── State used by tests and by the outside world ────────────────
+
+    /// Quit after `frames` frames, once no work is running.
+    pub fn close_after_frames(&mut self, frames: u32) {
+        self.frames_left = Some(frames);
+    }
+
+    /// A scan, export or file dialog is in progress.
+    pub fn busy(&self) -> bool {
+        self.job.is_some() || self.picker.is_some()
+    }
+
+    pub fn ui_lang(&self) -> UiLang {
+        self.ui_lang
+    }
+
+    pub fn excel_lang(&self) -> ExcelLang {
+        self.excel_lang
+    }
+
+    pub fn theme_choice(&self) -> ThemeChoice {
+        self.settings.theme
+    }
+
+    pub fn set_source_folder(&mut self, path: PathBuf) {
+        self.source.set(path);
+    }
+
+    pub fn set_output_file(&mut self, path: PathBuf) {
+        self.output.set(path);
+    }
+
+    /// Study counts per year found by the last scan.
+    pub fn years(&self) -> Vec<(String, usize)> {
+        self.scanned
+            .as_ref()
+            .map(|s| s.years.clone())
+            .unwrap_or_default()
+    }
+
+    /// The most recent log lines, in the interface language.
+    pub fn log_text(&self) -> String {
+        self.log
+            .iter()
+            .map(|event| event.text(self.ui_lang))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    // ── Actions ─────────────────────────────────────────────────────
+
+    fn report(&mut self, severity: Severity, events: Vec<LogEvent>, reveal: Option<PathBuf>) {
+        self.log.extend(events.iter().cloned());
+        self.banner = Some(Banner {
+            severity,
+            events,
+            reveal,
+        });
+    }
+
+    fn start_scan(&mut self, ctx: &Context) {
+        if self.busy() {
+            return;
+        }
+        let Some(root) = self.source.path() else {
+            return;
+        };
+        self.banner = None;
+        if !root.is_dir() {
+            let event = LogEvent::NotAFolder(root.display().to_string());
+            self.report(Severity::Error, vec![event], None);
+            return;
+        }
+        self.log
+            .push(LogEvent::Scanning(root.display().to_string()));
+        self.scan_root = self.source.text.trim().to_string();
+        self.progress = None;
+        let debug = self.debug_enabled.then_some(self.debug_count);
+        self.job = Some(worker::spawn_scan(root, debug, ctx.clone()));
+    }
+
+    fn scan_finished(&mut self, result: Result<ScanResult, Cancelled>, debug: Option<DebugDump>) {
+        let Ok(result) = result else {
+            self.report(Severity::Warning, vec![LogEvent::ScanCancelled], None);
+            return;
+        };
+        let report = &result.report;
+        let done = LogEvent::ScanDone {
+            files: report.files_scanned,
+            studies: report.studies_found,
+            skipped: report.skipped_non_xray,
+            secs: report.elapsed.as_secs_f64(),
+        };
+        let checks = report.warning_count();
+        if checks > 0 {
+            self.log.push(LogEvent::Warnings(Box::new(report.clone())));
+        }
+        let mut events = vec![done];
+        if result.records.is_empty() {
+            events.push(LogEvent::NoStudies);
+        }
+        if checks > 0 {
+            events.push(LogEvent::ChecksToReview(checks));
+        }
+        let severity = if events.len() > 1 {
+            Severity::Warning
+        } else {
+            Severity::Success
+        };
+        self.report(severity, events, None);
+        let years = summary::years(&result.records);
+        let selected = years.iter().map(|(year, _)| year.clone()).collect();
+        self.scanned = Some(Scanned {
+            root: self.scan_root.clone(),
+            result,
+            years,
+            selected,
+        });
+        self.summary = None;
+        self.tab = if debug.is_some() {
+            Tab::Debug
+        } else {
+            Tab::Summary
+        };
+        self.debug_dump = debug;
+        self.debug_text = None;
+    }
+
+    /// The scanned data no longer matches the source field.
+    fn stale(&self) -> bool {
+        self.scanned
+            .as_ref()
+            .is_some_and(|s| s.root != self.source.text.trim())
+    }
+
+    fn request_export(&mut self, ctx: &Context) {
+        let Some(target) = output_path(&self.output) else {
+            return;
+        };
+        let confirmed = self.replace_confirmed.as_ref() == Some(&target);
+        self.output.set(target.clone());
+        if target.is_file() && !confirmed {
+            self.overwrite_prompt = Some(target);
+        } else {
+            self.start_export(target, ctx);
+        }
+    }
+
+    fn start_export(&mut self, target: PathBuf, ctx: &Context) {
+        if self.busy() {
+            return;
+        }
+        let Some(scanned) = &self.scanned else {
+            return;
+        };
+        let records: Vec<StudyRecord> =
+            summary::filter_years(&scanned.result.records, &scanned.selected)
+                .into_iter()
+                .cloned()
+                .collect();
+        if records.is_empty() {
+            return;
+        }
+        self.banner = None;
+        self.log.push(LogEvent::Exporting(records.len()));
+        self.job = Some(worker::spawn_export(
+            records,
+            self.excel_lang,
+            target,
+            ctx.clone(),
+        ));
+    }
+
+    fn export_finished(&mut self, outcome: Result<SaveOutcome, ExportError>, rows: usize) {
+        self.replace_confirmed = None;
+        let text = |path: &Path| path.display().to_string();
+        match outcome {
+            Ok(SaveOutcome::Saved(path)) => {
+                let event = LogEvent::Saved {
+                    path: text(&path),
+                    rows,
+                };
+                self.report(Severity::Success, vec![event], Some(path));
+            }
+            Ok(SaveOutcome::SavedElsewhere {
+                requested,
+                actual,
+                cause,
+            }) => {
+                let events = vec![
+                    LogEvent::Locked {
+                        requested: text(&requested),
+                        cause,
+                    },
+                    LogEvent::SavedAlternate {
+                        path: text(&actual),
+                        rows,
+                    },
+                ];
+                self.report(Severity::Warning, events, Some(actual));
+            }
+            Err(error) => {
+                let event = match error {
+                    ExportError::Save(SaveError::IsDicom(path)) => {
+                        LogEvent::DicomTarget(text(&path))
+                    }
+                    ExportError::Save(SaveError::IsDirectory(path)) => {
+                        LogEvent::FolderTarget(text(&path))
+                    }
+                    ExportError::Save(SaveError::Io(e)) => LogEvent::Failed(e.to_string()),
+                    ExportError::Build(detail) => LogEvent::Failed(detail),
+                };
+                self.report(Severity::Error, vec![event], None);
+            }
+        }
+    }
+
+    fn reveal(&mut self, path: &Path) {
+        if let Err(e) = platform::reveal_in_file_manager(path) {
+            self.report(
+                Severity::Error,
+                vec![LogEvent::OpenFailed(e.to_string())],
+                None,
+            );
+        }
+    }
+
+    fn pick(&mut self, what: Picking, frame: &eframe::Frame, ctx: &Context) {
+        let dialog = match what {
+            Picking::Source => {
+                let mut dialog = rfd::FileDialog::new().set_title(self.ui_lang.pick_source_title());
+                if let Some(dir) = self.source.path().filter(|p| p.is_dir()) {
+                    dialog = dialog.set_directory(dir);
+                }
+                dialog
+            }
+            Picking::Output => {
+                let current = output_path(&self.output);
+                let name = current
+                    .as_deref()
+                    .and_then(Path::file_name)
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| DEFAULT_OUTPUT.to_string());
+                let folder = current
+                    .as_deref()
+                    .and_then(Path::parent)
+                    .filter(|p| p.is_dir())
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(default_folder);
+                rfd::FileDialog::new()
+                    .set_title(self.ui_lang.pick_output_title())
+                    .add_filter("Excel", &["xlsx"])
+                    .set_file_name(name)
+                    .set_directory(folder)
+            }
+        };
+        self.picker = Some(worker::spawn_picker(
+            what,
+            dialog.set_parent(frame),
+            ctx.clone(),
+        ));
+    }
+
+    /// Collect results from background threads.
+    fn poll(&mut self) {
+        if let Some(picker) = &self.picker {
+            match picker.rx.try_recv() {
+                Ok(picked) => {
+                    let what = picker.what;
+                    self.picker = None;
+                    if let Some(path) = picked {
+                        match what {
+                            Picking::Source => self.source.set(path),
+                            Picking::Output => {
+                                self.replace_confirmed = Some(path.clone());
+                                self.output.set(path);
+                            }
+                        }
+                    }
+                }
+                Err(TryRecvError::Disconnected) => self.picker = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        while let Some(job) = &self.job {
+            match job.rx.try_recv() {
+                Ok(Message::Progress(progress)) => self.progress = Some(progress),
+                Ok(Message::Scanned { result, debug }) => {
+                    self.job = None;
+                    self.scan_finished(result, debug);
+                }
+                Ok(Message::Exported { outcome, rows }) => {
+                    self.job = None;
+                    self.export_finished(outcome, rows);
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.job = None;
+                    self.report(Severity::Error, vec![LogEvent::WorkerFailed], None);
+                }
+                Err(TryRecvError::Empty) => break,
+            }
+        }
+    }
+
+    fn set_ui_lang(&mut self, lang: Lang) {
+        self.ui_lang = UiLang(lang);
+        self.settings.ui_lang = lang;
+        self.unsaved_settings = true;
+    }
+
+    fn set_excel_lang(&mut self, lang: Lang) {
+        self.excel_lang = ExcelLang(lang);
+        self.settings.excel_lang = lang;
+        self.unsaved_settings = true;
+        self.summary = None;
+    }
+
+    // ── Layout ──────────────────────────────────────────────────────
+
+    fn top_bar(&mut self, ui: &mut Ui) {
+        let t = self.ui_lang;
+        egui::Panel::top("top_bar").show(ui, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(t.app_title()).heading().strong());
+                if ui.available_width() > 660.0 {
+                    ui.label(RichText::new(t.app_subtitle()).weak());
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button(t.about_button()).clicked() {
+                        self.about_open = true;
+                    }
+                    let dark = ui.ctx().theme() == Theme::Dark;
+                    let label = if dark {
+                        t.theme_light()
+                    } else {
+                        t.theme_dark()
+                    };
+                    if ui.button(label).on_hover_text(t.theme_hover()).clicked() {
+                        self.settings.theme = if dark {
+                            ThemeChoice::Light
+                        } else {
+                            ThemeChoice::Dark
+                        };
+                        ui.ctx().set_theme(self.settings.theme.preference());
+                        self.unsaved_settings = true;
+                    }
+                    ui.separator();
+                    if let Some(lang) =
+                        language_selector(ui, t.label_excel_lang(), self.excel_lang.0)
+                    {
+                        self.set_excel_lang(lang);
+                    }
+                    ui.separator();
+                    if let Some(lang) = language_selector(ui, t.label_ui_lang(), self.ui_lang.0) {
+                        self.set_ui_lang(lang);
+                    }
+                });
+            });
+            ui.add_space(4.0);
+        });
+    }
+
+    fn source_card(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
+        let t = self.ui_lang;
+        let idle = !self.busy();
+        card(ui, |ui| {
+            ui.label(section_title(t.card_source()));
+            ui.add_enabled_ui(idle, |ui| {
+                let label = ui.label(t.label_source());
+                row_from_right(ui, |ui| {
+                    if ui.button(RichText::new(t.scan()).strong()).clicked() {
+                        self.start_scan(&ui.ctx().clone());
+                    }
+                    if ui.button(t.browse()).clicked() {
+                        self.pick(Picking::Source, frame, &ui.ctx().clone());
+                    }
+                    let edit = ui
+                        .add(
+                            TextEdit::singleline(&mut self.source.text)
+                                .hint_text(t.hint_source())
+                                .desired_width(f32::INFINITY),
+                        )
+                        .labelled_by(label.id);
+                    if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        self.start_scan(&ui.ctx().clone());
+                    }
+                });
+
+                let label = ui.label(t.label_output());
+                row_from_right(ui, |ui| {
+                    if ui.button(t.open_folder()).clicked()
+                        && let Some(target) = output_path(&self.output)
+                    {
+                        self.reveal(&target);
+                    }
+                    if ui.button(t.save_as()).clicked() {
+                        self.pick(Picking::Output, frame, &ui.ctx().clone());
+                    }
+                    ui.add(
+                        TextEdit::singleline(&mut self.output.text).desired_width(f32::INFINITY),
+                    )
+                    .labelled_by(label.id);
+                });
+            });
+            if self.stale() {
+                let (text, _) = theme::palette(ui.ctx().theme()).warning;
+                ui.colored_label(text, format!("⚠  {}", t.source_changed()));
+            }
+        });
+    }
+
+    fn years_card(&mut self, ui: &mut Ui) {
+        let t = self.ui_lang;
+        let idle = !self.busy();
+        card(ui, |ui| {
+            ui.add_enabled_ui(idle, |ui| {
+                let has_years = self.scanned.as_ref().is_some_and(|s| !s.years.is_empty());
+                ui.horizontal(|ui| {
+                    ui.label(section_title(t.card_years()));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add_enabled_ui(has_years, |ui| {
+                            let none = ui.button(t.select_none()).clicked();
+                            let all = ui.button(t.select_all()).clicked();
+                            if (all || none)
+                                && let Some(s) = &mut self.scanned
+                            {
+                                s.selected = if all {
+                                    s.years.iter().map(|(year, _)| year.clone()).collect()
+                                } else {
+                                    BTreeSet::new()
+                                };
+                                self.summary = None;
+                            }
+                        });
+                    });
+                });
+                match &mut self.scanned {
+                    Some(s) if !s.years.is_empty() => {
+                        ui.horizontal_wrapped(|ui| {
+                            for (year, count) in &s.years {
+                                let mut on = s.selected.contains(year);
+                                let label = format!("{year}  ({})", t.studies_count(*count));
+                                if ui.checkbox(&mut on, label).changed() {
+                                    if on {
+                                        s.selected.insert(year.clone());
+                                    } else {
+                                        s.selected.remove(year);
+                                    }
+                                    self.summary = None;
+                                }
+                            }
+                        });
+                    }
+                    Some(_) => {
+                        ui.label(RichText::new(t.no_studies()).weak());
+                    }
+                    None => {
+                        ui.label(RichText::new(t.years_empty()).weak());
+                    }
+                }
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.debug_enabled, t.debug())
+                        .on_hover_text(t.debug_hint());
+                    ui.add_enabled_ui(self.debug_enabled, |ui| {
+                        let label = ui.label(t.debug_count());
+                        ui.add(DragValue::new(&mut self.debug_count).range(1..=500))
+                            .labelled_by(label.id);
+                    });
+                    if let Some(s) = self.scanned.as_ref().filter(|s| !s.years.is_empty()) {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let total = s.result.records.len();
+                            ui.label(t.selection_count(s.selected_count(), total));
+                        });
+                    }
+                });
+            });
+        });
+    }
+
+    fn export_row(&mut self, ui: &mut Ui) {
+        let t = self.ui_lang;
+        let blocker = match &self.scanned {
+            None => Some(t.scan_first_hint()),
+            Some(_) if self.stale() => Some(t.source_changed()),
+            Some(s) if s.selected_count() == 0 => Some(t.select_year_hint()),
+            Some(_) => None,
+        };
+        let enabled = blocker.is_none() && !self.busy() && !self.output.text.trim().is_empty();
+        let palette = theme::palette(ui.ctx().theme());
+        ui.horizontal(|ui| {
+            let text = RichText::new(t.export_excel())
+                .size(16.0)
+                .strong()
+                .color(palette.on_accent);
+            let button = Button::new(text)
+                .fill(palette.accent)
+                .min_size([220.0, 40.0].into());
+            let mut response = ui.add_enabled(enabled, button);
+            if let Some(hint) = blocker {
+                response = response.on_disabled_hover_text(hint);
+                ui.label(RichText::new(hint).weak());
+            }
+            if response.clicked() {
+                self.request_export(&ui.ctx().clone());
+            }
+        });
+    }
+
+    /// Progress of the running job, or the outcome of the last action.
+    fn status(&mut self, ui: &mut Ui) {
+        let t = self.ui_lang;
+        if let Some(job) = &self.job {
+            card(ui, |ui| match (job.kind, self.progress) {
+                (JobKind::Scan, progress) => {
+                    ui.horizontal(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button(t.cancel()).clicked() {
+                                job.cancel.store(true, Ordering::Relaxed);
+                            }
+                            match progress.filter(|p| p.total > 0) {
+                                Some(p) => {
+                                    let text = t.progress(p.done, p.total, p.studies, p.skipped);
+                                    ui.add(
+                                        ProgressBar::new(p.done as f32 / p.total as f32).text(text),
+                                    );
+                                }
+                                None => {
+                                    ui.label(t.scanning());
+                                    ui.spinner();
+                                }
+                            }
+                        });
+                    });
+                }
+                (JobKind::Export, _) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(t.exporting());
+                    });
+                }
+            });
+            return;
+        }
+
+        let Some(banner) = &self.banner else {
+            return;
+        };
+        let palette = theme::palette(ui.ctx().theme());
+        let ((text, fill), icon) = match banner.severity {
+            Severity::Success => (palette.success, "✔"),
+            Severity::Warning => (palette.warning, "⚠"),
+            Severity::Error => (palette.error, "✖"),
+        };
+        let mut dismiss = false;
+        let mut reveal = None;
+        Frame::new()
+            .fill(fill)
+            .corner_radius(8)
+            .inner_margin(Margin::same(12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                for (index, event) in banner.events.iter().enumerate() {
+                    let prefix = if index == 0 { icon } else { "    " };
+                    let line = format!("{prefix}  {}", event.text(t));
+                    ui.add(Label::new(RichText::new(line).color(text)).wrap());
+                }
+                ui.horizontal(|ui| {
+                    if banner.reveal.is_some() && ui.button(t.open_folder()).clicked() {
+                        reveal.clone_from(&banner.reveal);
+                    }
+                    if ui.button(t.dismiss()).clicked() {
+                        dismiss = true;
+                    }
+                });
+            });
+        if dismiss {
+            self.banner = None;
+        }
+        if let Some(path) = reveal {
+            self.reveal(&path);
+        }
+    }
+
+    fn tabs(&mut self, ui: &mut Ui) {
+        let t = self.ui_lang;
+        ui.horizontal(|ui| {
+            for (tab, label) in [
+                (Tab::Summary, t.tab_summary()),
+                (Tab::Logs, t.tab_logs()),
+                (Tab::Debug, t.tab_debug()),
+            ] {
+                ui.selectable_value(&mut self.tab, tab, RichText::new(label).strong());
+            }
+        });
+        card(ui, |ui| match self.tab {
+            Tab::Summary => self.summary_tab(ui),
+            Tab::Logs => self.logs_tab(ui),
+            Tab::Debug => self.debug_tab(ui),
+        });
+    }
+
+    fn summary_tab(&mut self, ui: &mut Ui) {
+        let t = self.ui_lang;
+        let Some(scanned) = &self.scanned else {
+            ui.label(RichText::new(t.summary_empty()).weak());
+            return;
+        };
+        let excel = self.excel_lang;
+        let view = self.summary.get_or_insert_with(|| {
+            let records = summary::filter_years(&scanned.result.records, &scanned.selected);
+            SummaryView {
+                studies: records.len(),
+                table: summary::monthly_table(&records, excel),
+                ages: summary::age_counts(&records),
+            }
+        });
+
+        let warnings = scanned.result.report.warnings(t);
+        if !warnings.is_empty() {
+            ui.label(section_title(t.data_quality()));
+            let (color, _) = theme::palette(ui.ctx().theme()).warning;
+            for warning in warnings {
+                let line = if warning.starts_with(' ') {
+                    warning
+                } else {
+                    format!("⚠  {warning}")
+                };
+                ui.add(Label::new(RichText::new(line).color(color)).wrap());
+            }
+            ui.add_space(6.0);
+        }
+
+        if view.studies == 0 {
+            let text = if scanned.result.records.is_empty() {
+                t.no_studies()
+            } else {
+                t.summary_nothing_selected()
+            };
+            ui.label(RichText::new(text).weak());
+        } else {
+            if let Some(table) = &view.table {
+                ui.label(section_title(t.by_month()));
+                table::show(ui, t, table);
+                ui.add_space(6.0);
+            }
+            ui.label(section_title(t.by_age()));
+            Grid::new("summary_ages")
+                .striped(true)
+                .min_row_height(22.0)
+                .show(ui, |ui| {
+                    for (label, count) in AGE_LABELS.iter().zip(view.ages.groups) {
+                        ui.monospace(*label);
+                        ui.monospace(format!("{count:>6}"));
+                        ui.end_row();
+                    }
+                    if view.ages.unknown > 0 {
+                        ui.label(t.unknown_age());
+                        ui.monospace(format!("{:>6}", view.ages.unknown));
+                        ui.end_row();
+                    }
+                });
+        }
+    }
+
+    fn logs_tab(&mut self, ui: &mut Ui) {
+        let t = self.ui_lang;
+        let text = self.log_text();
+        ui.horizontal(|ui| {
+            if ui.button(t.copy()).clicked() {
+                ui.ctx().copy_text(text.clone());
+            }
+            if ui.button(t.clear()).clicked() {
+                self.log.clear();
+            }
+        });
+        read_only_text(ui, "log_text", &text);
+    }
+
+    fn debug_tab(&mut self, ui: &mut Ui) {
+        let t = self.ui_lang;
+        let (color, _) = theme::palette(ui.ctx().theme()).warning;
+        ui.add(Label::new(RichText::new(format!("⚠  {}", t.debug_privacy())).color(color)).wrap());
+        let Some(dump) = &self.debug_dump else {
+            ui.label(RichText::new(t.debug_empty()).weak());
+            return;
+        };
+        if self
+            .debug_text
+            .as_ref()
+            .is_none_or(|(lang, _)| *lang != t.0)
+        {
+            self.debug_text = Some((t.0, dump.render(t)));
+        }
+        if let Some((_, text)) = &self.debug_text {
+            if ui.button(t.copy()).clicked() {
+                ui.ctx().copy_text(text.clone());
+            }
+            read_only_text(ui, "debug_text", text);
+        }
+    }
+
+    fn modals(&mut self, ctx: &Context) {
+        if self.about_open && about::show(ctx, self.ui_lang) {
+            self.about_open = false;
+        }
+        let Some(path) = self.overwrite_prompt.clone() else {
+            return;
+        };
+        let t = self.ui_lang;
+        let mut decision = None;
+        let response = Modal::new(Id::unique("overwrite")).show(ctx, |ui| {
+            ui.set_max_width(480.0);
+            ui.label(section_title(t.overwrite_question()));
+            ui.label(path.display().to_string());
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button(t.overwrite()).clicked() {
+                    decision = Some(true);
+                }
+                if ui.button(t.cancel()).clicked() {
+                    decision = Some(false);
+                }
+            });
+        });
+        if response.should_close() {
+            decision.get_or_insert(false);
+        }
+        if let Some(replace) = decision {
+            self.overwrite_prompt = None;
+            if replace {
+                self.start_export(path, ctx);
+            }
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.poll();
+        match self.frames_left {
+            Some(0) if !self.busy() => {
+                let _ = writeln!(std::io::stdout(), "smoke test: window drawn");
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                self.frames_left = None;
+            }
+            Some(left) => {
+                self.frames_left = Some(left.saturating_sub(1));
+                ctx.request_repaint();
+            }
+            None => {}
+        }
+        // A folder dragged onto the window.
+        let dropped = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path())
+                .find(|p| p.is_dir())
+                .map(Path::to_path_buf)
+        });
+        if let Some(folder) = dropped
+            && !self.busy()
+        {
+            self.source.set(folder);
+            self.start_scan(ctx);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        self.top_bar(ui);
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.spacing_mut().scroll = ScrollStyle::solid();
+            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                self.source_card(ui, frame);
+                self.years_card(ui);
+                self.export_row(ui);
+                self.status(ui);
+                ui.add_space(4.0);
+                self.tabs(ui);
+            });
+        });
+        self.modals(&ui.ctx().clone());
+
+        // eframe only auto-saves while it is painting, so an idle window would
+        // keep a new theme or language in memory until it is closed.
+        if self.unsaved_settings
+            && let Some(storage) = frame.storage_mut()
+        {
+            eframe::set_value(storage, eframe::APP_KEY, &self.settings);
+            storage.flush();
+            self.unsaved_settings = false;
+        }
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, eframe::APP_KEY, &self.settings);
+    }
+
+    /// egui's own memory would keep the contents of text fields (paths).
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
+}
+
+fn card(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+    theme::card(ui.ctx().theme()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        contents(ui);
+    });
+    ui.add_space(2.0);
+}
+
+/// A single line filled from the right, so a text field can take what is left.
+fn row_from_right(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+    let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), contents);
+}
+
+fn section_title(text: &str) -> RichText {
+    RichText::new(text).strong().size(15.5)
+}
+
+/// `label  IT EN`, laid out right to left; returns a newly picked language.
+fn language_selector(ui: &mut Ui, label: &str, current: Lang) -> Option<Lang> {
+    let mut picked = None;
+    for (lang, text) in [(Lang::En, "EN"), (Lang::It, "IT")] {
+        if ui.selectable_label(current == lang, text).clicked() && current != lang {
+            picked = Some(lang);
+        }
+    }
+    ui.label(label);
+    picked
+}
+
+/// Selectable, scrollable, not editable.
+fn read_only_text(ui: &mut Ui, id: &str, mut text: &str) {
+    ScrollArea::vertical()
+        .id_salt(id)
+        .max_height(320.0)
+        // Full height even when it starts near the bottom of the window.
+        .min_scrolled_height(320.0)
+        .show(ui, |ui| {
+            ui.add(
+                TextEdit::multiline(&mut text)
+                    .font(TextStyle::Monospace)
+                    .desired_width(f32::INFINITY),
+            );
+        });
+}

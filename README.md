@@ -1,1 +1,268 @@
-# Bigm-1405-dicom_to_excel-Rust-edition
+# DICOM to Excel — Rust edition
+
+Reads the DICOM headers in an OsiriX MD study folder and writes a formatted
+Excel archive of X-ray exams: one row per study, plus a monthly summary. One
+program with a graphical interface and a command line, for Windows, Linux and
+macOS. A rewrite of [`dicom_to_excel`](https://github.com/Bigm-1405/dicom_to_excel)
+by Bigm.
+
+*Legge i metadati DICOM di una cartella OsiriX MD e produce un archivio Excel
+degli esami RX. Interfaccia in italiano (predefinita) o in inglese.*
+
+> **Not a medical device.** Read the [disclaimer](#avvertenza--disclaimer) first.
+
+## Download
+
+From the repository's **Releases** page:
+
+| File | Platform |
+|---|---|
+| `dicom_to_excel-<tag>-x86_64-pc-windows-msvc.exe` | Windows 10/11, 64-bit. No installer. |
+| `dicom_to_excel-<tag>-x86_64.AppImage` | Linux x86_64, glibc 2.28 or newer. |
+| `dicom_to_excel-<tag>-aarch64-apple-darwin.zip` | macOS 11+, Apple silicon. |
+| `dicom_to_excel-<tag>-x86_64-apple-darwin.zip` | macOS 11+, Intel. |
+
+There is deliberately no universal macOS binary, no standalone Linux binary and
+no install script. The SHA-256 of every file is in the release notes.
+
+### First run
+
+**Nothing is code-signed or notarized**, so every system warns you once.
+Compare the checksum before you override the warning.
+
+- **Windows** — SmartScreen: *More info → Run anyway*. Some antivirus products
+  flag new unsigned programs. On Windows older than 11 24H2 a console window
+  may flash when you double-click.
+- **macOS** — unzip and open the app once; macOS refuses. Then *System
+  Settings → Privacy & Security → Open Anyway*. (Since macOS 15, right-click →
+  *Open* no longer gets past this.) Or, from a terminal:
+
+  ```bash
+  xattr -dr com.apple.quarantine "DICOM to Excel.app"
+  ```
+
+- **Linux** — make it executable and run it:
+
+  ```bash
+  chmod +x dicom_to_excel-*-x86_64.AppImage
+  ./dicom_to_excel-*-x86_64.AppImage
+  ```
+
+  It needs X11 or Wayland, OpenGL, and `libxkbcommon-x11` (present on
+  mainstream desktops). File dialogs use the desktop portal, or `zenity`.
+  Without `fusermount` it unpacks itself and runs anyway; to skip the warning
+  add `--appimage-extract-and-run`.
+
+## Graphical interface
+
+Run it with no arguments.
+
+1. **Source & output** — choose the OsiriX folder (or drop it on the window),
+   press **Scan**, choose the `.xlsx` file.
+2. **Years & filters** — tick the years to export. **Debug** also prints the
+   raw tag values of the first *N* files.
+3. **Export Excel.** If the workbook is open in another program, it is saved
+   next to it as `name_<timestamp>.xlsx` and a banner says so.
+
+The **Summary** tab lists data-quality checks above the monthly table. Read
+them: they tell you which numbers to distrust.
+
+The top bar holds two independent language selectors, the light/dark switch
+and **About / Disclaimer**. Theme and languages are remembered; folder paths
+are not.
+
+## Command line
+
+```text
+dicom_to_excel [OPTIONS] [FOLDER]
+
+  -o, --output <FILE>       default: Archivio_Esami_RX.xlsx
+  -y, --year <YYYY[,YYYY]>  export only these years
+      --debug               print tag values of the first DICOM files and exit
+      --debug-count <N>     number of files for --debug (default 10)
+      --ui-lang <it|en>     language of the program (default it)
+      --excel-lang <it|en>  language of the workbook (default it)
+      --gui                 open the graphical interface
+      --licenses            print the licences and exit
+```
+
+```bash
+dicom_to_excel "/path/to/OsiriX Data" --year 2024 --ui-lang en --excel-lang it
+```
+
+With several years and no `--year`, it asks. When input is not a terminal it
+exports all years.
+
+On Windows use the `.exe`, on Linux the AppImage, and on macOS the binary
+inside the app: `"DICOM to Excel.app/Contents/MacOS/dicom_to_excel"`.
+
+## Two languages, chosen separately
+
+| `--ui-lang` / `--excel-lang` | Program text | Workbook: sheets, headers, exam names |
+|---|---|---|
+| `it` / `it` (default) | Italian | Italian — `RX TORACE PA` |
+| `it` / `en` | Italian | English — `XR CHEST PA` |
+| `en` / `it` | English | Italian — `RX TORACE PA` |
+| `en` / `en` | English | English — `XR CHEST PA` |
+
+Dates are `DD/MM/YYYY` in both. English exam names are a translation of the
+Italian result, so switching language never changes which studies are counted.
+
+## What is exported
+
+- One row per `StudyInstanceUID`, for modalities DX, CR, RF, XA, MG, DR, PX,
+  IO, OP and images with no modality. Studies without a date are left out.
+- Columns: exam date, exam type, age group (`0 - 1`, `1 - 16`, `16 - 60`,
+  `> 60`), dose-area product in Gy·m².
+- A second sheet counts exams per type and month.
+- Exam type comes from the first non-empty of:
+  `AcquisitionDeviceProcessingDescription`, `SeriesDescription`,
+  `StudyDescription`, `RequestedProcedureDescription`,
+  `PerformedProcedureStepDescription`, `ProtocolName`, `BodyPartExamined`,
+  then a folder name.
+
+### Verify these before you trust the numbers
+
+These behaviours come from the original program and are kept, so that results
+match it. The application flags the affected studies where it can.
+
+- **The dose unit is a guess.** DICOM defines `0018,115E` in dGy·cm². A raw
+  value of 0.1 or more is converted (× 10⁻⁵); a smaller one is assumed to be
+  in Gy·m² already. If your device writes dGy·cm², every value below 0.1 comes
+  out **100,000 times too high**.
+- **Entrance dose lands in the DAP column.** When there is no dose-area
+  product, `0040,8302` or `0040,0302` is used. These are not the same quantity.
+- **Only the first image's dose counts.** Doses of a study's images are not
+  summed.
+- **`--year` with no matching year exports every year**, after a warning.
+- **The folder-name fallback can mislabel.** A study with no description takes
+  its name from a parent folder that looks like an exam.
+
+### Deliberate differences from the original
+
+- Text from files is always written as text. The original turns a value such
+  as `=1+1` into a live Excel formula.
+- Control characters and piped input no longer crash the program.
+- A file cut short keeps the values that are complete; a half-read value is
+  dropped and the file is reported.
+- Files are processed in name order, so results do not depend on the disk.
+  When the images of one study disagree, the chosen value can differ from the
+  original's, which followed filesystem order.
+
+## Privacy
+
+Everything runs on your computer; the program makes no network connections.
+It reads only DICOM headers, never pixel data, and writes no patient name or
+ID to the workbook. **The debug output can contain identifying folder and file
+names**: do not share it.
+
+## Build from source
+
+Rust is pinned in `rust-toolchain.toml`; `rustup` installs it on first use.
+
+```bash
+cargo test --locked
+```
+
+```bash
+cargo run --release --locked
+```
+
+On Linux no development packages are needed. Packaging is described in
+[docs/RELEASING.md](docs/RELEASING.md), tests in [docs/TESTING.md](docs/TESTING.md).
+
+## Platform notes
+
+- **`x86_64-apple-darwin` is a Rust Tier 2 target** (since Rust 1.90): it is
+  guaranteed to build, not to pass its tests. The release pipeline therefore
+  runs the whole test suite on a real Intel runner.
+- **Intel macOS is ending.** macOS 26 is Apple's last release for Intel Macs.
+  If GitHub withdraws the `macos-26-intel` runner, the Intel download can be
+  cross-compiled on Apple silicon, but no longer tested on Intel hardware.
+- **Runner cost.** In a private repository, Actions minutes are billed and
+  macOS minutes cost about ten times Linux ones. A full run builds four
+  platforms, two of them macOS. Check GitHub's current pricing.
+- **Linux glibc.** The binary is linked against glibc 2.28 (RHEL 8, Debian 10,
+  Ubuntu 20.04 and newer) and the pipeline fails if that floor rises.
+
+## Repository layout
+
+```text
+.cargo/config.toml              static C runtime for Windows builds
+.github/
+  workflows/release.yml         build, test, package and publish
+  release-notes.md              text of each release
+.gitattributes, .gitignore
+AppDir/
+  AppRun                        AppImage entry point
+  dicom_to_excel.desktop
+  .DirIcon, dicom_to_excel.png
+  usr/bin/.gitkeep              the release binary is copied here when packaging
+  usr/share/icons/hicolor/256x256/apps/dicom_to_excel.png
+assets/
+  icon.png, icon.ico, AppIcon.icns
+docs/
+  RELEASING.md, TESTING.md
+examples/
+  make_fixtures.rs              synthetic DICOM files for smoke tests
+packaging/
+  linux/build-appimage.sh, requirements-zigbuild.txt
+  macos/build-app.sh, Info.plist
+src/
+  main.rs, lib.rs               entry point
+  cli.rs                        command line
+  dicom_read.rs, scan.rs        header reader and folder walk
+  domain.rs, summary.rs         exam names, dose, age, monthly table
+  excel.rs                      workbook and locked-file fallback
+  i18n.rs                       every string, in both languages
+  debug_dump.rs, licenses.rs, platform.rs
+  gui/mod.rs                    window start-up
+  gui/app.rs                    layout and state
+  gui/table.rs                  monthly table
+  gui/theme.rs, about.rs, worker.rs
+tests/
+  cli.rs, gui.rs, robustness.rs, common/mod.rs
+tools/
+  smoke_test.py                 checks a packaged download
+  check_licenses.py             notices cover every shipped crate
+  parity_check.py               comparison with the original program
+  make_icons.py                 regenerates assets/
+about.toml, about.hbs           licence notice generator settings
+build.rs                        Windows icon, version and manifest
+Cargo.toml, Cargo.lock, rust-toolchain.toml
+LICENSE, README.md, THIRD_PARTY_LICENSES.txt
+```
+
+## Credits and licence
+
+Original program, domain rules and translations: **Bigm**,
+[`dicom_to_excel`](https://github.com/Bigm-1405/dicom_to_excel). MIT licence,
+see [LICENSE](LICENSE). Dependency licences are in
+[THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) and inside every download
+(`--licenses`, or *About → Licenses*).
+
+## AVVERTENZA / Disclaimer
+
+The original text, verbatim:
+
+### 1. Non Approvato Medicalmente
+Questo programma **non e approvato** da alcun ente medico, agenzia regolatoria o autorita sanitaria. **Non e** un programma medico certificato e **non deve** essere utilizzato per diagnosi cliniche, trattamenti o qualsiasi decisione medica. Utilizzalo solo per scopi informativi, educativi o di ricerca.
+
+### 2. Nessuna Responsabilita
+Bigm non si assume **alcuna responsabilita** per qualsiasi uso, uso improprio, danni, errori o conseguenze derivanti dall'uso di questo programma. Questo software e fornito **"cosi com'e"**, senza garanzie di alcun tipo, esplicite o implicite. Utilizzalo a tuo rischio.
+
+### 3. Credito Obbligatorio per la Ripubblicazione
+Se ripubblichi, condividi, ridistribuisci o sviluppi a partire da questo programma, **devi attribuire il giusto credito** a Bigm. La ripubblicazione **senza credito non e consentita**.
+
+### English translation
+
+1. **Not medically approved.** This program is not approved by any medical
+   body, regulator or health authority. It is not certified medical software
+   and must not be used for clinical diagnosis, treatment or any medical
+   decision. Use it only for information, education or research.
+2. **No liability.** Bigm accepts no liability for any use, misuse, damage,
+   error or consequence arising from this program. It is provided "as is",
+   without warranty of any kind. Use it at your own risk.
+3. **Credit required when republishing.** If you republish, share,
+   redistribute or build on this program you must credit Bigm. Republishing
+   without credit is not allowed.

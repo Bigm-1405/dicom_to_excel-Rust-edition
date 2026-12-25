@@ -1,0 +1,6 @@
+# Linux release toolchain: links against an old glibc so the AppImage runs on
+# older distributions. Install with: pip install --require-hashes -r <this file>
+cargo-zigbuild==0.25.1 \
+    --hash=sha256:629980ec64a07528b21e0493efe88780fe7faec40a473e25fcbfcff65261b76d
+ziglang==0.15.2 \
+    --hash=sha256:806316453d1ede7174ed3fefb8e5348154629089c3bb5fe812dfd0e172fac130
