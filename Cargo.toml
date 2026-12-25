@@ -6,7 +6,7 @@ rust-version = "1.95"
 description = "Extract DICOM study metadata from an OsiriX folder into a formatted Excel exam archive (CLI + GUI)"
 license = "MIT"
 authors = ["Bigm"]
-repository = "https://github.com/Bigm-1405/Bigm-1405-dicom_to_excel-Rust-edition"
+repository = "https://github.com/Bigm-1405/dicom_to_excel-Rust-edition"
 publish = false
 
 [dependencies]

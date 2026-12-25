@@ -34,7 +34,7 @@ git init -b main
 ```
 
 ```bash
-git remote add origin https://github.com/Bigm-1405/Bigm-1405-dicom_to_excel-Rust-edition.git
+git remote add origin https://github.com/Bigm-1405/dicom_to_excel-Rust-edition.git
 ```
 
 ```bash

@@ -1,5 +1,18 @@
 # DICOM to Excel — Rust edition
 
+> [!WARNING]
+> **Do not rely on the doses from v0.1.0-rc.1: they can be wrong by a factor of
+> 100,000.** It takes a raw value under 0.1 as already being in Gy·m², and puts
+> the entrance dose in the DAP column when there is no dose-area product. Use
+> [v0.1.0-rc.2](https://github.com/Bigm-1405/dicom_to_excel-Rust-edition/releases/tag/v0.1.0-rc.2) or later and export again.
+> If your device writes Gy·m², select that unit.
+>
+> **Non affidarsi alle dosi di v0.1.0-rc.1: possono essere sbagliate di 100 000
+> volte.** Un valore grezzo sotto 0,1 è considerato già in Gy·m² e, senza un
+> prodotto dose-area, nella colonna DAP finisce la dose di ingresso. Usare la
+> v0.1.0-rc.2 o successiva e rifare le esportazioni. Se l'apparecchio scrive in
+> Gy·m², scegliere quell'unità.
+
 Reads the DICOM headers in an OsiriX MD study folder and writes a formatted
 Excel archive of X-ray exams: one row per study, plus a monthly summary. One
 program with a graphical interface and a command line, for Windows, Linux and
