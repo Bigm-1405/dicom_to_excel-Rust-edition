@@ -26,6 +26,25 @@
   high.
 - Check the values against the device console.
 
+## Novità di questa versione
+
+- Conteggio **per giorno o per mese** (scheda «Anni e filtri», oppure
+  `--group-by day`). «Giorno» aggiunge il foglio *Riepilogo Giornaliero*; gli
+  altri fogli non cambiano.
+- Filtro **Da / A** per mesi o giorni (oppure `--from` / `--to`).
+- **Limite noto:** per gli studi con la data nel vecchio formato `AAAA.MM.GG`
+  il riepilogo mensile mostra una colonna come `.0/2024`, come lo script
+  originale. Il riepilogo giornaliero li data correttamente.
+
+## New in this version
+
+- Count **by day or by month** (Years & Filters card, or `--group-by day`).
+  “Day” adds a *Daily Summary* sheet; the other sheets are unchanged.
+- A **From / To** filter in months or days (or `--from` / `--to`).
+- **Known limitation:** for studies dated in the old `YYYY.MM.DD` form, the
+  monthly summary shows a column such as `.0/2024`, as the original script
+  does. The daily summary dates them correctly.
+
 ## Download
 
 | File | Platform |

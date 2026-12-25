@@ -7,8 +7,8 @@ name: Release
 # ticked, goes on to publish the four files as one GitHub release. A version
 # with a hyphen (v0.1.0-rc.1) is published as a pre-release.
 #
-#   git tag -a v0.1.0-rc.2 -m v0.1.0-rc.2
-#   git push origin v0.1.0-rc.2
+#   git tag -a v0.1.0-rc.3 -m v0.1.0-rc.3
+#   git push origin v0.1.0-rc.3
 
 on:
   push:

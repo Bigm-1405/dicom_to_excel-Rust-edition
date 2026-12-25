@@ -8448,7 +8448,7 @@ SOFTWARE.
 --------------------------------------------------------------------------------
 MIT License (MIT)
 
-  dicom_to_excel 0.1.0-rc.2  https://crates.io/crates/dicom_to_excel/0.1.0-rc.2
+  dicom_to_excel 0.1.0-rc.3  https://crates.io/crates/dicom_to_excel/0.1.0-rc.3
 --------------------------------------------------------------------------------
 
 MIT License

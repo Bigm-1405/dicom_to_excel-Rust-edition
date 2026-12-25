@@ -1024,7 +1024,7 @@ dependencies = [
 
 [[package]]
 name = "dicom_to_excel"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 dependencies = [
  "calamine",
  "clap",
