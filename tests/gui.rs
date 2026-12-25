@@ -11,6 +11,7 @@ use dicom_to_excel::cli::GuiOverrides;
 use dicom_to_excel::domain::DapUnit;
 use dicom_to_excel::gui::{App, ThemeChoice};
 use dicom_to_excel::i18n::{ExcelLang, Lang, UiLang};
+use dicom_to_excel::summary::Period;
 use eframe::egui::{self, Key, Theme, accesskit::Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -108,6 +109,19 @@ fn language_matrix() {
             assert_eq!(sheets[1], ExcelLang(excel).text().sheet_summary, "{case}");
             assert_eq!(sheets[2], ExcelLang(excel).text().sheet_notes, "{case}");
             assert_eq!(rows, 3, "{case}");
+
+            // By day: the heading is in the interface language, the added
+            // sheet in the workbook language.
+            click(&mut window, t.group_day());
+            assert!(shows(&window, t.by_day()), "{case}");
+            assert!(!shows(&window, t.by_month()), "{case}");
+            assert!(shows(&window, exam), "{case}: {exam}");
+            click(&mut window, t.export_excel());
+            click(&mut window, t.overwrite());
+            let (sheets, rows) = sheet_rows(&target);
+            assert_eq!(sheets[2], ExcelLang(excel).text().sheet_daily, "{case}");
+            assert_eq!(sheets.len(), 4, "{case}");
+            assert_eq!(rows, 3, "{case}");
         }
     }
 }
@@ -163,6 +177,39 @@ fn the_dap_unit_selector_changes_what_is_exported() {
     click(&mut window, "dGy·cm² (standard)");
     assert_eq!(window.state().dap_unit(), DapUnit::DGyCm2);
     assert!(!shows(&window, "implausible read as"));
+}
+
+#[test]
+fn the_day_month_toggle_changes_the_summary_and_the_export() {
+    let (_dir, mut window, target) = scanned(Lang::En, Lang::En);
+    assert_eq!(window.state().group_by(), Period::Month, "default");
+    assert!(shows(&window, "Exams per month"));
+    assert!(shows(&window, "01/2023"));
+    assert!(!shows(&window, "15/01/2023"));
+
+    click(&mut window, "Day");
+    assert_eq!(window.state().group_by(), Period::Day);
+    assert!(shows(&window, "Exams per day"));
+    for day in ["15/01/2023", "10/02/2024", "05/03/2024"] {
+        assert!(shows(&window, day), "{day}");
+    }
+    // The year filter applies to days too.
+    click(&mut window, "2023  (1 study)");
+    assert!(!shows(&window, "15/01/2023"));
+    assert!(shows(&window, "10/02/2024"));
+    click(&mut window, "Export Excel");
+    assert_eq!(sheet_rows(&target).0[2], "Daily Summary");
+    assert_eq!(sheet_rows(&target).1, 2);
+
+    click(&mut window, "Month");
+    assert!(shows(&window, "Exams per month"));
+    assert!(!shows(&window, "10/02/2024"));
+    click(&mut window, "Export Excel");
+    click(&mut window, "Overwrite");
+    assert_eq!(
+        sheet_rows(&target).0,
+        ["X-Ray Exam Archive", "Monthly Summary", "Notes"]
+    );
 }
 
 #[test]
@@ -381,6 +428,70 @@ fn a_large_summary_table_builds_only_what_is_visible() {
     assert!(built(&window) < 600, "{} labels", built(&window));
 }
 
+/// Days are rows and exam types columns; neither is laid out off screen.
+#[test]
+fn a_large_daily_table_builds_only_what_is_visible() {
+    let dir = tempfile::tempdir().unwrap();
+    // 60 exam types over 240 days: 14,400 counts.
+    for i in 0..240 {
+        common::write_image(
+            &dir.path().join(format!("{i}/IM0001")),
+            &common::Image {
+                study_uid: &format!("1.2.826.0.6.{i}"),
+                date: &format!(
+                    "{}{:02}{:02}",
+                    2020 + i / 120,
+                    1 + (i % 120) / 10,
+                    1 + i % 10
+                ),
+                description: &format!("AREA {:02}", i % 60),
+                ..common::Image::default()
+            },
+        );
+    }
+    let mut window = open_sized(
+        GuiOverrides {
+            ui_lang: Some(Lang::En),
+            group_by: Some(Period::Day),
+            folder: Some(dir.path().to_path_buf()),
+            ..GuiOverrides::default()
+        },
+        800.0,
+    );
+    let built = |window: &Window| window.get_all_by_role(Role::Label).count();
+    window.get_by_label("Age groups").scroll_to_me();
+    window.run_steps(60);
+    assert!(shows(&window, "EXAM DATE"));
+    assert!(shows(&window, "01/01/2020"));
+    assert!(shows(&window, "RX AREA 00"));
+    assert!(!shows(&window, "10/12/2021"), "the last day is off screen");
+    assert!(!shows(&window, "RX AREA 59"), "so is the last type");
+    assert!(built(&window) < 600, "{} labels", built(&window));
+
+    // Scroll to the far corner: the header and the frozen columns stay.
+    let table = window.get_by_label("EXAM DATE").rect().center();
+    window.hover_at(table + egui::vec2(150.0, 60.0));
+    window.step();
+    window.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(-100_000.0, -100_000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    });
+    window.run_steps(60);
+    assert!(shows(&window, "10/12/2021"), "the last day");
+    assert!(shows(&window, "RX AREA 59"), "the last type");
+    assert!(!shows(&window, "01/01/2020"));
+    assert!(!shows(&window, "RX AREA 00"));
+    for frozen in ["EXAM DATE", "TOTAL"] {
+        assert!(shows(&window, frozen), "{frozen}");
+    }
+    let moved = window.get_by_label("EXAM DATE").rect().center() - table;
+    assert!(moved.length() < 1.0, "the header moved by {moved:?}");
+    assert!(built(&window) < 600, "{} labels", built(&window));
+}
+
 /// The logs and debug output sit below the fold; they must still open at a
 /// readable height, not collapsed to a couple of lines.
 #[test]
@@ -461,4 +572,93 @@ fn smoke_mode_closes_the_window_after_the_scan() {
         closing(&window)
     });
     assert!(asked);
+}
+
+/// The number the summary table shows where a row and a column cross. A name
+/// that appears twice (`TOTAL`) is the lowest one as a row, and the highest one
+/// as a column.
+fn table_cell(window: &Window, row: &str, column: &str) -> String {
+    let rows = window.get_all_by_label(row).map(|n| n.rect());
+    let row = rows.max_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
+    let columns = window.get_all_by_label(column).map(|n| n.rect());
+    let column = columns.min_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
+    // Numbers and column headers are both aligned right in their cells.
+    let found: Vec<String> = window
+        .get_all_by_role(Role::Label)
+        .filter(|node| {
+            let rect = node.rect();
+            (rect.center().y - row.center().y).abs() < 2.0
+                && (rect.right() - column.right()).abs() < 2.0
+        })
+        .filter_map(|node| node.accesskit_node().value())
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    found[0].clone()
+}
+
+/// Lopsided on purpose: swapping rows and columns must give other numbers.
+#[test]
+fn the_summary_table_shows_the_right_numbers_by_month_and_by_day() {
+    let dir = tempfile::tempdir().unwrap();
+    let studies = [
+        ("20240301", "CHEST PA"),
+        ("20240301", "CHEST PA"),
+        ("20240301", "KNEE LAT"),
+        ("20240302", "KNEE LAT"),
+        ("20240402", "CHEST PA"),
+    ];
+    for (i, (date, description)) in studies.into_iter().enumerate() {
+        common::write_image(
+            &dir.path().join(format!("{i}/IM0001")),
+            &common::Image {
+                study_uid: &format!("1.2.826.0.8.{i}"),
+                date,
+                description,
+                ..common::Image::default()
+            },
+        );
+    }
+    let mut window = open(GuiOverrides {
+        ui_lang: Some(Lang::En),
+        excel_lang: Some(Lang::En),
+        folder: Some(dir.path().to_path_buf()),
+        ..GuiOverrides::default()
+    });
+    let check = |window: &Window, expected: &[(&str, &str, &str)]| {
+        for (row, column, number) in expected {
+            assert_eq!(table_cell(window, row, column), *number, "{row} / {column}");
+        }
+    };
+    check(
+        &window,
+        &[
+            ("XR CHEST PA", "03/2024", "2"),
+            ("XR CHEST PA", "04/2024", "1"),
+            ("XR KNEE LAT", "03/2024", "2"),
+            ("XR KNEE LAT", "04/2024", "0"),
+            ("XR CHEST PA", "TOTAL", "3"),
+            ("XR KNEE LAT", "TOTAL", "2"),
+            ("TOTAL", "03/2024", "4"),
+            ("TOTAL", "04/2024", "1"),
+            ("TOTAL", "TOTAL", "5"),
+        ],
+    );
+    click(&mut window, "Day");
+    check(
+        &window,
+        &[
+            ("01/03/2024", "XR CHEST PA", "2"),
+            ("01/03/2024", "XR KNEE LAT", "1"),
+            ("02/03/2024", "XR CHEST PA", "0"),
+            ("02/03/2024", "XR KNEE LAT", "1"),
+            ("02/04/2024", "XR CHEST PA", "1"),
+            ("02/04/2024", "XR KNEE LAT", "0"),
+            ("01/03/2024", "TOTAL", "3"),
+            ("02/03/2024", "TOTAL", "1"),
+            ("02/04/2024", "TOTAL", "1"),
+            ("TOTAL", "XR CHEST PA", "3"),
+            ("TOTAL", "XR KNEE LAT", "2"),
+            ("TOTAL", "TOTAL", "5"),
+        ],
+    );
 }

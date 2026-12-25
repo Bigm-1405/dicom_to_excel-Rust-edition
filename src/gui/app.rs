@@ -25,7 +25,7 @@ use crate::excel::{SaveError, SaveOutcome};
 use crate::i18n::{ExcelLang, Lang, UiLang};
 use crate::platform;
 use crate::scan::{Cancelled, ScanProgress, ScanReport, ScanResult, StudyRecord};
-use crate::summary::{self, AgeCounts, MonthlyTable};
+use crate::summary::{self, AgeCounts, Period, SummaryTable};
 
 /// Remembered between sessions. Paths are deliberately left out: folder and
 /// file names can carry patient names.
@@ -36,6 +36,8 @@ pub struct Settings {
     pub excel_lang: Lang,
     /// A property of the site's X-ray device, so it is worth remembering.
     pub dap_unit: DapUnit,
+    /// Whether the summary counts by month or by day.
+    pub group_by: Period,
     pub theme: ThemeChoice,
 }
 
@@ -143,7 +145,7 @@ impl Scanned {
 /// Figures for the Summary tab, rebuilt only when their inputs change.
 struct SummaryView {
     studies: usize,
-    table: Option<MonthlyTable>,
+    table: Option<SummaryTable>,
     ages: AgeCounts,
 }
 
@@ -249,6 +251,7 @@ pub struct App {
     tab: Tab,
     /// How the dose-area products in the scanned files are to be read.
     dap_unit: DapUnit,
+    group_by: Period,
     /// Smoke test only: close the window after drawing this many more frames.
     frames_left: Option<u32>,
 }
@@ -268,6 +271,7 @@ impl App {
             ui_lang: UiLang(overrides.ui_lang.unwrap_or(settings.ui_lang)),
             excel_lang: ExcelLang(overrides.excel_lang.unwrap_or(settings.excel_lang)),
             dap_unit: overrides.dap_unit.unwrap_or(settings.dap_unit),
+            group_by: overrides.group_by.unwrap_or(settings.group_by),
             settings,
             source: PathField::default(),
             output,
@@ -319,6 +323,10 @@ impl App {
 
     pub fn dap_unit(&self) -> DapUnit {
         self.dap_unit
+    }
+
+    pub fn group_by(&self) -> Period {
+        self.group_by
     }
 
     pub fn theme_choice(&self) -> ThemeChoice {
@@ -471,6 +479,7 @@ impl App {
             records,
             self.excel_lang,
             self.dap_unit,
+            self.group_by,
             target,
             ctx.clone(),
         ));
@@ -626,6 +635,13 @@ impl App {
         self.unsaved_settings = true;
     }
 
+    fn set_group_by(&mut self, period: Period) {
+        self.group_by = period;
+        self.settings.group_by = period;
+        self.unsaved_settings = true;
+        self.summary = None;
+    }
+
     // ── Layout ──────────────────────────────────────────────────────
 
     fn top_bar(&mut self, ui: &mut Ui) {
@@ -769,6 +785,21 @@ impl App {
                     None => {
                         ui.label(RichText::new(t.years_empty()).weak());
                     }
+                }
+                let mut period = self.group_by;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(t.group_by_label())
+                        .on_hover_text(t.group_by_hint());
+                    for (choice, text) in [
+                        (Period::Day, t.group_day()),
+                        (Period::Month, t.group_month()),
+                    ] {
+                        ui.selectable_value(&mut period, choice, text)
+                            .on_hover_text(t.group_by_hint());
+                    }
+                });
+                if period != self.group_by {
+                    self.set_group_by(period);
                 }
                 let mut unit = self.dap_unit;
                 ui.horizontal_wrapped(|ui| {
@@ -934,11 +965,12 @@ impl App {
             return;
         };
         let excel = self.excel_lang;
+        let period = self.group_by;
         let view = self.summary.get_or_insert_with(|| {
             let records = summary::filter_years(&scanned.result.records, &scanned.selected);
             SummaryView {
                 studies: records.len(),
-                table: summary::monthly_table(&records, excel),
+                table: summary::summary_table(&records, excel, period),
                 ages: summary::age_counts(&records),
             }
         });
@@ -967,8 +999,11 @@ impl App {
             ui.label(RichText::new(text).weak());
         } else {
             if let Some(table) = &view.table {
-                ui.label(section_title(t.by_month()));
-                table::show(ui, t, table);
+                ui.label(section_title(match period {
+                    Period::Month => t.by_month(),
+                    Period::Day => t.by_day(),
+                }));
+                table::show(ui, t, table, period);
                 ui.add_space(6.0);
             }
             ui.label(section_title(t.by_age()));
@@ -1175,4 +1210,46 @@ fn read_only_text(ui: &mut Ui, id: &str, mut text: &str) {
                     .desired_width(f32::INFINITY),
             );
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Memory(HashMap<String, String>);
+
+    impl eframe::Storage for Memory {
+        fn get_string(&self, key: &str) -> Option<String> {
+            self.0.get(key).cloned()
+        }
+        fn set_string(&mut self, key: &str, value: String) {
+            self.0.insert(key.to_string(), value);
+        }
+        fn remove_string(&mut self, key: &str) {
+            self.0.remove(key);
+        }
+        fn flush(&mut self) {}
+    }
+
+    #[test]
+    fn the_period_is_remembered_and_older_settings_still_load() {
+        let mut storage = Memory::default();
+        let chosen = Settings {
+            group_by: Period::Day,
+            ..Settings::default()
+        };
+        eframe::set_value(&mut storage, eframe::APP_KEY, &chosen);
+        let back: Settings = eframe::get_value(&storage, eframe::APP_KEY).unwrap();
+        assert_eq!(back.group_by, Period::Day);
+
+        // As written by 0.1.0-rc.2, which had no summary period.
+        let rc2 = "(ui_lang:it,excel_lang:it,dap_unit:gym2,theme:System)";
+        eframe::Storage::set_string(&mut storage, eframe::APP_KEY, rc2.to_string());
+        let old: Settings = eframe::get_value(&storage, eframe::APP_KEY).unwrap();
+        assert_eq!(old.group_by, Period::Month);
+        assert_eq!(old.dap_unit, DapUnit::GyM2, "nothing else was reset");
+    }
 }

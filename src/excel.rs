@@ -9,12 +9,14 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, Workbook, Worksheet, XlsxError};
+use rust_xlsxwriter::{
+    Color, ExcelDateTime, Format, FormatAlign, FormatBorder, Workbook, Worksheet, XlsxError,
+};
 
 use crate::domain::{self, AGE_LABELS, DapUnit};
 use crate::i18n::ExcelLang;
 use crate::scan::StudyRecord;
-use crate::summary::{MonthlyTable, monthly_table};
+use crate::summary::{Period, SummaryTable, summary_table};
 
 const BLUE: Color = Color::RGB(0xBDD7EE);
 const GREY: Color = Color::RGB(0xD9D9D9);
@@ -79,11 +81,13 @@ fn set_width(sheet: &mut Worksheet, col: u16, chars: u32) -> Result<(), XlsxErro
 }
 
 /// Build the `.xlsx` in memory. `unit` is how the dose-area products of the
-/// records are to be read; the workbook shows them in Gy·m².
+/// records are to be read; the workbook shows them in Gy·m². [`Period::Day`]
+/// adds a daily summary sheet; the other sheets are the same either way.
 pub fn build_workbook(
     records: &[&StudyRecord],
     lang: ExcelLang,
     unit: DapUnit,
+    period: Period,
 ) -> Result<Vec<u8>, XlsxError> {
     let text = lang.text();
     let mut workbook = Workbook::new();
@@ -149,8 +153,13 @@ pub fn build_workbook(
     sheet.set_freeze_panes(2, 0)?;
     sheet.autofilter(1, COL_DATE, records.len() as u32 + 1, COL_DOSE)?;
 
-    if let Some(table) = monthly_table(records, lang) {
+    if let Some(table) = summary_table(records, lang, Period::Month) {
         write_summary_sheet(workbook.add_worksheet(), &table, lang)?;
+    }
+    if period == Period::Day
+        && let Some(table) = summary_table(records, lang, Period::Day)
+    {
+        write_daily_sheet(workbook.add_worksheet(), &table, lang)?;
     }
     let notes = notes(records, lang, unit, suspicious);
     write_notes_sheet(workbook.add_worksheet(), &notes, lang)?;
@@ -216,13 +225,13 @@ fn write_notes_sheet(
 
 fn write_summary_sheet(
     sheet: &mut Worksheet,
-    table: &MonthlyTable,
+    table: &SummaryTable,
     lang: ExcelLang,
 ) -> Result<(), XlsxError> {
     let text = lang.text();
     sheet.set_name(text.sheet_summary)?;
 
-    let mut columns: Vec<&str> = table.months.iter().map(String::as_str).collect();
+    let mut columns: Vec<&str> = table.periods.iter().map(String::as_str).collect();
     columns.push(text.total);
 
     let longest_type = table
@@ -272,9 +281,93 @@ fn write_summary_sheet(
     let total_value = value.clone().set_bold().set_background_color(LIGHT_BLUE);
     sheet.write_string_with_format(row, 0, text.total, &total_label)?;
     let totals = table
-        .month_totals
+        .period_totals
         .iter()
         .copied()
+        .chain([table.grand_total]);
+    for (index, count) in totals.enumerate() {
+        sheet.write_number_with_format(row, index as u16 + 1, count as f64, &total_value)?;
+    }
+    sheet.set_row_height(row, 15)?;
+
+    sheet.set_freeze_panes(2, 1)?;
+    Ok(())
+}
+
+/// A `YYYYMMDD` key as a real spreadsheet date, so it sorts and filters.
+fn excel_date(key: &str) -> Option<ExcelDateTime> {
+    if key.len() != 8 || !key.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let year: u16 = key[..4].parse().ok()?;
+    // The library also takes 31/12/1899, which a spreadsheet shows as
+    // "00/01/1900".
+    if year < 1900 {
+        return None;
+    }
+    // It rejects dates no calendar has, such as 30 February.
+    ExcelDateTime::from_ymd(year, key[4..6].parse().ok()?, key[6..].parse().ok()?).ok()
+}
+
+/// Days as rows and exam types as columns: the monthly sheet turned on its
+/// side, because a few years of days are far too many to read across.
+fn write_daily_sheet(
+    sheet: &mut Worksheet,
+    table: &SummaryTable,
+    lang: ExcelLang,
+) -> Result<(), XlsxError> {
+    let text = lang.text();
+    sheet.set_name(text.sheet_daily)?;
+
+    let total_col = table.rows.len() as u16 + 1;
+    set_width(sheet, 0, 14)?;
+    for (index, type_row) in table.rows.iter().enumerate() {
+        let chars = (type_row.exam_type.chars().count() as u32 + 2).clamp(9, 24);
+        set_width(sheet, index as u16 + 1, chars)?;
+    }
+    set_width(sheet, total_col, 9)?;
+
+    let title = header_format(BLUE, 11);
+    sheet.merge_range(0, 0, 0, total_col, text.daily_title, &title)?;
+    sheet.set_row_height(0, 22)?;
+
+    let header = header_format(GREY, 9).set_text_wrap();
+    sheet.write_string_with_format(1, 0, text.col_date, &header)?;
+    for (index, type_row) in table.rows.iter().enumerate() {
+        let name = clip(&type_row.exam_type);
+        sheet.write_string_with_format(1, index as u16 + 1, name, &header)?;
+    }
+    sheet.write_string_with_format(1, total_col, text.total, &header)?;
+    sheet.set_row_height(1, 30)?;
+
+    let label = base_format(9).set_align(FormatAlign::Left);
+    let date = label.clone().set_num_format("dd/mm/yyyy");
+    let value = base_format(9).set_align(FormatAlign::Center);
+    let mut row = 2u32;
+    for (day, key) in table.period_keys.iter().enumerate() {
+        match excel_date(key) {
+            Some(when) => sheet.write_datetime_with_format(row, 0, &when, &date)?,
+            None => sheet.write_string_with_format(row, 0, clip(&table.periods[day]), &label)?,
+        };
+        for (index, type_row) in table.rows.iter().enumerate() {
+            let col = index as u16 + 1;
+            match type_row.counts[day] {
+                0 => sheet.write_blank(row, col, &value)?,
+                count => sheet.write_number_with_format(row, col, count as f64, &value)?,
+            };
+        }
+        sheet.write_number_with_format(row, total_col, table.period_totals[day] as f64, &value)?;
+        sheet.set_row_height(row, 15)?;
+        row += 1;
+    }
+
+    let total_label = label.clone().set_bold().set_background_color(LIGHT_BLUE);
+    let total_value = value.clone().set_bold().set_background_color(LIGHT_BLUE);
+    sheet.write_string_with_format(row, 0, text.total, &total_label)?;
+    let totals = table
+        .rows
+        .iter()
+        .map(|r| r.total)
         .chain([table.grand_total]);
     for (index, count) in totals.enumerate() {
         sheet.write_number_with_format(row, index as u16 + 1, count as f64, &total_value)?;

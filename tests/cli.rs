@@ -602,3 +602,159 @@ fn a_closed_output_pipe_does_not_stop_the_export() {
     }
     assert!(dir.path().join("out.xlsx").exists());
 }
+
+/// The sample studies' days as spreadsheet serial numbers:
+/// 15/01/2023, 10/02/2024 and 05/03/2024.
+const DAYS: [&str; 3] = ["44941", "45332", "45356"];
+
+/// Whether a cell of the third sheet is stored as a date or as text.
+fn daily_cell(path: &Path, row: u32) -> Data {
+    let mut book: Xlsx<_> = open_workbook(path).expect("open the workbook");
+    let name = book.sheet_names()[2].clone();
+    let range = book.worksheet_range(&name).expect("read the sheet");
+    range.get_value((row, 0)).cloned().unwrap_or(Data::Empty)
+}
+
+/// By day, in `it/it`, `it/en`, `en/it` and `en/en`: one sheet is added, with
+/// days down and exam types across, and the other sheets do not change.
+#[test]
+fn daily_grouping_language_matrix() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in");
+    common::sample_tree(&input);
+
+    for ui in &INTERFACES {
+        for book in &BOOKS {
+            let case = format!("ui={} excel={}", ui.code, book.code);
+            let export = |name: &str, period: &[&str]| {
+                let target = dir
+                    .path()
+                    .join(format!("{}-{}-{name}.xlsx", ui.code, book.code));
+                let mut args: Vec<&dyn AsRef<OsStr>> = vec![
+                    &input,
+                    &"-o",
+                    &target,
+                    &"--ui-lang",
+                    &ui.code,
+                    &"--excel-lang",
+                    &book.code,
+                ];
+                args.extend(period.iter().map(|a| a as &dyn AsRef<OsStr>));
+                let output = run_in(dir.path(), &args);
+                assert_ok(&output);
+                (target.clone(), text(&output.stdout))
+            };
+            let (month_file, month_out) = export("default", &[]);
+            let (explicit_file, _) = export("month", &["--group-by", "month"]);
+            let (day_file, day_out) = export("day", &["--group-by", "DAY"]);
+
+            let months = workbook(&month_file);
+            assert_eq!(
+                months,
+                workbook(&explicit_file),
+                "{case}: month is the default"
+            );
+            let days = workbook(&day_file);
+            let names: Vec<&str> = days.iter().map(|(n, _)| n.as_str()).collect();
+            let daily_name =
+                ["Riepilogo Giornaliero", "Daily Summary"][usize::from(book.code == "en")];
+            assert_eq!(
+                names,
+                [book.sheets[0], book.sheets[1], daily_name, book.sheets[2]],
+                "{case}"
+            );
+            assert_eq!(days[0], months[0], "{case}: the archive changed");
+            assert_eq!(days[1], months[1], "{case}: the monthly sheet changed");
+            assert_eq!(days[3], months[2], "{case}: the notes changed");
+
+            let daily = &days[2].1;
+            let title = ["RIEPILOGO GIORNALIERO ESAMI", "DAILY EXAM SUMMARY"]
+                [usize::from(book.code == "en")];
+            assert_eq!(daily[0][0], title, "{case}");
+            // One study of each type, so the columns are in alphabetical order.
+            let mut columns = book.types.to_vec();
+            columns.sort_unstable();
+            let mut header = vec![book.headers[0]];
+            header.extend(&columns);
+            header.push(book.total);
+            assert_eq!(daily[1], header, "{case}");
+            for (i, (serial, exam)) in DAYS.iter().zip(book.types).enumerate() {
+                let mut expected = vec![*serial];
+                expected.extend(columns.iter().map(|c| if *c == exam { "1" } else { "" }));
+                expected.push("1");
+                assert_eq!(daily[2 + i], expected, "{case}");
+                assert!(
+                    matches!(daily_cell(&day_file, 2 + i as u32), Data::DateTime(_)),
+                    "{case}: not a real date"
+                );
+            }
+            assert_eq!(daily[5], [book.total, "1", "1", "1", "3"], "{case}");
+            assert_eq!(daily.len(), 6, "{case}");
+
+            // The console follows the interface language.
+            let by_day =
+                ["Conteggio esami per giorno:", "Exam count by day:"][usize::from(ui.code == "en")];
+            assert!(day_out.contains(by_day), "{case}\n{day_out}");
+            assert!(!day_out.contains(ui.by_month), "{case}\n{day_out}");
+            assert!(month_out.contains(ui.by_month), "{case}");
+            assert!(!month_out.contains(by_day), "{case}");
+            for (day, exam) in ["15/01/2023", "10/02/2024", "05/03/2024"]
+                .into_iter()
+                .zip(book.types)
+            {
+                let line = day_out.lines().find(|l| l.trim_start().starts_with(day));
+                let line = line.unwrap_or_else(|| panic!("{case}: no line for {day}\n{day_out}"));
+                assert!(line.ends_with(&format!("1  {exam} 1")), "{case}: {line}");
+            }
+        }
+    }
+}
+
+/// Any non-empty StudyDate is accepted by the scan, so the daily sheet has to
+/// cope with dates no calendar has, and with ones older than spreadsheets.
+#[test]
+fn a_date_a_spreadsheet_cannot_hold_stays_as_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let dates = [
+        "20241399", "18990101", "20240229", "20240230", "20230229", "18991231",
+    ];
+    for (i, date) in dates.into_iter().enumerate() {
+        common::write_image(
+            &dir.path().join(format!("in/{i}/IM0001")),
+            &common::Image {
+                study_uid: &format!("1.2.826.0.7.{i}"),
+                date,
+                ..common::Image::default()
+            },
+        );
+    }
+    let target = dir.path().join("out.xlsx");
+    let output = run_in(dir.path(), &[&"in", &"-o", &target, &"--group-by", &"day"]);
+    assert_ok(&output);
+    // Chronological: 1899, 1899, 2023, then 2024.
+    for (row, text) in [
+        (2, "01/01/1899"),
+        (3, "31/12/1899"),
+        (4, "29/02/2023"),
+        (6, "30/02/2024"),
+        (7, "99/13/2024"),
+    ] {
+        assert_eq!(daily_cell(&target, row), Data::String(text.into()), "{row}");
+    }
+    // The one real date: a leap day.
+    assert!(matches!(daily_cell(&target, 5), Data::DateTime(_)));
+}
+
+#[test]
+fn group_by_is_documented_and_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    for (ui, words) in [("it", "Riepilogo per month"), ("en", "Summary by month")] {
+        let output = run_in(dir.path(), &[&"--ui-lang", &ui, &"--help"]);
+        let help = text(&output.stdout);
+        assert!(help.contains("--group-by <day|month>"), "{help}");
+        assert!(help.contains(words), "{help}");
+    }
+    let output = run_in(dir.path(), &[&".", &"--group-by", &"week"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(text(&output.stderr).contains("week"));
+}

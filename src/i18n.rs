@@ -46,12 +46,14 @@ pub struct ExcelLang(pub Lang);
 pub struct ExcelText {
     pub sheet_archive: &'static str,
     pub sheet_summary: &'static str,
+    pub sheet_daily: &'static str,
     pub title_archive: &'static str,
     pub group_age: &'static str,
     pub group_dose: &'static str,
     pub col_date: &'static str,
     pub col_type: &'static str,
     pub summary_title: &'static str,
+    pub daily_title: &'static str,
     pub total: &'static str,
     pub sheet_notes: &'static str,
     pub notes_title: &'static str,
@@ -65,12 +67,14 @@ pub struct ExcelText {
 const EXCEL_IT: ExcelText = ExcelText {
     sheet_archive: "Archivio Esami RX",
     sheet_summary: "Riepilogo Mensile",
+    sheet_daily: "Riepilogo Giornaliero",
     title_archive: "ARCHIVIO ESAMI RX",
     group_age: "ETA'",
     group_dose: "DOSE DAP (vedi Note)",
     col_date: "DATA ESAME",
     col_type: "TIPO ESAME",
     summary_title: "RIEPILOGO MENSILE ESAMI",
+    daily_title: "RIEPILOGO GIORNALIERO ESAMI",
     total: "TOTALE",
     sheet_notes: "Note",
     notes_title: "NOTE: LEGGERE PRIMA DI USARE I DATI",
@@ -84,12 +88,14 @@ const EXCEL_IT: ExcelText = ExcelText {
 const EXCEL_EN: ExcelText = ExcelText {
     sheet_archive: "X-Ray Exam Archive",
     sheet_summary: "Monthly Summary",
+    sheet_daily: "Daily Summary",
     title_archive: "X-RAY EXAM ARCHIVE",
     group_age: "AGE",
     group_dose: "DAP DOSE (see Notes)",
     col_date: "EXAM DATE",
     col_type: "EXAM TYPE",
     summary_title: "MONTHLY EXAM SUMMARY",
+    daily_title: "DAILY EXAM SUMMARY",
     total: "TOTAL",
     sheet_notes: "Notes",
     notes_title: "NOTES: READ BEFORE USING THE DATA",
@@ -220,6 +226,14 @@ ui_strings! {
         "Scan a folder to see the summary.";
     summary_nothing_selected: "Nessun anno selezionato.", "No year selected.";
     by_month: "Esami per mese", "Exams per month";
+    by_day: "Esami per giorno", "Exams per day";
+    group_by_label: "Riepilogo per:", "Summary by:";
+    group_day: "Giorno", "Day";
+    group_month: "Mese", "Month";
+    group_by_hint:
+        "Conta gli esami per giorno o per mese. Con «Giorno» il file Excel ha anche il foglio giornaliero.",
+        "Count exams by day or by month. “Day” also adds a daily sheet to the workbook.";
+    col_exam_date: "DATA ESAME", "EXAM DATE";
     by_age: "Fasce d'età", "Age groups";
     unknown_age: "Sconosciuta", "Unknown";
     col_exam_type: "TIPO ESAME", "EXAM TYPE";
@@ -287,6 +301,9 @@ ui_strings! {
     cli_help_dap_unit:
         "Unità del DAP nei file DICOM: dgycm2 (standard, predefinita) o gym2",
         "Unit of the DAP in the DICOM files: dgycm2 (standard, default) or gym2";
+    cli_help_group_by:
+        "Riepilogo per month (mese, predefinito) o day (giorno, che aggiunge un foglio Excel)",
+        "Summary by month (default) or day (which also adds a workbook sheet)";
     cli_help_gui: "Apre l'interfaccia grafica", "Open the graphical interface";
     cli_help_licenses: "Mostra le licenze ed esce", "Print the licenses and exit";
     about_licenses: "Licenze", "Licenses";
@@ -488,11 +505,11 @@ impl UiLang {
 
     pub fn warn_no_type(self, n: usize) -> String {
         match self.0 {
-            Lang::It => format!(
-                "Studi senza tipo d'esame: {n}. Sono nell'archivio ma non nel riepilogo mensile."
-            ),
+            Lang::It => {
+                format!("Studi senza tipo d'esame: {n}. Sono nell'archivio ma non nei riepiloghi.")
+            }
             Lang::En => format!(
-                "Studies without an exam type: {n}. Listed in the archive but not counted in the monthly summary."
+                "Studies without an exam type: {n}. Listed in the archive but not counted in the summaries."
             ),
         }
     }
@@ -637,6 +654,13 @@ impl UiLang {
         }
     }
 
+    pub fn cli_exam_count_by_day(self) -> &'static str {
+        match self.0 {
+            Lang::It => "Conteggio esami per giorno:",
+            Lang::En => "Exam count by day:",
+        }
+    }
+
     pub fn cli_by_age(self) -> &'static str {
         match self.0 {
             Lang::It => "Per fascia d'età:",
@@ -680,7 +704,12 @@ mod tests {
     fn excel_sheet_names_are_valid_for_excel() {
         for lang in [ExcelLang(Lang::It), ExcelLang(Lang::En)] {
             let t = lang.text();
-            for name in [t.sheet_archive, t.sheet_summary] {
+            for name in [
+                t.sheet_archive,
+                t.sheet_summary,
+                t.sheet_daily,
+                t.sheet_notes,
+            ] {
                 assert!(name.chars().count() <= 31, "{name}");
                 assert!(
                     !name.contains(['[', ']', ':', '*', '?', '/', '\\']),
