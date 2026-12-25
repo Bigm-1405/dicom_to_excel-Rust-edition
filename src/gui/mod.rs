@@ -6,6 +6,7 @@ mod table;
 mod theme;
 mod worker;
 
+use std::io::Write as _;
 use std::process::ExitCode;
 
 use eframe::egui;
@@ -55,7 +56,8 @@ pub fn run(overrides: GuiOverrides) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{error}");
+            // Not `eprintln!`, which panics when nobody is reading.
+            let _ = writeln!(std::io::stderr(), "{error}");
             // A double-clicked program has no console to print to.
             if !smoke_test {
                 rfd::MessageDialog::new()

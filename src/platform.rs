@@ -56,12 +56,13 @@ pub fn reveal_in_file_manager(path: &Path) -> io::Result<()> {
     let mut command = {
         use std::os::windows::process::CommandExt;
         let mut command = Command::new("explorer");
+        // Explorer splits an unquoted argument at commas, and Rust only
+        // quotes arguments that hold spaces. Windows paths cannot contain
+        // quotes, so quoting by hand is safe.
         if path.is_file() {
-            // Explorer parses its own command line; Windows paths cannot
-            // contain quotes, so this quoting is safe.
             command.raw_arg(format!("/select,\"{}\"", path.display()));
         } else {
-            command.arg(folder);
+            command.raw_arg(format!("\"{}\"", folder.display()));
         }
         command
     };
