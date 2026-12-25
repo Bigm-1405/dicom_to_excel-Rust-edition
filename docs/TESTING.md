@@ -27,7 +27,9 @@ checked at three levels.
 
 ## Pre-release check on three systems
 
-A push to a `claude/**` or `release/**` branch runs this without publishing.
+Every pull request and every push to `main` or a `release/**` branch runs this
+without publishing. The last job, `All checks passed`, fails unless every one
+of the others succeeded.
 
 | Check | Linux | Windows | macOS arm64 | macOS Intel |
 |---|:-:|:-:|:-:|:-:|
