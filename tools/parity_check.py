@@ -18,14 +18,17 @@ Two places where the original depends on chance are neutralised on the Python
 side: os.walk order (sorted here, as the Rust version does) and pandas'
 unstable sort of same-day rows (made stable).
 
-The Rust version also differs on purpose in the dose column, and the reference is
-adjusted to the same rules so that everything else must still match:
+The Rust version also differs on purpose in the dose column and in how the
+monthly sheet reads odd dates, and the reference is adjusted to the same rules so
+that everything else must still match:
 
   * the dose-area product is read in one chosen unit (--dap-unit), never
     guessed from its size;
   * an entrance dose is not put in the dose column;
   * implausible dose cells are highlighted, the column header points to a third
-    sheet of notes, and that sheet exists only in the Rust workbook.
+    sheet of notes, and that sheet exists only in the Rust workbook;
+  * a date written YYYY.MM.DD (or with - or /) counts in its month, and any
+    other date without a year and month counts under ??/????.
 """
 
 from __future__ import annotations
@@ -295,6 +298,25 @@ def drop_entrance_dose(reference) -> None:
     reference._tag = tag
 
 
+def same_month_rule(reference) -> None:
+    """Give the reference's monthly sheet the Rust reading of odd dates."""
+    original = reference._add_summary_sheet
+
+    def readable(date: str) -> str:
+        old_style = re.fullmatch(r"([0-9]{4})([./-])([0-9]{2})\2([0-9]{2})", date)
+        if old_style:
+            return old_style[1] + old_style[3] + old_style[4]
+        # Too short for the reference, which then says ??/????.
+        return date if re.match(r"[0-9]{6}", date) else ""
+
+    def add_summary_sheet(workbook, frame):
+        if "_sort_date" in frame.columns:
+            frame = frame.assign(_sort_date=frame["_sort_date"].map(readable))
+        original(workbook, frame)
+
+    reference._add_summary_sheet = add_summary_sheet
+
+
 def dose_formatter(unit: str, suspicious: dict[str, set[bool]]):
     """The reference's format_dose with a chosen unit; records, for each output,
     whether the Rust version should highlight it."""
@@ -449,6 +471,7 @@ def main() -> int:
     args.binary = args.binary.resolve()
     reference = load_reference(args.reference.resolve())
     drop_entrance_dose(reference)
+    same_month_rule(reference)
 
     failed, total_files, total_rows = 0, 0, 0
     for seed in range(args.first_seed, args.first_seed + args.seeds):

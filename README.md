@@ -150,9 +150,8 @@ Italian result, so switching language never changes which studies are counted.
 - A last sheet, *Note* / *Notes*, says how the dose was read and what to check.
 - **From / To** limit the whole workbook. A study whose date cannot be read is
   then left out, and the program says how many.
-- Known limitation, kept from the original: for a date in the old `YYYY.MM.DD`
-  form, the monthly sheet shows a column such as `.0/2024`. The daily sheet
-  dates it correctly.
+- A workbook that holds only some of the studies, because of the years or the
+  dates chosen, says so in a highlighted first line of the notes sheet.
 - Exam type comes from the first non-empty of:
   `AcquisitionDeviceProcessingDescription`, `SeriesDescription`,
   `StudyDescription`, `RequestedProcedureDescription`,
@@ -182,6 +181,9 @@ These behaviours of the original program are kept:
 
 ### Deliberate differences from the original
 
+- A date written `YYYY.MM.DD` is counted in its month; the original makes a
+  column such as `.0/2024`. A date with no readable year and month is counted
+  under `??/????`.
 - The dose unit is chosen, not guessed from the size of the number. The
   original takes values under 0.1 as already being in Gy·m², which turns a
   small dGy·cm² exposure into one 100,000 times too large.

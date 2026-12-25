@@ -114,6 +114,45 @@ impl ExcelLang {
         }
     }
 
+    /// Starts the notes of a workbook that does not hold every study.
+    pub fn note_filtered(self, kept: usize, found: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ESPORTAZIONE FILTRATA: questo file contiene solo {kept} dei {found} studi trovati."
+            ),
+            Lang::En => format!(
+                "FILTERED EXPORT: this file holds only {kept} of the {found} studies found."
+            ),
+        }
+    }
+
+    pub fn note_filtered_years(self, years: &str) -> String {
+        match self.0 {
+            Lang::It => format!("Anni: {years}."),
+            Lang::En => format!("Years: {years}."),
+        }
+    }
+
+    /// Ends of the date range as people read them; at least one is given.
+    pub fn note_filtered_dates(self, from: Option<&str>, to: Option<&str>) -> String {
+        match (self.0, from, to) {
+            (Lang::It, Some(from), Some(to)) => format!("Periodo: da {from} a {to}."),
+            (Lang::It, Some(from), None) => format!("Periodo: da {from} in poi."),
+            (Lang::It, None, Some(to)) => format!("Periodo: fino a {to}."),
+            (Lang::En, Some(from), Some(to)) => format!("Dates: from {from} to {to}."),
+            (Lang::En, Some(from), None) => format!("Dates: from {from} on."),
+            (Lang::En, None, Some(to)) => format!("Dates: up to {to}."),
+            (_, None, None) => String::new(),
+        }
+    }
+
+    pub fn note_filtered_undated(self, n: usize) -> String {
+        match self.0 {
+            Lang::It => format!("Esclusi perché la data non è leggibile: {n}."),
+            Lang::En => format!("Left out because their date cannot be read: {n}."),
+        }
+    }
+
     pub fn note_multiple_doses(self, n: usize) -> String {
         match self.0 {
             Lang::It => format!(

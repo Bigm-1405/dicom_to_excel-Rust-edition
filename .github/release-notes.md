@@ -32,18 +32,20 @@
   `--group-by day`). «Giorno» aggiunge il foglio *Riepilogo Giornaliero*; gli
   altri fogli non cambiano.
 - Filtro **Da / A** per mesi o giorni (oppure `--from` / `--to`).
-- **Limite noto:** per gli studi con la data nel vecchio formato `AAAA.MM.GG`
-  il riepilogo mensile mostra una colonna come `.0/2024`, come lo script
-  originale. Il riepilogo giornaliero li data correttamente.
+- **Corretto:** nel riepilogo mensile gli studi con la data nel vecchio formato
+  `AAAA.MM.GG` sono contati nel loro mese (prima: colonne come `.0/2024`). Le
+  date senza anno e mese leggibili sono sotto `??/????`.
+- Un file filtrato per anni o date lo dice in cima al foglio *Note*.
 
 ## New in this version
 
 - Count **by day or by month** (Years & Filters card, or `--group-by day`).
   “Day” adds a *Daily Summary* sheet; the other sheets are unchanged.
 - A **From / To** filter in months or days (or `--from` / `--to`).
-- **Known limitation:** for studies dated in the old `YYYY.MM.DD` form, the
-  monthly summary shows a column such as `.0/2024`, as the original script
-  does. The daily summary dates them correctly.
+- **Fixed:** in the monthly summary, studies dated in the old `YYYY.MM.DD` form
+  are counted in their month (before: columns such as `.0/2024`). Dates with no
+  readable year and month are under `??/????`.
+- A workbook filtered by years or dates says so at the top of its *Notes* sheet.
 
 ## Download
 

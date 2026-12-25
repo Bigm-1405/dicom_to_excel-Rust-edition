@@ -16,7 +16,7 @@ use rust_xlsxwriter::{
 use crate::domain::{self, AGE_LABELS, DapUnit};
 use crate::i18n::ExcelLang;
 use crate::scan::StudyRecord;
-use crate::summary::{Period, SummaryTable, summary_table};
+use crate::summary::{Period, Selection, SummaryTable, bound_label, summary_table};
 
 const BLUE: Color = Color::RGB(0xBDD7EE);
 const GREY: Color = Color::RGB(0xD9D9D9);
@@ -82,12 +82,15 @@ fn set_width(sheet: &mut Worksheet, col: u16, chars: u32) -> Result<(), XlsxErro
 
 /// Build the `.xlsx` in memory. `unit` is how the dose-area products of the
 /// records are to be read; the workbook shows them in Gy·m². [`Period::Day`]
-/// adds a daily summary sheet; the other sheets are the same either way.
+/// adds a daily summary sheet; the other sheets are the same either way. If
+/// `selection` says that `records` are only some of the studies found, the
+/// notes sheet starts by saying so.
 pub fn build_workbook(
     records: &[&StudyRecord],
     lang: ExcelLang,
     unit: DapUnit,
     period: Period,
+    selection: &Selection,
 ) -> Result<Vec<u8>, XlsxError> {
     let text = lang.text();
     let mut workbook = Workbook::new();
@@ -161,10 +164,32 @@ pub fn build_workbook(
     {
         write_daily_sheet(workbook.add_worksheet(), &table, lang)?;
     }
+    let filtered = filtered_note(records.len(), lang, selection);
     let notes = notes(records, lang, unit, suspicious);
-    write_notes_sheet(workbook.add_worksheet(), &notes, lang)?;
+    write_notes_sheet(workbook.add_worksheet(), filtered.as_deref(), &notes, lang)?;
 
     workbook.save_to_buffer()
+}
+
+/// Says that studies were left out on purpose, if any were: without it a
+/// filtered export is easily taken for the whole archive.
+fn filtered_note(kept: usize, lang: ExcelLang, selection: &Selection) -> Option<String> {
+    if kept >= selection.found {
+        return None;
+    }
+    let mut parts = vec![lang.note_filtered(kept, selection.found)];
+    if let Some(years) = &selection.years {
+        parts.push(lang.note_filtered_years(&years.join(", ")));
+    }
+    if !selection.range.is_open() {
+        let from = selection.range.from.as_deref().map(bound_label);
+        let to = selection.range.to.as_deref().map(bound_label);
+        parts.push(lang.note_filtered_dates(from.as_deref(), to.as_deref()));
+    }
+    if selection.undated > 0 {
+        parts.push(lang.note_filtered_undated(selection.undated));
+    }
+    Some(parts.join(" "))
 }
 
 /// What a reader has to know before trusting the dose column.
@@ -200,6 +225,7 @@ fn notes(
 
 fn write_notes_sheet(
     sheet: &mut Worksheet,
+    filtered: Option<&str>,
     notes: &[String],
     lang: ExcelLang,
 ) -> Result<(), XlsxError> {
@@ -214,8 +240,13 @@ fn write_notes_sheet(
         .set_align(FormatAlign::Left)
         .set_align(FormatAlign::Top)
         .set_text_wrap();
-    for (row, note) in (1..).zip(notes) {
-        write_text(sheet, row, 0, note, &body)?;
+    let highlighted = body.clone().set_background_color(AMBER);
+    let lines = filtered
+        .into_iter()
+        .map(|note| (note, &highlighted))
+        .chain(notes.iter().map(|note| (note.as_str(), &body)));
+    for (row, (note, format)) in (1..).zip(lines) {
+        write_text(sheet, row, 0, note, format)?;
         // Row heights are not adjusted by every program that opens the file.
         let lines = note.chars().count().div_ceil(NOTES_WIDTH as usize) as u32;
         sheet.set_row_height(row, 4 + 14 * lines)?;

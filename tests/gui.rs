@@ -82,6 +82,37 @@ fn sheet_rows(path: &Path) -> (Vec<String>, usize) {
     (names, rows - 2)
 }
 
+/// The first note of the workbook: the warning about a filter, if there is one.
+fn first_note(path: &Path) -> String {
+    let mut book: Xlsx<_> = open_workbook(path).expect("open the workbook");
+    let name = book.sheet_names().pop().unwrap();
+    let range = book.worksheet_range(&name).unwrap();
+    range
+        .get_value((1, 0))
+        .map(ToString::to_string)
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_filtered_export_from_the_window_says_so() {
+    let (_dir, mut window, target) = scanned(Lang::En, Lang::En);
+    click(&mut window, "Export Excel");
+    assert!(!first_note(&target).contains("FILTERED"));
+
+    let filtered =
+        |kept| format!("FILTERED EXPORT: this file holds only {kept} of the 3 studies found.");
+    click(&mut window, "2023  (1 study)");
+    click(&mut window, "Export Excel");
+    click(&mut window, "Overwrite");
+    assert_eq!(first_note(&target), format!("{} Years: 2024.", filtered(2)));
+
+    pick(&mut window, "To:", "02/2024");
+    click(&mut window, "Export Excel");
+    click(&mut window, "Overwrite");
+    let expected = format!("{} Years: 2024. Dates: up to 02/2024.", filtered(1));
+    assert_eq!(first_note(&target), expected);
+}
+
 #[test]
 fn language_matrix() {
     for ui in [Lang::It, Lang::En] {

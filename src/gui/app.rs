@@ -484,7 +484,10 @@ impl App {
         let Some(scanned) = &self.scanned else {
             return;
         };
-        let records: Vec<StudyRecord> = scanned.records().into_iter().cloned().collect();
+        let found = &scanned.result.records;
+        let mut records = summary::filter_years(found, &scanned.selected);
+        let selection = summary::narrow(found, &mut records, &scanned.range);
+        let records: Vec<StudyRecord> = records.into_iter().cloned().collect();
         if records.is_empty() {
             return;
         }
@@ -492,6 +495,7 @@ impl App {
         self.log.push(LogEvent::Exporting(records.len()));
         self.job = Some(worker::spawn_export(
             records,
+            selection,
             self.excel_lang,
             self.dap_unit,
             self.group_by,

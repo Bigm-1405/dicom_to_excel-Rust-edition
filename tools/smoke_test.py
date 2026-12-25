@@ -23,6 +23,7 @@ SHEETS = {
     "en": ["X-Ray Exam Archive", "Monthly Summary", "Notes"],
 }
 DAILY = {"it": "Riepilogo Giornaliero", "en": "Daily Summary"}
+FILTERED = {"it": "ESPORTAZIONE FILTRATA", "en": "FILTERED EXPORT"}
 EXAMS = {
     "it": ["RX TORACE PA", "RX GINOCCHIO LL", "RX PIEDE AP"],
     "en": ["XR CHEST PA", "XR KNEE LAT", "XR FOOT AP"],
@@ -72,6 +73,8 @@ def check_pair(program, fixtures, ui, excel, folder):
             fail(f"excel={excel}: {exam} is in the other language")
     if "15/01/2023" not in strings or "1.50e-05 Gy.m2" not in strings:
         fail("date or dose format changed")
+    if FILTERED[excel] in strings:
+        fail("a full export calls itself filtered")
     if any(PATIENT in data for data in parts.values()) or "ZZSECRET" in out:
         fail("patient data in the output")
     print(f"ok  ui={ui} excel={excel}")
@@ -89,6 +92,8 @@ def check_days(program, fixtures, excel, folder):
             fail(f"excel={excel}: no sheet called {sheet}")
     if "10/02/2024" not in strings or "15/01/2023" in strings:
         fail("the date range was not applied")
+    if FILTERED[excel] not in strings:
+        fail("a filtered export does not say so")
     print(f"ok  by day, February 2024, excel={excel}")
 
 

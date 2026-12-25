@@ -38,14 +38,15 @@ pub struct TypeRow {
     pub total: usize,
 }
 
+/// `MM/YYYY` of a study date, or `??/????` if it does not start with a year and
+/// a month.
 fn month_label(sort_date: &str) -> String {
-    let chars: Vec<char> = sort_date.chars().collect();
-    if chars.len() >= 6 {
-        let month: String = chars[4..6].iter().collect();
-        let year: String = chars[0..4].iter().collect();
-        format!("{month}/{year}")
-    } else {
-        "??/????".to_string()
+    let date = day_key(sort_date);
+    match date.get(..6) {
+        Some(head) if head.bytes().all(|b| b.is_ascii_digit()) => {
+            format!("{}/{}", &head[4..], &head[..4])
+        }
+        _ => "??/????".to_string(),
     }
 }
 
@@ -126,6 +127,39 @@ pub fn limit_dates(records: &mut Vec<&StudyRecord>, range: &DateRange) -> usize 
         }
     });
     undated
+}
+
+/// How the exported studies were picked from those the scan found, so that a
+/// workbook holding only some of them can say so.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Selection {
+    /// Studies before the years and dates narrowed them.
+    pub found: usize,
+    /// The years kept, if the year choice left some out.
+    pub years: Option<Vec<String>>,
+    pub range: DateRange,
+    /// Left out by the range for want of a usable date.
+    pub undated: usize,
+}
+
+/// Apply the date range to what the year choice left of `found`, and describe
+/// how the two narrowed it.
+pub fn narrow(
+    found: &[StudyRecord],
+    records: &mut Vec<&StudyRecord>,
+    range: &DateRange,
+) -> Selection {
+    let years = (records.len() < found.len()).then(|| {
+        let kept: BTreeSet<String> = records.iter().map(|r| r.year()).collect();
+        kept.into_iter().collect()
+    });
+    let undated = limit_dates(records, range);
+    Selection {
+        found: found.len(),
+        years,
+        range: range.clone(),
+        undated,
+    }
 }
 
 /// The months or days that have studies, as range bounds, chronological.
@@ -374,8 +408,10 @@ mod tests {
         let records: Vec<StudyRecord> = (0..2000u32)
             .map(|i| {
                 let (year, month, day) = (2022 + i % 3, 1 + i * 7 % 12, 1 + i * 13 % 28);
+                // Every seventh is written the pre-DICOM way.
+                let dot = if i % 7 == 0 { "." } else { "" };
                 record(
-                    &format!("{year}{month:02}{day:02}"),
+                    &format!("{year}{dot}{month:02}{dot}{day:02}"),
                     types[i as usize % 4],
                     None,
                 )
@@ -518,6 +554,66 @@ mod tests {
             period_choices(&refs, Period::Day),
             ["20231201", "20240301", "20240305"]
         );
+    }
+
+    #[test]
+    fn old_style_dates_count_in_their_month() {
+        for (date, label) in [
+            ("20240115", "01/2024"),
+            ("2024.01.15", "01/2024"),
+            ("2024-01-15", "01/2024"),
+            ("2024/01/15", "01/2024"),
+            // A month without a day, and a date with a time after it.
+            ("202401", "01/2024"),
+            ("20240115120000", "01/2024"),
+            // Nothing that gives a year and a month.
+            ("2024.1.5", "??/????"),
+            ("UNKNOWN", "??/????"),
+            ("2024", "??/????"),
+            ("", "??/????"),
+            ("20é40115", "??/????"),
+        ] {
+            assert_eq!(month_label(date), label, "{date}");
+        }
+        let records = [
+            record("UNKNOWN", "RX", None),
+            record("2024.01.16", "RX", None),
+            record("20231201", "RX", None),
+            record("20240115", "RX", None),
+        ];
+        let refs: Vec<&StudyRecord> = records.iter().collect();
+        let table = summary_table(&refs, ExcelLang::default(), Period::Month).unwrap();
+        assert_eq!(table.periods, ["12/2023", "01/2024", "??/????"]);
+        assert_eq!(table.period_totals, [1, 2, 1]);
+    }
+
+    #[test]
+    fn narrowing_remembers_what_was_left_out() {
+        let records = [
+            record("20230101", "RX", None),
+            record("20240101", "RX", None),
+            record("20240201", "RX", None),
+            record("2024-soon", "RX", None),
+        ];
+        let all: Vec<&StudyRecord> = records.iter().collect();
+        let open = narrow(&records, &mut all.clone(), &DateRange::default());
+        assert_eq!(
+            open,
+            Selection {
+                found: 4,
+                ..Selection::default()
+            }
+        );
+        let range = DateRange {
+            from: parse_bound("2024-02"),
+            to: None,
+        };
+        let mut kept: Vec<&StudyRecord> = all[1..].to_vec();
+        let selection = narrow(&records, &mut kept, &range);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(selection.years, Some(vec!["2024".to_string()]));
+        assert_eq!((selection.found, selection.undated), (4, 1));
+        assert_eq!(selection.range, range);
     }
 
     #[test]

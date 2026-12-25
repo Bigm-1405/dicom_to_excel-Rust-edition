@@ -185,6 +185,11 @@ fn language_matrix() {
 
 /// The fill colour of one cell of the first sheet, read from the raw XML.
 fn fill_of(path: &Path, cell: &str) -> Option<String> {
+    fill_in(path, 1, cell)
+}
+
+/// The fill colour of a cell of the given sheet, counted from 1.
+fn fill_in(path: &Path, sheet: usize, cell: &str) -> Option<String> {
     let mut archive = zip::ZipArchive::new(File::open(path).unwrap()).unwrap();
     let mut part = |name: &str| {
         let mut xml = String::new();
@@ -192,7 +197,7 @@ fn fill_of(path: &Path, cell: &str) -> Option<String> {
         entry.read_to_string(&mut xml).unwrap();
         xml
     };
-    let sheet = part("xl/worksheets/sheet1.xml");
+    let sheet = part(&format!("xl/worksheets/sheet{sheet}.xml"));
     let styles = part("xl/styles.xml");
 
     let after = |text: &str, mark: &str| text.split_once(mark).map(|(_, rest)| rest.to_string());
@@ -864,9 +869,17 @@ fn a_date_range_reports_the_studies_it_cannot_place() {
     assert_ok(&output);
     assert_eq!(exported_dates(&target).len(), 2, "kept without a range");
 
-    for (ui, words) in [
-        ("it", "esclusi dall'intervallo: 1"),
-        ("en", "left out by the date range: 1"),
+    for (ui, words, noted) in [
+        (
+            "it",
+            "esclusi dall'intervallo: 1",
+            "Periodo: da 01/2000 in poi. Esclusi perché la data non è leggibile: 1.",
+        ),
+        (
+            "en",
+            "left out by the date range: 1",
+            "Dates: from 01/2000 on. Left out because their date cannot be read: 1.",
+        ),
     ] {
         let target = dir.path().join(format!("{ui}.xlsx"));
         let output = run_in(
@@ -877,6 +890,8 @@ fn a_date_range_reports_the_studies_it_cannot_place() {
                 &target,
                 &"--ui-lang",
                 &ui,
+                &"--excel-lang",
+                &ui,
                 &"--from",
                 &"2000-01",
             ],
@@ -885,5 +900,112 @@ fn a_date_range_reports_the_studies_it_cannot_place() {
         assert_eq!(exported_dates(&target), ["15/01/2024"]);
         let out = text(&output.stdout);
         assert!(out.contains(words), "{out}");
+        let notes = notes_of(&target);
+        assert!(notes[0].ends_with(noted), "{}", notes[0]);
     }
+}
+
+/// The rows of the notes sheet, which is the last one, without its title.
+fn notes_of(path: &Path) -> Vec<String> {
+    let book = workbook(path);
+    let notes = &book.last().unwrap().1;
+    notes.iter().skip(1).map(|row| row[0].clone()).collect()
+}
+
+#[test]
+fn a_filtered_workbook_says_so_and_a_full_one_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    common::sample_tree(&dir.path().join("in"));
+    let target = dir.path().join("out.xlsx");
+    let export = |extra: &[&str]| {
+        let mut args: Vec<&dyn AsRef<OsStr>> = vec![&"in", &"-o", &target];
+        args.extend(extra.iter().map(|a| a as &dyn AsRef<OsStr>));
+        assert_ok(&run_in(dir.path(), &args));
+        notes_of(&target)
+    };
+
+    // Everything is in it, however that was asked for.
+    let full = export(&[]);
+    for flags in [
+        &["--from", "2023-01"][..],
+        &["--to", "2024-03-05"],
+        &["--year", "2023,2024"],
+        // No such year: everything is exported, as the original does.
+        &["--year", "1999"],
+    ] {
+        assert_eq!(export(flags), full, "{flags:?}");
+    }
+    assert!(full.iter().all(|note| !note.contains("FILTRATA")));
+
+    let filtered =
+        |kept| format!("FILTERED EXPORT: this file holds only {kept} of the 3 studies found.");
+    for (flags, said) in [
+        (
+            &["--excel-lang", "en", "--year", "2024"][..],
+            format!("{} Years: 2024.", filtered(2)),
+        ),
+        (
+            &["--excel-lang", "en", "--from", "2024-01", "--to", "2024-02"],
+            format!("{} Dates: from 01/2024 to 02/2024.", filtered(1)),
+        ),
+        (
+            &["--excel-lang", "en", "--from", "10/02/2024"],
+            format!("{} Dates: from 10/02/2024 on.", filtered(2)),
+        ),
+        (
+            &["--excel-lang", "en", "--year", "2024", "--to", "2024-02-10"],
+            format!("{} Years: 2024. Dates: up to 10/02/2024.", filtered(1)),
+        ),
+        (
+            &["--year", "2024"],
+            "ESPORTAZIONE FILTRATA: questo file contiene solo 2 dei 3 studi trovati. Anni: 2024."
+                .to_string(),
+        ),
+        // The note is in the workbook's language, whatever the program speaks.
+        (
+            &["--ui-lang", "en", "--to", "2023-12"],
+            "ESPORTAZIONE FILTRATA: questo file contiene solo 1 dei 3 studi trovati. Periodo: fino a 12/2023."
+                .to_string(),
+        ),
+    ] {
+        let notes = export(flags);
+        assert_eq!(notes[0], said, "{flags:?}");
+        assert_eq!(notes.len(), full.len() + 1, "{flags:?}: the other notes stay");
+    }
+
+    // Highlighted, so that it is not read past.
+    export(&["--year", "2024"]);
+    assert_eq!(fill_in(&target, 3, "A2").as_deref(), Some("FFFFE699"));
+    assert_eq!(fill_in(&target, 3, "A3"), None, "only the warning");
+    export(&[]);
+    assert_eq!(fill_in(&target, 3, "A2"), fill_in(&target, 3, "A3"));
+}
+
+/// Pre-DICOM equipment wrote `YYYY.MM.DD`. The original slices that into a
+/// month such as `.0/2024`; here such a study counts in its month.
+#[test]
+fn old_style_and_unreadable_dates_in_the_monthly_sheet() {
+    let dir = tempfile::tempdir().unwrap();
+    for (i, date) in ["20240115", "2024.01.16", "2024-02-01", "UNKNOWN"]
+        .into_iter()
+        .enumerate()
+    {
+        common::write_image(
+            &dir.path().join(format!("in/{i}/IM0001")),
+            &common::Image {
+                study_uid: &format!("1.2.826.0.12.{i}"),
+                date,
+                ..common::Image::default()
+            },
+        );
+    }
+    let target = dir.path().join("out.xlsx");
+    let output = run_in(dir.path(), &[&"in", &"-o", &target, &"--ui-lang", &"en"]);
+    assert_ok(&output);
+    let monthly = &workbook(&target)[1].1;
+    assert_eq!(monthly[1][1..], ["01/2024", "02/2024", "??/????", "TOTALE"]);
+    assert_eq!(monthly[2][1..], ["2", "1", "1", "4"]);
+    let out = text(&output.stdout);
+    assert!(out.contains("01/2024") && out.contains("??/????"), "{out}");
+    assert!(!out.contains(".0/2024"), "{out}");
 }

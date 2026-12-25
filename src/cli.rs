@@ -17,7 +17,7 @@ use crate::licenses;
 use crate::platform;
 use crate::scan::{StudyRecord, scan};
 use crate::summary::{
-    DateRange, Period, SummaryTable, age_counts, bound_label, filter_years, limit_dates,
+    DateRange, Period, Selection, SummaryTable, age_counts, bound_label, filter_years, narrow,
     parse_bound, summary_table, years,
 };
 
@@ -280,19 +280,19 @@ fn date_range<'a>(from: Option<&'a str>, to: Option<&'a str>) -> Result<DateRang
     })
 }
 
-/// Apply `--from` and `--to` to what the year selection left, and say so.
-fn apply_date_range(ui: UiLang, records: &mut Vec<&StudyRecord>, range: &DateRange) {
+/// Say what `--from` and `--to` left.
+fn report_date_range(ui: UiLang, kept: usize, selection: &Selection) {
+    let range = &selection.range;
     if range.is_open() {
         return;
     }
-    let undated = limit_dates(records, range);
     let end = |bound: &Option<String>| bound.as_deref().map_or("…".into(), bound_label);
     say!(
         "  → {}",
-        ui.cli_in_range(records.len(), &end(&range.from), &end(&range.to))
+        ui.cli_in_range(kept, &end(&range.from), &end(&range.to))
     );
-    if undated > 0 {
-        say!("⚠️  {}", ui.undated_left_out(undated));
+    if selection.undated > 0 {
+        say!("⚠️  {}", ui.undated_left_out(selection.undated));
     }
 }
 
@@ -564,7 +564,8 @@ pub fn run(cli: Cli) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    apply_date_range(ui, &mut records, &range);
+    let selection = narrow(&result.records, &mut records, &range);
+    report_date_range(ui, records.len(), &selection);
     if records.is_empty() {
         say!("⚠️  {}", ui.cli_no_studies_after_filter());
         return ExitCode::SUCCESS;
@@ -572,7 +573,7 @@ pub fn run(cli: Cli) -> ExitCode {
 
     say!("    {}", ui.cli_dap_unit(unit));
     say!("📊  {}", ui.cli_building());
-    let bytes = match build_workbook(&records, excel, unit, period) {
+    let bytes = match build_workbook(&records, excel, unit, period, &selection) {
         Ok(bytes) => bytes,
         Err(e) => {
             complain!("❌  {}", ui.error(&e.to_string()));
