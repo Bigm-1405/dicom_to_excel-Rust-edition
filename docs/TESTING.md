@@ -21,13 +21,19 @@ checked at three levels.
 
 | Level | Where | What it drives |
 |---|---|---|
-| Command line | `tests/cli.rs`, `language_matrix` | the program, then reads the workbook |
+| Command line | `tests/cli.rs`, `language_matrix`, `daily_grouping_language_matrix` | the program, then reads the workbook |
 | Window | `tests/gui.rs`, `language_matrix` | the real window, headless, by its labels |
 | Packaged download | `tools/smoke_test.py` | the AppImage, `.exe` and app bundles |
 
+Grouping by day adds *Riepilogo Giornaliero* / *Daily Summary* after the
+monthly sheet and must leave the other sheets as they were. The packaged
+download is also exported by day within a date range.
+
 ## Pre-release check on three systems
 
-A push to a `claude/**` or `release/**` branch runs this without publishing.
+Every pull request and every push to `main` or a `release/**` branch runs this
+without publishing. The last job, `All checks passed`, fails unless every one
+of the others succeeded.
 
 | Check | Linux | Windows | macOS arm64 | macOS Intel |
 |---|:-:|:-:|:-:|:-:|
@@ -44,10 +50,11 @@ its graphics adapter, the run fails and says so.
 ## Comparison with the original program
 
 `tools/parity_check.py` generates random archives, runs the original Python
-script and this program on them, and compares the workbooks cell by cell. The
-dose column differs on purpose (chosen unit, no entrance dose, highlighting),
-so the tool applies the same rules to the original before comparing; every
-third archive is read with `--dap-unit gym2`.
+script and this program on them, and compares the workbooks cell by cell, by
+month (the original has no other grouping). The dose column differs on purpose
+(chosen unit, no entrance dose, highlighting), and so does the month of a date
+written `YYYY.MM.DD`; the tool applies the same rules to the original before
+comparing. Every third archive is read with `--dap-unit gym2`.
 
 ```bash
 pip install "pydicom>=2.4,<3" "pandas>=2,<3" "openpyxl>=3.1,<4"

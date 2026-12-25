@@ -1,19 +1,20 @@
 name: Release
 
-# Builds, tests and smoke-tests the four downloads on their own platforms, then
-# publishes them as one GitHub release. A version with a hyphen (v0.1.0-rc.1)
-# is published as a pre-release.
+# Builds, tests and smoke-tests the four downloads on their own platforms.
 #
-#   git tag -a v0.1.0-rc.2 -m v0.1.0-rc.2
-#   git push origin v0.1.0-rc.2
+# Every pull request and every push to main or a release/** branch runs those
+# checks and publishes nothing. Only a v* tag, or "Run workflow" with publish
+# ticked, goes on to publish the four files as one GitHub release. A version
+# with a hyphen (v0.1.0-rc.1) is published as a pre-release.
 #
-# A push to a claude/** or release/** branch runs the same checks on every
-# platform and publishes nothing: the pre-release check.
+#   git tag -a v0.1.0-rc.3 -m v0.1.0-rc.3
+#   git push origin v0.1.0-rc.3
 
 on:
   push:
     tags: ["v*"]
-    branches: ["claude/**", "release/**"]
+    branches: [main, "release/**"]
+  pull_request:
   workflow_dispatch:
     inputs:
       publish:
@@ -24,9 +25,11 @@ on:
 permissions:
   contents: read
 
+# A newer run of the same kind replaces an older one. Publishing runs are in a
+# group of their own, so that a later push or merge cannot cancel one halfway.
 concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+  group: release-${{ github.ref }}-${{ (github.ref_type == 'tag' || inputs.publish) && 'publish' || 'check' }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' && !inputs.publish }}
 
 defaults:
   run:
@@ -298,3 +301,21 @@ jobs:
           gh release edit "$TAG" --draft=false --prerelease="$prerelease"
           gh release view "$TAG" --json url,isDraft,isPrerelease,assets \
             --jq '{url, isDraft, isPrerelease, assets: [.assets[].name]}'
+
+  # The one check to require before merging. GitHub counts a skipped job as
+  # passed, so this one runs whatever happened and fails unless the version
+  # check and all four builds succeeded.
+  gate:
+    name: All checks passed
+    needs: [validate, linux, windows, macos]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Fail unless every job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          only_success='^success( success)*$'
+          [[ "$RESULTS" =~ $only_success ]]

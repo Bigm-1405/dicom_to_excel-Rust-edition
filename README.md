@@ -14,7 +14,8 @@
 > Gy·m², scegliere quell'unità.
 
 Reads the DICOM headers in an OsiriX MD study folder and writes a formatted
-Excel archive of X-ray exams: one row per study, plus a monthly summary. One
+Excel archive of X-ray exams: one row per study, plus a summary by month or
+by day. One
 program with a graphical interface and a command line, for Windows, Linux and
 macOS. A rewrite of [`dicom_to_excel`](https://github.com/Bigm-1405/dicom_to_excel)
 by Bigm.
@@ -72,19 +73,21 @@ Run it with no arguments.
 
 1. **Source & output** — choose the OsiriX folder (or drop it on the window),
    press **Scan**, choose the `.xlsx` file.
-2. **Years & filters** — tick the years to export, and check **DAP in the
-   DICOM files**: the unit in which your device writes the dose (see
+2. **Years & filters** — tick the years to export. **Count and filter by:
+   Day / Month** sets what the summary counts and what **From / To** offer;
+   leave those on *Any* to export everything in the ticked years. Check **DAP in
+   the DICOM files**: the unit in which your device writes the dose (see
    [below](#verify-these-before-you-trust-the-numbers)). **Debug** also prints
    the raw tag values of the first *N* files.
 3. **Export Excel.** If the workbook is open in another program, it is saved
    next to it as `name_<timestamp>.xlsx` and a banner says so.
 
-The **Summary** tab lists data-quality checks above the monthly table. Read
+The **Summary** tab lists data-quality checks above the summary table. Read
 them: they tell you which numbers to distrust.
 
 The top bar holds two independent language selectors, the light/dark switch
-and **About / Disclaimer**. Theme, languages and the dose unit are remembered;
-folder paths are not.
+and **About / Disclaimer**. Theme, languages, the Day / Month choice and the
+dose unit are remembered; folder paths and the From / To dates are not.
 
 ## Command line
 
@@ -98,6 +101,9 @@ dicom_to_excel [OPTIONS] [FOLDER]
       --ui-lang <it|en>         language of the program (default it)
       --excel-lang <it|en>      language of the workbook (default it)
       --dap-unit <dgycm2|gym2>  unit of the dose in the files (default dgycm2)
+      --group-by <day|month>    count exams by month (default) or by day
+      --from <DATE>             only studies from this date on (inclusive)
+      --to <DATE>               only studies up to this date (inclusive)
       --gui                     open the graphical interface
       --licenses                print the licences and exit
 ```
@@ -106,8 +112,15 @@ dicom_to_excel [OPTIONS] [FOLDER]
 dicom_to_excel "/path/to/OsiriX Data" --year 2024 --ui-lang en --excel-lang it
 ```
 
-With several years and no `--year`, it asks. When input is not a terminal it
-exports all years.
+```bash
+dicom_to_excel "/path/to/OsiriX Data" --from 2024-03 --to 2024-04-15 --group-by day
+```
+
+A `<DATE>` is a month (`2024-03` or `03/2024`, meaning the whole month) or a
+day (`2024-03-05` or `05/03/2024`).
+
+With several years and no `--year`, `--from` or `--to`, it asks. When input is
+not a terminal it exports all years.
 
 On Windows use the `.exe`, on Linux the AppImage, and on macOS the binary
 inside the app: `"DICOM to Excel.app/Contents/MacOS/dicom_to_excel"`.
@@ -131,7 +144,14 @@ Italian result, so switching language never changes which studies are counted.
 - Columns: exam date, exam type, age group (`0 - 1`, `1 - 16`, `16 - 60`,
   `> 60`), dose-area product in Gy·m².
 - A second sheet counts exams per type and month.
-- A third sheet, *Note* / *Notes*, says how the dose was read and what to check.
+- With **Day** (`--group-by day`), a *Riepilogo Giornaliero* / *Daily Summary*
+  sheet follows it: one row per day, one column per exam type. The other sheets
+  are the same either way.
+- A last sheet, *Note* / *Notes*, says how the dose was read and what to check.
+- **From / To** limit the whole workbook. A study whose date cannot be read is
+  then left out, and the program says how many.
+- A workbook that holds only some of the studies, because of the years or the
+  dates chosen, says so in a highlighted first line of the notes sheet.
 - Exam type comes from the first non-empty of:
   `AcquisitionDeviceProcessingDescription`, `SeriesDescription`,
   `StudyDescription`, `RequestedProcedureDescription`,
@@ -161,6 +181,9 @@ These behaviours of the original program are kept:
 
 ### Deliberate differences from the original
 
+- A date written `YYYY.MM.DD` is counted in its month; the original makes a
+  column such as `.0/2024`. A date with no readable year and month is counted
+  under `??/????`.
 - The dose unit is chosen, not guessed from the size of the number. The
   original takes values under 0.1 as already being in Gy·m², which turns a
   small dGy·cm² exposure into one 100,000 times too large.
@@ -239,13 +262,13 @@ src/
   main.rs, lib.rs               entry point
   cli.rs                        command line
   dicom_read.rs, scan.rs        header reader and folder walk
-  domain.rs, summary.rs         exam names, dose, age, monthly table
+  domain.rs, summary.rs         exam names, dose, age, summaries, dates
   excel.rs                      workbook and locked-file fallback
   i18n.rs                       every string, in both languages
   debug_dump.rs, licenses.rs, platform.rs
   gui/mod.rs                    window start-up
   gui/app.rs                    layout and state
-  gui/table.rs                  monthly table
+  gui/table.rs                  summary table
   gui/theme.rs, about.rs, worker.rs
 tests/
   cli.rs, gui.rs, robustness.rs, common/mod.rs

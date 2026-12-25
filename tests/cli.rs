@@ -185,6 +185,11 @@ fn language_matrix() {
 
 /// The fill colour of one cell of the first sheet, read from the raw XML.
 fn fill_of(path: &Path, cell: &str) -> Option<String> {
+    fill_in(path, 1, cell)
+}
+
+/// The fill colour of a cell of the given sheet, counted from 1.
+fn fill_in(path: &Path, sheet: usize, cell: &str) -> Option<String> {
     let mut archive = zip::ZipArchive::new(File::open(path).unwrap()).unwrap();
     let mut part = |name: &str| {
         let mut xml = String::new();
@@ -192,7 +197,7 @@ fn fill_of(path: &Path, cell: &str) -> Option<String> {
         entry.read_to_string(&mut xml).unwrap();
         xml
     };
-    let sheet = part("xl/worksheets/sheet1.xml");
+    let sheet = part(&format!("xl/worksheets/sheet{sheet}.xml"));
     let styles = part("xl/styles.xml");
 
     let after = |text: &str, mark: &str| text.split_once(mark).map(|(_, rest)| rest.to_string());
@@ -601,4 +606,406 @@ fn a_closed_output_pipe_does_not_stop_the_export() {
         assert!(status.success(), "{args:?}: {status:?}");
     }
     assert!(dir.path().join("out.xlsx").exists());
+}
+
+/// The sample studies' days as spreadsheet serial numbers:
+/// 15/01/2023, 10/02/2024 and 05/03/2024.
+const DAYS: [&str; 3] = ["44941", "45332", "45356"];
+
+/// Whether a cell of the third sheet is stored as a date or as text.
+fn daily_cell(path: &Path, row: u32) -> Data {
+    let mut book: Xlsx<_> = open_workbook(path).expect("open the workbook");
+    let name = book.sheet_names()[2].clone();
+    let range = book.worksheet_range(&name).expect("read the sheet");
+    range.get_value((row, 0)).cloned().unwrap_or(Data::Empty)
+}
+
+/// By day, in `it/it`, `it/en`, `en/it` and `en/en`: one sheet is added, with
+/// days down and exam types across, and the other sheets do not change.
+#[test]
+fn daily_grouping_language_matrix() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in");
+    common::sample_tree(&input);
+
+    for ui in &INTERFACES {
+        for book in &BOOKS {
+            let case = format!("ui={} excel={}", ui.code, book.code);
+            let export = |name: &str, period: &[&str]| {
+                let target = dir
+                    .path()
+                    .join(format!("{}-{}-{name}.xlsx", ui.code, book.code));
+                let mut args: Vec<&dyn AsRef<OsStr>> = vec![
+                    &input,
+                    &"-o",
+                    &target,
+                    &"--ui-lang",
+                    &ui.code,
+                    &"--excel-lang",
+                    &book.code,
+                ];
+                args.extend(period.iter().map(|a| a as &dyn AsRef<OsStr>));
+                let output = run_in(dir.path(), &args);
+                assert_ok(&output);
+                (target.clone(), text(&output.stdout))
+            };
+            let (month_file, month_out) = export("default", &[]);
+            let (explicit_file, _) = export("month", &["--group-by", "month"]);
+            let (day_file, day_out) = export("day", &["--group-by", "DAY"]);
+
+            let months = workbook(&month_file);
+            assert_eq!(
+                months,
+                workbook(&explicit_file),
+                "{case}: month is the default"
+            );
+            let days = workbook(&day_file);
+            let names: Vec<&str> = days.iter().map(|(n, _)| n.as_str()).collect();
+            let daily_name =
+                ["Riepilogo Giornaliero", "Daily Summary"][usize::from(book.code == "en")];
+            assert_eq!(
+                names,
+                [book.sheets[0], book.sheets[1], daily_name, book.sheets[2]],
+                "{case}"
+            );
+            assert_eq!(days[0], months[0], "{case}: the archive changed");
+            assert_eq!(days[1], months[1], "{case}: the monthly sheet changed");
+            assert_eq!(days[3], months[2], "{case}: the notes changed");
+
+            let daily = &days[2].1;
+            let title = ["RIEPILOGO GIORNALIERO ESAMI", "DAILY EXAM SUMMARY"]
+                [usize::from(book.code == "en")];
+            assert_eq!(daily[0][0], title, "{case}");
+            // One study of each type, so the columns are in alphabetical order.
+            let mut columns = book.types.to_vec();
+            columns.sort_unstable();
+            let mut header = vec![book.headers[0]];
+            header.extend(&columns);
+            header.push(book.total);
+            assert_eq!(daily[1], header, "{case}");
+            for (i, (serial, exam)) in DAYS.iter().zip(book.types).enumerate() {
+                let mut expected = vec![*serial];
+                expected.extend(columns.iter().map(|c| if *c == exam { "1" } else { "" }));
+                expected.push("1");
+                assert_eq!(daily[2 + i], expected, "{case}");
+                assert!(
+                    matches!(daily_cell(&day_file, 2 + i as u32), Data::DateTime(_)),
+                    "{case}: not a real date"
+                );
+            }
+            assert_eq!(daily[5], [book.total, "1", "1", "1", "3"], "{case}");
+            assert_eq!(daily.len(), 6, "{case}");
+
+            // The console follows the interface language.
+            let by_day =
+                ["Conteggio esami per giorno:", "Exam count by day:"][usize::from(ui.code == "en")];
+            assert!(day_out.contains(by_day), "{case}\n{day_out}");
+            assert!(!day_out.contains(ui.by_month), "{case}\n{day_out}");
+            assert!(month_out.contains(ui.by_month), "{case}");
+            assert!(!month_out.contains(by_day), "{case}");
+            for (day, exam) in ["15/01/2023", "10/02/2024", "05/03/2024"]
+                .into_iter()
+                .zip(book.types)
+            {
+                let line = day_out.lines().find(|l| l.trim_start().starts_with(day));
+                let line = line.unwrap_or_else(|| panic!("{case}: no line for {day}\n{day_out}"));
+                assert!(line.ends_with(&format!("1  {exam} 1")), "{case}: {line}");
+            }
+        }
+    }
+}
+
+/// Any non-empty StudyDate is accepted by the scan, so the daily sheet has to
+/// cope with dates no calendar has, and with ones older than spreadsheets.
+#[test]
+fn a_date_a_spreadsheet_cannot_hold_stays_as_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let dates = [
+        "20241399", "18990101", "20240229", "20240230", "20230229", "18991231",
+    ];
+    for (i, date) in dates.into_iter().enumerate() {
+        common::write_image(
+            &dir.path().join(format!("in/{i}/IM0001")),
+            &common::Image {
+                study_uid: &format!("1.2.826.0.7.{i}"),
+                date,
+                ..common::Image::default()
+            },
+        );
+    }
+    let target = dir.path().join("out.xlsx");
+    let output = run_in(dir.path(), &[&"in", &"-o", &target, &"--group-by", &"day"]);
+    assert_ok(&output);
+    // Chronological: 1899, 1899, 2023, then 2024.
+    for (row, text) in [
+        (2, "01/01/1899"),
+        (3, "31/12/1899"),
+        (4, "29/02/2023"),
+        (6, "30/02/2024"),
+        (7, "99/13/2024"),
+    ] {
+        assert_eq!(daily_cell(&target, row), Data::String(text.into()), "{row}");
+    }
+    // The one real date: a leap day.
+    assert!(matches!(daily_cell(&target, 5), Data::DateTime(_)));
+}
+
+#[test]
+fn group_by_is_documented_and_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    for (ui, words) in [("it", "Riepilogo per month"), ("en", "Summary by month")] {
+        let output = run_in(dir.path(), &[&"--ui-lang", &ui, &"--help"]);
+        let help = text(&output.stdout);
+        assert!(help.contains("--group-by <day|month>"), "{help}");
+        assert!(help.contains(words), "{help}");
+    }
+    let output = run_in(dir.path(), &[&".", &"--group-by", &"week"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(text(&output.stderr).contains("week"));
+}
+
+/// The DATA ESAME column of the archive sheet.
+fn exported_dates(path: &Path) -> Vec<String> {
+    let rows = &workbook(path)[0].1;
+    rows.iter().skip(2).map(|row| row[0].clone()).collect()
+}
+
+#[test]
+fn from_and_to_limit_the_export_by_month_or_day() {
+    let dir = tempfile::tempdir().unwrap();
+    common::sample_tree(&dir.path().join("in"));
+    let target = dir.path().join("out.xlsx");
+    let export = |extra: &[&str]| {
+        let _ = std::fs::remove_file(&target);
+        let mut args: Vec<&dyn AsRef<OsStr>> = vec![&"in", &"-o", &target, &"--ui-lang", &"en"];
+        args.extend(extra.iter().map(|a| a as &dyn AsRef<OsStr>));
+        run_in(dir.path(), &args)
+    };
+    let all = ["15/01/2023", "10/02/2024", "05/03/2024"];
+    for (flags, expected, said) in [
+        (&[][..], &all[..], None),
+        (
+            &["--from", "2024-01", "--to", "02/2024"],
+            &all[1..2],
+            Some("1 study dated: 01/2024 – 02/2024."),
+        ),
+        (
+            &["--from", "10/02/2024", "--to", "2024-03-05"],
+            &all[1..],
+            Some("2 studies dated: 10/02/2024 – 05/03/2024."),
+        ),
+        (
+            &["--to", "2023-12"],
+            &all[..1],
+            Some("1 study dated: … – 12/2023."),
+        ),
+        (
+            &["--year", "2024", "--from", "2023-01", "--to", "2024-02"],
+            &all[1..2],
+            Some("1 study dated: 01/2023 – 02/2024."),
+        ),
+    ] {
+        let output = export(flags);
+        assert_ok(&output);
+        assert_eq!(exported_dates(&target), expected, "{flags:?}");
+        let out = text(&output.stdout);
+        match said {
+            Some(said) => assert!(out.contains(said), "{flags:?}\n{out}"),
+            None => assert!(!out.contains("dated:"), "{out}"),
+        }
+        assert!(!out.contains("without a usable date"), "{out}");
+    }
+
+    // The summaries follow the filter.
+    assert_ok(&export(&["--from", "2024-03", "--group-by", "day"]));
+    let daily = &workbook(&target)[2].1;
+    assert_eq!(daily.len(), 4, "title, header, one day, total");
+    assert_eq!(daily[2][0], DAYS[2]);
+
+    // Nothing in the dates: said, and no empty workbook written.
+    for flags in [
+        &["--from", "2025-01"][..],
+        &["--year", "2023", "--from", "2024-01"],
+    ] {
+        let output = export(flags);
+        assert_ok(&output);
+        let out = text(&output.stdout);
+        assert!(out.contains("No studies left"), "{out}");
+        assert!(!target.exists(), "{flags:?}");
+    }
+
+    // Mistakes stop before anything is scanned or written.
+    for (flags, message) in [
+        (&["--from", "2024-02-30"][..], "Not a date: 2024-02-30"),
+        (&["--to", "March"], "Not a date: March"),
+        (&["--from", "2024-03", "--to", "2024-02"], "after the end"),
+    ] {
+        let output = export(flags);
+        assert_eq!(output.status.code(), Some(2), "{flags:?}");
+        let err = text(&output.stderr);
+        assert!(err.contains(message), "{flags:?}\n{err}");
+        assert!(!text(&output.stdout).contains("in)"), "{flags:?}");
+        assert!(!target.exists(), "{flags:?}");
+    }
+}
+
+#[test]
+fn a_date_range_reports_the_studies_it_cannot_place() {
+    let dir = tempfile::tempdir().unwrap();
+    // A study with no date at all is dropped by the scan; one whose date
+    // cannot be read is kept.
+    for (i, date) in ["20240115", "UNKNOWN"].into_iter().enumerate() {
+        common::write_image(
+            &dir.path().join(format!("in/{i}/IM0001")),
+            &common::Image {
+                study_uid: &format!("1.2.826.0.9.{i}"),
+                date,
+                ..common::Image::default()
+            },
+        );
+    }
+    let target = dir.path().join("out.xlsx");
+    let output = run_in(dir.path(), &[&"in", &"-o", &target]);
+    assert_ok(&output);
+    assert_eq!(exported_dates(&target).len(), 2, "kept without a range");
+
+    for (ui, words, noted) in [
+        (
+            "it",
+            "esclusi dall'intervallo: 1",
+            "Periodo: da 01/2000 in poi. Esclusi perché la data non è leggibile: 1.",
+        ),
+        (
+            "en",
+            "left out by the date range: 1",
+            "Dates: from 01/2000 on. Left out because their date cannot be read: 1.",
+        ),
+    ] {
+        let target = dir.path().join(format!("{ui}.xlsx"));
+        let output = run_in(
+            dir.path(),
+            &[
+                &"in",
+                &"-o",
+                &target,
+                &"--ui-lang",
+                &ui,
+                &"--excel-lang",
+                &ui,
+                &"--from",
+                &"2000-01",
+            ],
+        );
+        assert_ok(&output);
+        assert_eq!(exported_dates(&target), ["15/01/2024"]);
+        let out = text(&output.stdout);
+        assert!(out.contains(words), "{out}");
+        let notes = notes_of(&target);
+        assert!(notes[0].ends_with(noted), "{}", notes[0]);
+    }
+}
+
+/// The rows of the notes sheet, which is the last one, without its title.
+fn notes_of(path: &Path) -> Vec<String> {
+    let book = workbook(path);
+    let notes = &book.last().unwrap().1;
+    notes.iter().skip(1).map(|row| row[0].clone()).collect()
+}
+
+#[test]
+fn a_filtered_workbook_says_so_and_a_full_one_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    common::sample_tree(&dir.path().join("in"));
+    let target = dir.path().join("out.xlsx");
+    let export = |extra: &[&str]| {
+        let mut args: Vec<&dyn AsRef<OsStr>> = vec![&"in", &"-o", &target];
+        args.extend(extra.iter().map(|a| a as &dyn AsRef<OsStr>));
+        assert_ok(&run_in(dir.path(), &args));
+        notes_of(&target)
+    };
+
+    // Everything is in it, however that was asked for.
+    let full = export(&[]);
+    for flags in [
+        &["--from", "2023-01"][..],
+        &["--to", "2024-03-05"],
+        &["--year", "2023,2024"],
+        // No such year: everything is exported, as the original does.
+        &["--year", "1999"],
+    ] {
+        assert_eq!(export(flags), full, "{flags:?}");
+    }
+    assert!(full.iter().all(|note| !note.contains("FILTRATA")));
+
+    let filtered =
+        |kept| format!("FILTERED EXPORT: this file holds only {kept} of the 3 studies found.");
+    for (flags, said) in [
+        (
+            &["--excel-lang", "en", "--year", "2024"][..],
+            format!("{} Years: 2024.", filtered(2)),
+        ),
+        (
+            &["--excel-lang", "en", "--from", "2024-01", "--to", "2024-02"],
+            format!("{} Dates: from 01/2024 to 02/2024.", filtered(1)),
+        ),
+        (
+            &["--excel-lang", "en", "--from", "10/02/2024"],
+            format!("{} Dates: from 10/02/2024 on.", filtered(2)),
+        ),
+        (
+            &["--excel-lang", "en", "--year", "2024", "--to", "2024-02-10"],
+            format!("{} Years: 2024. Dates: up to 10/02/2024.", filtered(1)),
+        ),
+        (
+            &["--year", "2024"],
+            "ESPORTAZIONE FILTRATA: questo file contiene solo 2 dei 3 studi trovati. Anni: 2024."
+                .to_string(),
+        ),
+        // The note is in the workbook's language, whatever the program speaks.
+        (
+            &["--ui-lang", "en", "--to", "2023-12"],
+            "ESPORTAZIONE FILTRATA: questo file contiene solo 1 dei 3 studi trovati. Periodo: fino a 12/2023."
+                .to_string(),
+        ),
+    ] {
+        let notes = export(flags);
+        assert_eq!(notes[0], said, "{flags:?}");
+        assert_eq!(notes.len(), full.len() + 1, "{flags:?}: the other notes stay");
+    }
+
+    // Highlighted, so that it is not read past.
+    export(&["--year", "2024"]);
+    assert_eq!(fill_in(&target, 3, "A2").as_deref(), Some("FFFFE699"));
+    assert_eq!(fill_in(&target, 3, "A3"), None, "only the warning");
+    export(&[]);
+    assert_eq!(fill_in(&target, 3, "A2"), fill_in(&target, 3, "A3"));
+}
+
+/// Pre-DICOM equipment wrote `YYYY.MM.DD`. The original slices that into a
+/// month such as `.0/2024`; here such a study counts in its month.
+#[test]
+fn old_style_and_unreadable_dates_in_the_monthly_sheet() {
+    let dir = tempfile::tempdir().unwrap();
+    for (i, date) in ["20240115", "2024.01.16", "2024-02-01", "UNKNOWN"]
+        .into_iter()
+        .enumerate()
+    {
+        common::write_image(
+            &dir.path().join(format!("in/{i}/IM0001")),
+            &common::Image {
+                study_uid: &format!("1.2.826.0.12.{i}"),
+                date,
+                ..common::Image::default()
+            },
+        );
+    }
+    let target = dir.path().join("out.xlsx");
+    let output = run_in(dir.path(), &[&"in", &"-o", &target, &"--ui-lang", &"en"]);
+    assert_ok(&output);
+    let monthly = &workbook(&target)[1].1;
+    assert_eq!(monthly[1][1..], ["01/2024", "02/2024", "??/????", "TOTALE"]);
+    assert_eq!(monthly[2][1..], ["2", "1", "1", "4"]);
+    let out = text(&output.stdout);
+    assert!(out.contains("01/2024") && out.contains("??/????"), "{out}");
+    assert!(!out.contains(".0/2024"), "{out}");
 }

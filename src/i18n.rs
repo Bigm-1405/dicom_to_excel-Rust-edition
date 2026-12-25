@@ -46,12 +46,14 @@ pub struct ExcelLang(pub Lang);
 pub struct ExcelText {
     pub sheet_archive: &'static str,
     pub sheet_summary: &'static str,
+    pub sheet_daily: &'static str,
     pub title_archive: &'static str,
     pub group_age: &'static str,
     pub group_dose: &'static str,
     pub col_date: &'static str,
     pub col_type: &'static str,
     pub summary_title: &'static str,
+    pub daily_title: &'static str,
     pub total: &'static str,
     pub sheet_notes: &'static str,
     pub notes_title: &'static str,
@@ -65,12 +67,14 @@ pub struct ExcelText {
 const EXCEL_IT: ExcelText = ExcelText {
     sheet_archive: "Archivio Esami RX",
     sheet_summary: "Riepilogo Mensile",
+    sheet_daily: "Riepilogo Giornaliero",
     title_archive: "ARCHIVIO ESAMI RX",
     group_age: "ETA'",
     group_dose: "DOSE DAP (vedi Note)",
     col_date: "DATA ESAME",
     col_type: "TIPO ESAME",
     summary_title: "RIEPILOGO MENSILE ESAMI",
+    daily_title: "RIEPILOGO GIORNALIERO ESAMI",
     total: "TOTALE",
     sheet_notes: "Note",
     notes_title: "NOTE: LEGGERE PRIMA DI USARE I DATI",
@@ -84,12 +88,14 @@ const EXCEL_IT: ExcelText = ExcelText {
 const EXCEL_EN: ExcelText = ExcelText {
     sheet_archive: "X-Ray Exam Archive",
     sheet_summary: "Monthly Summary",
+    sheet_daily: "Daily Summary",
     title_archive: "X-RAY EXAM ARCHIVE",
     group_age: "AGE",
     group_dose: "DAP DOSE (see Notes)",
     col_date: "EXAM DATE",
     col_type: "EXAM TYPE",
     summary_title: "MONTHLY EXAM SUMMARY",
+    daily_title: "DAILY EXAM SUMMARY",
     total: "TOTAL",
     sheet_notes: "Notes",
     notes_title: "NOTES: READ BEFORE USING THE DATA",
@@ -105,6 +111,45 @@ impl ExcelLang {
         match self.0 {
             Lang::It => &EXCEL_IT,
             Lang::En => &EXCEL_EN,
+        }
+    }
+
+    /// Starts the notes of a workbook that does not hold every study.
+    pub fn note_filtered(self, kept: usize, found: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ESPORTAZIONE FILTRATA: questo file contiene solo {kept} dei {found} studi trovati."
+            ),
+            Lang::En => format!(
+                "FILTERED EXPORT: this file holds only {kept} of the {found} studies found."
+            ),
+        }
+    }
+
+    pub fn note_filtered_years(self, years: &str) -> String {
+        match self.0 {
+            Lang::It => format!("Anni: {years}."),
+            Lang::En => format!("Years: {years}."),
+        }
+    }
+
+    /// Ends of the date range as people read them; at least one is given.
+    pub fn note_filtered_dates(self, from: Option<&str>, to: Option<&str>) -> String {
+        match (self.0, from, to) {
+            (Lang::It, Some(from), Some(to)) => format!("Periodo: da {from} a {to}."),
+            (Lang::It, Some(from), None) => format!("Periodo: da {from} in poi."),
+            (Lang::It, None, Some(to)) => format!("Periodo: fino a {to}."),
+            (Lang::En, Some(from), Some(to)) => format!("Dates: from {from} to {to}."),
+            (Lang::En, Some(from), None) => format!("Dates: from {from} on."),
+            (Lang::En, None, Some(to)) => format!("Dates: up to {to}."),
+            (_, None, None) => String::new(),
+        }
+    }
+
+    pub fn note_filtered_undated(self, n: usize) -> String {
+        match self.0 {
+            Lang::It => format!("Esclusi perché la data non è leggibile: {n}."),
+            Lang::En => format!("Left out because their date cannot be read: {n}."),
         }
     }
 
@@ -220,6 +265,22 @@ ui_strings! {
         "Scan a folder to see the summary.";
     summary_nothing_selected: "Nessun anno selezionato.", "No year selected.";
     by_month: "Esami per mese", "Exams per month";
+    by_day: "Esami per giorno", "Exams per day";
+    range_from: "Da:", "From:";
+    range_to: "A:", "To:";
+    range_any: "Qualsiasi", "Any";
+    range_hint:
+        "Mesi o giorni, secondo «Conta e filtra per». Si aggiunge alla scelta degli anni.",
+        "Months or days, following “Count and filter by”. Applies on top of the year choice.";
+    range_empty: "Nessuno studio nelle date scelte", "No studies in the chosen dates";
+    range_reversed: "La data iniziale è successiva a quella finale.", "The start date is after the end date.";
+    group_by_label: "Conta e filtra per:", "Count and filter by:";
+    group_day: "Giorno", "Day";
+    group_month: "Mese", "Month";
+    group_by_hint:
+        "Riepilogo e date «Da / A» per giorno o per mese. Con «Giorno» il file Excel ha anche il foglio giornaliero.",
+        "Summary and From / To dates by day or by month. “Day” also adds a daily sheet to the workbook.";
+    col_exam_date: "DATA ESAME", "EXAM DATE";
     by_age: "Fasce d'età", "Age groups";
     unknown_age: "Sconosciuta", "Unknown";
     col_exam_type: "TIPO ESAME", "EXAM TYPE";
@@ -287,6 +348,15 @@ ui_strings! {
     cli_help_dap_unit:
         "Unità del DAP nei file DICOM: dgycm2 (standard, predefinita) o gym2",
         "Unit of the DAP in the DICOM files: dgycm2 (standard, default) or gym2";
+    cli_help_from:
+        "Solo gli studi da questa data, compresa (AAAA-MM o AAAA-MM-GG)",
+        "Only studies from this date on, inclusive (YYYY-MM or YYYY-MM-DD)";
+    cli_help_to:
+        "Solo gli studi fino a questa data, compresa (AAAA-MM o AAAA-MM-GG)",
+        "Only studies up to this date, inclusive (YYYY-MM or YYYY-MM-DD)";
+    cli_help_group_by:
+        "Riepilogo per month (mese, predefinito) o day (giorno, che aggiunge un foglio Excel)",
+        "Summary by month (default) or day (which also adds a workbook sheet)";
     cli_help_gui: "Apre l'interfaccia grafica", "Open the graphical interface";
     cli_help_licenses: "Mostra le licenze ed esce", "Print the licenses and exit";
     about_licenses: "Licenze", "Licenses";
@@ -304,8 +374,8 @@ ui_strings! {
         "Input non interattivo: esporto tutti gli anni (usa --year per filtrare).",
         "Non-interactive input: exporting every year (use --year to filter).";
     cli_no_studies_after_filter:
-        "Nessuno studio rimasto dopo il filtro per anno.",
-        "No studies left after the year filter.";
+        "Nessuno studio rimasto dopo i filtri per anno e data.",
+        "No studies left after the year and date filters.";
     cli_folder_required:
         "Indica la cartella OsiriX (oppure usa --gui).",
         "Give the OsiriX folder (or use --gui).";
@@ -488,11 +558,11 @@ impl UiLang {
 
     pub fn warn_no_type(self, n: usize) -> String {
         match self.0 {
-            Lang::It => format!(
-                "Studi senza tipo d'esame: {n}. Sono nell'archivio ma non nel riepilogo mensile."
-            ),
+            Lang::It => {
+                format!("Studi senza tipo d'esame: {n}. Sono nell'archivio ma non nei riepiloghi.")
+            }
             Lang::En => format!(
-                "Studies without an exam type: {n}. Listed in the archive but not counted in the monthly summary."
+                "Studies without an exam type: {n}. Listed in the archive but not counted in the summaries."
             ),
         }
     }
@@ -623,6 +693,30 @@ impl UiLang {
         }
     }
 
+    pub fn undated_left_out(self, n: usize) -> String {
+        match self.0 {
+            Lang::It => {
+                format!("Studi senza una data utilizzabile, esclusi dall'intervallo: {n}")
+            }
+            Lang::En => format!("Studies without a usable date, left out by the date range: {n}"),
+        }
+    }
+
+    pub fn cli_bad_date(self, text: &str) -> String {
+        match self.0 {
+            Lang::It => format!("Data non valida: {text}. Usare AAAA-MM o AAAA-MM-GG."),
+            Lang::En => format!("Not a date: {text}. Use YYYY-MM or YYYY-MM-DD."),
+        }
+    }
+
+    /// `from` and `to` are dates, or "…" for an open end.
+    pub fn cli_in_range(self, n: usize, from: &str, to: &str) -> String {
+        match self.0 {
+            Lang::It => format!("{} nelle date: {from} – {to}.", self.studies_count(n)),
+            Lang::En => format!("{} dated: {from} – {to}.", self.studies_count(n)),
+        }
+    }
+
     pub fn cli_summary_title(self, n: usize) -> String {
         match self.0 {
             Lang::It => format!("Riepilogo: {n} studi esportati"),
@@ -634,6 +728,13 @@ impl UiLang {
         match self.0 {
             Lang::It => "Conteggio esami per mese:",
             Lang::En => "Exam count by month:",
+        }
+    }
+
+    pub fn cli_exam_count_by_day(self) -> &'static str {
+        match self.0 {
+            Lang::It => "Conteggio esami per giorno:",
+            Lang::En => "Exam count by day:",
         }
     }
 
@@ -680,7 +781,12 @@ mod tests {
     fn excel_sheet_names_are_valid_for_excel() {
         for lang in [ExcelLang(Lang::It), ExcelLang(Lang::En)] {
             let t = lang.text();
-            for name in [t.sheet_archive, t.sheet_summary] {
+            for name in [
+                t.sheet_archive,
+                t.sheet_summary,
+                t.sheet_daily,
+                t.sheet_notes,
+            ] {
                 assert!(name.chars().count() <= 31, "{name}");
                 assert!(
                     !name.contains(['[', ']', ':', '*', '?', '/', '\\']),

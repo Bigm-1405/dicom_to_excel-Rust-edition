@@ -17,6 +17,7 @@ use crate::domain::DapUnit;
 use crate::excel::{SaveError, SaveOutcome, build_workbook, save_workbook};
 use crate::i18n::ExcelLang;
 use crate::scan::{Cancelled, ScanProgress, ScanResult, StudyRecord, scan};
+use crate::summary::{Period, Selection};
 
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -87,15 +88,17 @@ pub fn spawn_scan(root: PathBuf, debug_count: Option<u32>, ctx: Context) -> Job 
 /// Build the workbook and write it, falling back to another name if locked.
 pub fn spawn_export(
     records: Vec<StudyRecord>,
+    selection: Selection,
     excel: ExcelLang,
     unit: DapUnit,
+    period: Period,
     target: PathBuf,
     ctx: Context,
 ) -> Job {
     let (tx, rx) = channel();
     thread::spawn(move || {
         let refs: Vec<&StudyRecord> = records.iter().collect();
-        let outcome = build_workbook(&refs, excel, unit)
+        let outcome = build_workbook(&refs, excel, unit, period, &selection)
             .map_err(|e| ExportError::Build(e.to_string()))
             .and_then(|bytes| save_workbook(&bytes, &target).map_err(ExportError::Save));
         let rows = refs.len();

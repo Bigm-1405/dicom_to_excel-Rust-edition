@@ -18,10 +18,23 @@ files. A version with a hyphen (`0.1.0-rc.1`) becomes a **pre-release**.
    cargo about generate --fail about.hbs -o THIRD_PARTY_LICENSES.txt
    ```
 
-3. The pre-release check is green. Every push to a `claude/**` or `release/**`
-   branch builds, tests and smoke-tests all four platforms without publishing.
+3. The pre-release check is green. Every pull request and every push to `main`
+   or a `release/**` branch builds, tests and smoke-tests all four platforms
+   without publishing. For any other branch, use **Actions → Release → Run
+   workflow** and leave *publish* unticked.
 4. The [manual checklist](TESTING.md#by-hand-before-a-stable-release) for a
    stable release.
+
+## Make the checks block a merge
+
+The checks run by themselves, but GitHub still lets a failing pull request be
+merged until a rule says otherwise. Set it once, in the repository's
+**Settings → Rules → Rulesets → New ruleset → New branch ruleset**: set
+*Enforcement status* to *Active*, target the default branch, tick **Require
+status checks to pass** and add `All checks passed`.
+
+The rule also rejects a direct push of a commit that has not passed, such as the
+last command below: push a branch and open a pull request instead.
 
 ## From your own copy of the files
 
@@ -62,11 +75,11 @@ git push -u origin main
 From a clean checkout of the commit to release:
 
 ```bash
-git tag -a v0.1.0-rc.2 -m "v0.1.0-rc.2"
+git tag -a v0.1.0-rc.3 -m "v0.1.0-rc.3"
 ```
 
 ```bash
-git push origin v0.1.0-rc.2
+git push origin v0.1.0-rc.3
 ```
 
 Follow it under **Actions → Release**. The tag must equal `v` + the version in
@@ -81,7 +94,7 @@ offers this button only once the workflow file is on the default branch.
   jobs**. Publishing is safe to repeat: it reuses the draft, replaces files of
   the same name and refuses to touch a published stable release.
 - The code must change: do not move a pushed tag. Raise the version
-  (`0.1.0-rc.3`), commit and tag again.
+  (`0.1.0-rc.4`), commit and tag again.
 - A file in the release is not one of the four: the publish step stops before
   the release leaves draft. Delete the stray file, then re-run it.
 

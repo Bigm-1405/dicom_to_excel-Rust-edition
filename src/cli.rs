@@ -16,7 +16,10 @@ use crate::i18n::{ExcelLang, Lang, UiLang};
 use crate::licenses;
 use crate::platform;
 use crate::scan::{StudyRecord, scan};
-use crate::summary::{age_counts, filter_years, monthly_table, years};
+use crate::summary::{
+    DateRange, Period, Selection, SummaryTable, age_counts, bound_label, filter_years, narrow,
+    parse_bound, summary_table, years,
+};
 
 // `println!` panics once the reader has gone away (`… | head`), which would
 // stop an export half way through. These ignore that instead.
@@ -71,6 +74,15 @@ pub struct Cli {
     #[arg(long, value_name = "dgycm2|gym2", value_enum, ignore_case = true)]
     pub dap_unit: Option<DapUnit>,
 
+    #[arg(long, value_name = "day|month", value_enum, ignore_case = true)]
+    pub group_by: Option<Period>,
+
+    #[arg(long, value_name = "DATE")]
+    pub from: Option<String>,
+
+    #[arg(long, value_name = "DATE")]
+    pub to: Option<String>,
+
     #[arg(long)]
     pub gui: bool,
 
@@ -90,6 +102,7 @@ pub struct GuiOverrides {
     pub ui_lang: Option<Lang>,
     pub excel_lang: Option<Lang>,
     pub dap_unit: Option<DapUnit>,
+    pub group_by: Option<Period>,
     pub folder: Option<PathBuf>,
 }
 
@@ -147,6 +160,11 @@ pub fn command(ui: UiLang) -> clap::Command {
         .mut_arg("dap_unit", |a| {
             a.help(ui.cli_help_dap_unit()).hide_possible_values(true)
         })
+        .mut_arg("group_by", |a| {
+            a.help(ui.cli_help_group_by()).hide_possible_values(true)
+        })
+        .mut_arg("from", |a| a.help(ui.cli_help_from()))
+        .mut_arg("to", |a| a.help(ui.cli_help_to()))
         .mut_arg("gui", |a| a.help(ui.cli_help_gui()))
         .mut_arg("licenses", |a| a.help(ui.cli_help_licenses()))
         .mut_arg("help", |a| a.help(ui.cli_help_help()))
@@ -187,6 +205,7 @@ pub fn parse(args: Vec<OsString>) -> Launch {
             ui_lang: cli.ui_lang,
             excel_lang: cli.excel_lang,
             dap_unit: cli.dap_unit,
+            group_by: cli.group_by,
             folder: cli.folder,
         }),
         Ok(cli) => Launch::Cli(Box::new(cli)),
@@ -252,11 +271,38 @@ fn prompt_years(
     }
 }
 
-/// Apply `--year`, or ask when several years are present.
+/// `--from` and `--to`, or the value that is not a date.
+fn date_range<'a>(from: Option<&'a str>, to: Option<&'a str>) -> Result<DateRange, &'a str> {
+    let bound = |text: Option<&'a str>| text.map(|text| parse_bound(text).ok_or(text)).transpose();
+    Ok(DateRange {
+        from: bound(from)?,
+        to: bound(to)?,
+    })
+}
+
+/// Say what `--from` and `--to` left.
+fn report_date_range(ui: UiLang, kept: usize, selection: &Selection) {
+    let range = &selection.range;
+    if range.is_open() {
+        return;
+    }
+    let end = |bound: &Option<String>| bound.as_deref().map_or("…".into(), bound_label);
+    say!(
+        "  → {}",
+        ui.cli_in_range(kept, &end(&range.from), &end(&range.to))
+    );
+    if selection.undated > 0 {
+        say!("⚠️  {}", ui.undated_left_out(selection.undated));
+    }
+}
+
+/// Apply `--year`, or ask when several years are present and no dates were
+/// given (a date range already says what is wanted).
 fn choose_records<'a>(
     ui: UiLang,
     records: &'a [StudyRecord],
     requested: Option<&str>,
+    ranged: bool,
 ) -> io::Result<Option<Vec<&'a StudyRecord>>> {
     let available = years(records);
     let all = || -> Vec<&StudyRecord> { records.iter().collect() };
@@ -289,7 +335,7 @@ fn choose_records<'a>(
         return Ok(Some(filtered));
     }
 
-    if available.len() <= 1 {
+    if available.len() <= 1 || ranged {
         return Ok(Some(all()));
     }
     if !io::stdin().is_terminal() {
@@ -312,64 +358,112 @@ fn choose_records<'a>(
     Ok(Some(filtered))
 }
 
-fn print_summary(ui: UiLang, excel: ExcelLang, records: &[&StudyRecord]) {
+/// Exam types down, months across.
+fn print_months(ui: UiLang, table: &SummaryTable) {
+    let total_label = ui.col_total();
+    let type_width = table
+        .rows
+        .iter()
+        .map(|r| r.exam_type.chars().count())
+        .chain([total_label.chars().count()])
+        .max()
+        .map_or(20, |w| (w + 2).max(20));
+    let columns: Vec<&str> = table
+        .periods
+        .iter()
+        .map(String::as_str)
+        .chain([total_label])
+        .collect();
+    let width = columns
+        .iter()
+        .map(|c| c.chars().count() + 1)
+        .max()
+        .unwrap_or(0)
+        .max(7);
+    let separator = format!(
+        "    {}",
+        "─".repeat(type_width + (width + 1) * columns.len())
+    );
+    let line = |name: &str, counts: &[usize], total: usize| {
+        let mut line = format!("    {name:<type_width$}");
+        for count in counts.iter().chain([&total]) {
+            line.push_str(&format!(" {count:>width$}"));
+        }
+        line
+    };
+
+    say!("\n  {}\n", ui.cli_exam_count_by_month());
+    let mut header = format!("    {:<type_width$}", ui.col_exam_type());
+    for column in &columns {
+        header.push_str(&format!(" {column:>width$}"));
+    }
+    say!("{header}");
+    say!("{separator}");
+    for row in &table.rows {
+        say!(
+            "{}",
+            line(&printable(&row.exam_type), &row.counts, row.total)
+        );
+    }
+    say!("{separator}");
+    say!(
+        "{}",
+        line(total_label, &table.period_totals, table.grand_total)
+    );
+    say!();
+}
+
+/// One line per day: its total, then what it was made of. Days are far too
+/// many to put across a terminal.
+fn print_days(ui: UiLang, table: &SummaryTable) {
+    let total_label = ui.col_total();
+    let date_width = table
+        .periods
+        .iter()
+        .map(String::as_str)
+        .chain([ui.col_exam_date(), total_label])
+        .map(|label| label.chars().count())
+        .max()
+        .unwrap_or(0);
+    let total_width = total_label.chars().count().max(5);
+
+    say!("\n  {}\n", ui.cli_exam_count_by_day());
+    say!(
+        "    {:<date_width$}  {total_label:>total_width$}",
+        ui.col_exam_date()
+    );
+    for (day, label) in table.periods.iter().enumerate() {
+        let types: Vec<String> = table
+            .rows
+            .iter()
+            .filter(|row| row.counts[day] > 0)
+            .map(|row| format!("{} {}", printable(&row.exam_type), row.counts[day]))
+            .collect();
+        say!(
+            "    {:<date_width$}  {:>total_width$}  {}",
+            printable(label),
+            table.period_totals[day],
+            types.join(", ")
+        );
+    }
+    say!(
+        "    {total_label:<date_width$}  {:>total_width$}",
+        table.grand_total
+    );
+    say!();
+}
+
+fn print_summary(ui: UiLang, excel: ExcelLang, records: &[&StudyRecord], period: Period) {
     let rule = "─".repeat(50);
     say!("\n{rule}");
     say!("  {}", ui.cli_summary_title(records.len()));
     say!("{rule}");
 
-    if let Some(table) = monthly_table(records, excel) {
-        let total_label = ui.col_total();
-        let type_width = table
-            .rows
-            .iter()
-            .map(|r| r.exam_type.chars().count())
-            .chain([total_label.chars().count()])
-            .max()
-            .map_or(20, |w| (w + 2).max(20));
-        let columns: Vec<&str> = table
-            .months
-            .iter()
-            .map(String::as_str)
-            .chain([total_label])
-            .collect();
-        let width = columns
-            .iter()
-            .map(|c| c.chars().count() + 1)
-            .max()
-            .unwrap_or(0)
-            .max(7);
-        let separator = format!(
-            "    {}",
-            "─".repeat(type_width + (width + 1) * columns.len())
-        );
-        let line = |name: &str, counts: &[usize], total: usize| {
-            let mut line = format!("    {name:<type_width$}");
-            for count in counts.iter().chain([&total]) {
-                line.push_str(&format!(" {count:>width$}"));
-            }
-            line
-        };
-
-        say!("\n  {}\n", ui.cli_exam_count_by_month());
-        let mut header = format!("    {:<type_width$}", ui.col_exam_type());
-        for column in &columns {
-            header.push_str(&format!(" {column:>width$}"));
+    if let Some(table) = summary_table(records, excel, period) {
+        match period {
+            Period::Month => print_months(ui, &table),
+            Period::Day => print_days(ui, &table),
         }
-        say!("{header}");
-        say!("{separator}");
-        for row in &table.rows {
-            say!(
-                "{}",
-                line(&printable(&row.exam_type), &row.counts, row.total)
-            );
-        }
-        say!("{separator}");
-        say!(
-            "{}",
-            line(total_label, &table.month_totals, table.grand_total)
-        );
-        say!();
     }
 
     let ages = age_counts(records);
@@ -396,10 +490,23 @@ pub fn run(cli: Cli) -> ExitCode {
     let ui = UiLang(cli.ui_lang.unwrap_or_default());
     let excel = ExcelLang(cli.excel_lang.unwrap_or_default());
     let unit = cli.dap_unit.unwrap_or_default();
+    let period = cli.group_by.unwrap_or_default();
 
     let Some(folder) = cli.folder else {
         complain!("❌  {}", ui.cli_folder_required());
         return ExitCode::from(2);
+    };
+    // Checked before the scan, which can take minutes.
+    let range = match date_range(cli.from.as_deref(), cli.to.as_deref()) {
+        Ok(range) if range.is_reversed() => {
+            complain!("❌  {}", ui.range_reversed());
+            return ExitCode::from(2);
+        }
+        Ok(range) => range,
+        Err(text) => {
+            complain!("❌  {}", ui.cli_bad_date(text));
+            return ExitCode::from(2);
+        }
     };
     if !folder.is_dir() {
         complain!("❌  {}", ui.not_a_folder(&folder.to_string_lossy()));
@@ -445,7 +552,8 @@ pub fn run(cli: Cli) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let records = match choose_records(ui, &result.records, cli.year.as_deref()) {
+    let ranged = !range.is_open();
+    let mut records = match choose_records(ui, &result.records, cli.year.as_deref(), ranged) {
         Ok(Some(records)) => records,
         Ok(None) => {
             complain!("{}", ui.cli_aborted());
@@ -456,6 +564,8 @@ pub fn run(cli: Cli) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let selection = narrow(&result.records, &mut records, &range);
+    report_date_range(ui, records.len(), &selection);
     if records.is_empty() {
         say!("⚠️  {}", ui.cli_no_studies_after_filter());
         return ExitCode::SUCCESS;
@@ -463,7 +573,7 @@ pub fn run(cli: Cli) -> ExitCode {
 
     say!("    {}", ui.cli_dap_unit(unit));
     say!("📊  {}", ui.cli_building());
-    let bytes = match build_workbook(&records, excel, unit) {
+    let bytes = match build_workbook(&records, excel, unit, period, &selection) {
         Ok(bytes) => bytes,
         Err(e) => {
             complain!("❌  {}", ui.error(&e.to_string()));
@@ -490,7 +600,7 @@ pub fn run(cli: Cli) -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    print_summary(ui, excel, &records);
+    print_summary(ui, excel, &records, period);
     ExitCode::SUCCESS
 }
 
@@ -515,7 +625,13 @@ mod tests {
         };
         assert_eq!(o.excel_lang, Some(Lang::En));
         assert_eq!(o.ui_lang, None);
+        assert_eq!(o.group_by, None);
         assert_eq!(o.folder, Some(PathBuf::from("/x")));
+
+        let Launch::Gui(o) = parse(os(&["app", "--gui", "--group-by", "Day"])) else {
+            panic!("expected the GUI");
+        };
+        assert_eq!(o.group_by, Some(Period::Day));
     }
 
     #[test]
