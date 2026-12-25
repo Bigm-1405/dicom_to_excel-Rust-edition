@@ -1,0 +1,479 @@
+//! Workbook layout (matching the original openpyxl output) and safe saving.
+//!
+//! Every value is written as a string or number cell, never as a formula, so
+//! text taken from DICOM tags cannot execute in a spreadsheet program.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, Workbook, Worksheet, XlsxError};
+
+use crate::domain::{self, AGE_LABELS};
+use crate::i18n::ExcelLang;
+use crate::scan::StudyRecord;
+use crate::summary::{MonthlyTable, monthly_table};
+
+const BLUE: Color = Color::RGB(0xBDD7EE);
+const GREY: Color = Color::RGB(0xD9D9D9);
+const LIGHT_BLUE: Color = Color::RGB(0xDAEEF3);
+
+/// Excel's limit for the text in one cell.
+const MAX_CELL_CHARS: usize = 32_767;
+
+/// Pixels per character of column width; gives the same widths as openpyxl.
+const PIXELS_PER_CHAR: u32 = 7;
+
+const COL_DATE: u16 = 0;
+const COL_TYPE: u16 = 1;
+const COL_AGE: u16 = 2;
+const COL_DOSE: u16 = 6;
+
+fn base_format(size: u32) -> Format {
+    Format::new()
+        .set_font_name("Arial")
+        .set_font_size(size)
+        .set_align(FormatAlign::VerticalCenter)
+        .set_border(FormatBorder::Thin)
+}
+
+fn header_format(background: Color, size: u32) -> Format {
+    base_format(size)
+        .set_bold()
+        .set_font_color(Color::Black)
+        .set_background_color(background)
+        .set_align(FormatAlign::Center)
+}
+
+fn clip(text: &str) -> String {
+    text.chars().take(MAX_CELL_CHARS).collect()
+}
+
+/// A bordered cell holding `text`, or left blank when there is nothing to say.
+fn write_text(
+    sheet: &mut Worksheet,
+    row: u32,
+    col: u16,
+    text: &str,
+    format: &Format,
+) -> Result<(), XlsxError> {
+    if text.trim().is_empty() {
+        sheet.write_blank(row, col, format)?;
+    } else {
+        sheet.write_string_with_format(row, col, clip(text), format)?;
+    }
+    Ok(())
+}
+
+fn set_width(sheet: &mut Worksheet, col: u16, chars: u32) -> Result<(), XlsxError> {
+    sheet.set_column_width_pixels(col, chars * PIXELS_PER_CHAR)?;
+    Ok(())
+}
+
+/// Build the `.xlsx` in memory.
+pub fn build_workbook(records: &[&StudyRecord], lang: ExcelLang) -> Result<Vec<u8>, XlsxError> {
+    let text = lang.text();
+    let mut workbook = Workbook::new();
+    let sheet = workbook.add_worksheet();
+    sheet.set_name(text.sheet_archive)?;
+
+    for (col, chars) in [14, 28, 7, 7, 8, 7, 40].into_iter().enumerate() {
+        set_width(sheet, col as u16, chars)?;
+    }
+
+    // Row 1: group headers.
+    let title = header_format(BLUE, 11);
+    sheet.merge_range(0, COL_DATE, 0, COL_TYPE, text.title_archive, &title)?;
+    sheet.merge_range(0, COL_AGE, 0, COL_AGE + 3, text.group_age, &title)?;
+    sheet.write_string_with_format(0, COL_DOSE, text.group_dose, &title)?;
+
+    // Row 2: column headers.
+    let header = header_format(GREY, 9);
+    let labels = [
+        text.col_date,
+        text.col_type,
+        AGE_LABELS[0],
+        AGE_LABELS[1],
+        AGE_LABELS[2],
+        AGE_LABELS[3],
+        "Gy·m²",
+    ];
+    for (col, label) in labels.into_iter().enumerate() {
+        sheet.write_string_with_format(1, col as u16, label, &header)?;
+    }
+    sheet.set_row_height(0, 20)?;
+    sheet.set_row_height(1, 18)?;
+
+    let left = base_format(9).set_align(FormatAlign::Left);
+    let center = base_format(9).set_align(FormatAlign::Center);
+    let wrapped = base_format(9)
+        .set_align(FormatAlign::Center)
+        .set_text_wrap();
+
+    for (index, record) in records.iter().enumerate() {
+        let row = index as u32 + 2;
+        write_text(sheet, row, COL_DATE, &record.date, &left)?;
+        let exam_type = domain::exam_type_for(&record.exam_type, lang);
+        write_text(sheet, row, COL_TYPE, &exam_type, &left)?;
+        let marked = record.age.map(|group| group.column() as u16);
+        for offset in 0..4 {
+            let mark = if marked == Some(offset) { "X" } else { "" };
+            write_text(sheet, row, COL_AGE + offset, mark, &center)?;
+        }
+        write_text(sheet, row, COL_DOSE, &record.dose, &wrapped)?;
+        sheet.set_row_height(row, 15)?;
+    }
+
+    sheet.set_freeze_panes(2, 0)?;
+    sheet.autofilter(1, COL_DATE, records.len() as u32 + 1, COL_DOSE)?;
+
+    if let Some(table) = monthly_table(records, lang) {
+        write_summary_sheet(workbook.add_worksheet(), &table, lang)?;
+    }
+
+    workbook.save_to_buffer()
+}
+
+fn write_summary_sheet(
+    sheet: &mut Worksheet,
+    table: &MonthlyTable,
+    lang: ExcelLang,
+) -> Result<(), XlsxError> {
+    let text = lang.text();
+    sheet.set_name(text.sheet_summary)?;
+
+    let mut columns: Vec<&str> = table.months.iter().map(String::as_str).collect();
+    columns.push(text.total);
+
+    let longest_type = table
+        .rows
+        .iter()
+        .map(|row| row.exam_type.chars().count())
+        .chain([text.total.chars().count()])
+        .max()
+        .unwrap_or(0) as u32;
+    set_width(sheet, 0, (longest_type + 4).max(22))?;
+    for (index, name) in columns.iter().enumerate() {
+        let chars = (name.chars().count() as u32 + 2).max(9);
+        set_width(sheet, index as u16 + 1, chars)?;
+    }
+
+    let last_col = columns.len() as u16;
+    let title = header_format(BLUE, 11);
+    sheet.merge_range(0, 0, 0, last_col, text.summary_title, &title)?;
+    sheet.set_row_height(0, 22)?;
+
+    let header = header_format(GREY, 9);
+    sheet.write_string_with_format(1, 0, text.col_type, &header)?;
+    for (index, name) in columns.iter().enumerate() {
+        sheet.write_string_with_format(1, index as u16 + 1, *name, &header)?;
+    }
+    sheet.set_row_height(1, 18)?;
+
+    let label = base_format(9).set_align(FormatAlign::Left);
+    let value = base_format(9).set_align(FormatAlign::Center);
+    let mut row = 2u32;
+    for type_row in &table.rows {
+        write_text(sheet, row, 0, &type_row.exam_type, &label)?;
+        let counts = type_row.counts.iter().copied().chain([type_row.total]);
+        for (index, count) in counts.enumerate() {
+            let col = index as u16 + 1;
+            if count == 0 {
+                sheet.write_blank(row, col, &value)?;
+            } else {
+                sheet.write_number_with_format(row, col, count as f64, &value)?;
+            }
+        }
+        sheet.set_row_height(row, 15)?;
+        row += 1;
+    }
+
+    let total_label = label.clone().set_bold().set_background_color(LIGHT_BLUE);
+    let total_value = value.clone().set_bold().set_background_color(LIGHT_BLUE);
+    sheet.write_string_with_format(row, 0, text.total, &total_label)?;
+    let totals = table
+        .month_totals
+        .iter()
+        .copied()
+        .chain([table.grand_total]);
+    for (index, count) in totals.enumerate() {
+        sheet.write_number_with_format(row, index as u16 + 1, count as f64, &total_value)?;
+    }
+    sheet.set_row_height(row, 15)?;
+
+    sheet.set_freeze_panes(2, 1)?;
+    Ok(())
+}
+
+// ── Saving ──────────────────────────────────────────────────────────
+
+#[derive(Debug)]
+pub enum SaveOutcome {
+    Saved(PathBuf),
+    /// The requested file was locked or not writable.
+    SavedElsewhere {
+        requested: PathBuf,
+        actual: PathBuf,
+        cause: String,
+    },
+}
+
+impl SaveOutcome {
+    pub fn path(&self) -> &Path {
+        match self {
+            SaveOutcome::Saved(path) => path,
+            SaveOutcome::SavedElsewhere { actual, .. } => actual,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum SaveError {
+    /// The output path names a DICOM file; refusing to destroy source data.
+    IsDicom(PathBuf),
+    IsDirectory(PathBuf),
+    Io(io::Error),
+}
+
+/// True when the error means "someone else holds this file" or "not allowed".
+fn is_blocked(error: &io::Error) -> bool {
+    use io::ErrorKind::{ExecutableFileBusy, PermissionDenied, ResourceBusy};
+    if matches!(
+        error.kind(),
+        PermissionDenied | ResourceBusy | ExecutableFileBusy
+    ) {
+        return true;
+    }
+    // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION, ERROR_USER_MAPPED_FILE:
+    // what a workbook left open in Excel produces on Windows.
+    cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33 | 1224))
+}
+
+fn is_dicom_file(path: &Path) -> bool {
+    let mut head = [0u8; 132];
+    File::open(path)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .is_ok()
+        && &head[128..] == b"DICM"
+}
+
+/// Write through a temporary file so a crash or full disk never leaves a
+/// truncated workbook behind.
+fn write_atomic(bytes: &[u8], target: &Path) -> io::Result<()> {
+    // Write to what a symlink points at, as a plain open() would.
+    let resolved = if target.is_symlink() {
+        fs::canonicalize(target)?
+    } else {
+        target.to_path_buf()
+    };
+    let directory = match resolved.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".dicom_to_excel-").suffix(".tmp");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Keep the existing file's mode; otherwise 0666 filtered by the umask.
+        let permissions = fs::metadata(&resolved)
+            .map(|m| m.permissions())
+            .unwrap_or_else(|_| fs::Permissions::from_mode(0o666));
+        builder.permissions(permissions);
+    }
+    let mut temp = builder.tempfile_in(directory)?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+
+    let mut attempt = 0;
+    loop {
+        match temp.persist(&resolved) {
+            Ok(_) => return Ok(()),
+            // Virus scanners and indexers hold files for a moment on Windows.
+            Err(failed) if is_blocked(&failed.error) && attempt < 2 => {
+                attempt += 1;
+                thread::sleep(Duration::from_millis(150 * attempt));
+                temp = failed.file;
+            }
+            Err(failed) => return Err(failed.error),
+        }
+    }
+}
+
+/// `name_<unix seconds>.ext`, with a counter if that already exists.
+fn alternate_path(target: &Path, timestamp: u64, attempt: u32) -> PathBuf {
+    let stem = target
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let mut name = format!("{stem}_{timestamp}");
+    if attempt > 0 {
+        name.push_str(&format!("_{}", attempt + 1));
+    }
+    if let Some(extension) = target.extension() {
+        name.push('.');
+        name.push_str(&extension.to_string_lossy());
+    }
+    target.with_file_name(name)
+}
+
+fn save_elsewhere(bytes: &[u8], target: &Path, cause: io::Error) -> Result<SaveOutcome, SaveError> {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    for attempt in 0..100 {
+        let candidate = alternate_path(target, timestamp, attempt);
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate);
+        match file {
+            Ok(mut file) => {
+                file.write_all(bytes)
+                    .and_then(|()| file.sync_all())
+                    .map_err(SaveError::Io)?;
+                return Ok(SaveOutcome::SavedElsewhere {
+                    requested: target.to_path_buf(),
+                    actual: candidate,
+                    cause: cause.to_string(),
+                });
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(SaveError::Io(e)),
+        }
+    }
+    Err(SaveError::Io(cause))
+}
+
+/// Save the workbook, falling back to a timestamped name if the target is
+/// locked (for example open in Excel) or not writable.
+pub fn save_workbook(bytes: &[u8], target: &Path) -> Result<SaveOutcome, SaveError> {
+    if target.is_dir() {
+        return Err(SaveError::IsDirectory(target.to_path_buf()));
+    }
+    if is_dicom_file(target) {
+        return Err(SaveError::IsDicom(target.to_path_buf()));
+    }
+    // Probe first: renaming over a read-only file would silently replace it.
+    if target.exists()
+        && let Err(e) = OpenOptions::new().write(true).open(target)
+    {
+        return if is_blocked(&e) {
+            save_elsewhere(bytes, target, e)
+        } else {
+            Err(SaveError::Io(e))
+        };
+    }
+    match write_atomic(bytes, target) {
+        Ok(()) => Ok(SaveOutcome::Saved(target.to_path_buf())),
+        Err(e) if is_blocked(&e) => save_elsewhere(bytes, target, e),
+        Err(e) => Err(SaveError::Io(e)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alternate_names_match_the_original_scheme() {
+        let target = Path::new("/a/Archivio Esami.xlsx");
+        assert_eq!(
+            alternate_path(target, 42, 0),
+            Path::new("/a/Archivio Esami_42.xlsx")
+        );
+        assert_eq!(
+            alternate_path(target, 42, 1),
+            Path::new("/a/Archivio Esami_42_2.xlsx")
+        );
+        assert_eq!(alternate_path(Path::new("out"), 7, 0), Path::new("out_7"));
+    }
+
+    #[test]
+    fn refuses_to_overwrite_a_dicom_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("IM0001");
+        let mut bytes = vec![0u8; 128];
+        bytes.extend_from_slice(b"DICM");
+        fs::write(&path, &bytes).unwrap();
+        assert!(matches!(
+            save_workbook(b"new", &path),
+            Err(SaveError::IsDicom(_))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn writes_and_overwrites_without_leftovers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.xlsx");
+        for content in [b"first".as_slice(), b"second"] {
+            let outcome = save_workbook(content, &path).unwrap();
+            assert!(matches!(outcome, SaveOutcome::Saved(_)));
+            assert_eq!(fs::read(&path).unwrap(), content);
+        }
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_files_get_ordinary_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let reference = dir.path().join("reference");
+        File::create(&reference).unwrap();
+        let path = dir.path().join("out.xlsx");
+        save_workbook(b"x", &path).unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode(),
+            fs::metadata(&reference).unwrap().permissions().mode()
+        );
+    }
+
+    /// What Excel does on Windows: others may read but not write or delete.
+    #[cfg(windows)]
+    #[test]
+    fn locked_file_falls_back_to_a_timestamped_name() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.xlsx");
+        fs::write(&path, b"old").unwrap();
+        let _held = OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        let outcome = save_workbook(b"new", &path).unwrap();
+        let SaveOutcome::SavedElsewhere { actual, .. } = outcome else {
+            panic!("expected a fallback");
+        };
+        assert_eq!(fs::read(actual).unwrap(), b"new");
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+    }
+
+    /// Root ignores permission bits, so this skips when run as root.
+    #[cfg(unix)]
+    #[test]
+    fn read_only_file_falls_back_to_a_timestamped_name() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.xlsx");
+        fs::write(&path, b"old").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+        if OpenOptions::new().write(true).open(&path).is_ok() {
+            eprintln!("skipped: this user can write read-only files");
+            return;
+        }
+        let outcome = save_workbook(b"new", &path).unwrap();
+        let SaveOutcome::SavedElsewhere { actual, .. } = outcome else {
+            panic!("expected a fallback");
+        };
+        assert_eq!(fs::read(actual).unwrap(), b"new");
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+    }
+}

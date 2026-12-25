@@ -1,0 +1,134 @@
+//! Background jobs: scanning, exporting and native file dialogs.
+//!
+//! Nothing here touches widgets; results come back over channels and the UI is
+//! asked to repaint.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use eframe::egui::Context;
+
+use crate::debug_dump::{DebugDump, debug_dump};
+use crate::excel::{SaveError, SaveOutcome, build_workbook, save_workbook};
+use crate::i18n::ExcelLang;
+use crate::scan::{Cancelled, ScanProgress, ScanResult, StudyRecord, scan};
+
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(50);
+
+pub enum Message {
+    Progress(ScanProgress),
+    Scanned {
+        result: Result<ScanResult, Cancelled>,
+        debug: Option<DebugDump>,
+    },
+    Exported {
+        outcome: Result<SaveOutcome, ExportError>,
+        rows: usize,
+    },
+}
+
+#[derive(Debug)]
+pub enum ExportError {
+    Build(String),
+    Save(SaveError),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobKind {
+    Scan,
+    Export,
+}
+
+pub struct Job {
+    pub kind: JobKind,
+    pub cancel: Arc<AtomicBool>,
+    pub rx: Receiver<Message>,
+}
+
+fn send(tx: &Sender<Message>, ctx: &Context, message: Message) {
+    // A closed channel only means the window is gone.
+    let _ = tx.send(message);
+    ctx.request_repaint();
+}
+
+/// Scan `root`; with `debug_count`, also collect the raw tags of that many files.
+pub fn spawn_scan(root: PathBuf, debug_count: Option<u32>, ctx: Context) -> Job {
+    let (tx, rx) = channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&cancel);
+    thread::spawn(move || {
+        let mut last: Option<Instant> = None;
+        let result = scan(&root, &flag, &mut |progress| {
+            if progress.done == progress.total
+                || last.is_none_or(|t| t.elapsed() >= PROGRESS_INTERVAL)
+            {
+                last = Some(Instant::now());
+                send(&tx, &ctx, Message::Progress(progress));
+            }
+        });
+        let debug = match (&result, debug_count) {
+            (Ok(_), Some(count)) => debug_dump(&root, count, &flag).ok(),
+            _ => None,
+        };
+        send(&tx, &ctx, Message::Scanned { result, debug });
+    });
+    Job {
+        kind: JobKind::Scan,
+        cancel,
+        rx,
+    }
+}
+
+/// Build the workbook and write it, falling back to another name if locked.
+pub fn spawn_export(
+    records: Vec<StudyRecord>,
+    excel: ExcelLang,
+    target: PathBuf,
+    ctx: Context,
+) -> Job {
+    let (tx, rx) = channel();
+    thread::spawn(move || {
+        let refs: Vec<&StudyRecord> = records.iter().collect();
+        let outcome = build_workbook(&refs, excel)
+            .map_err(|e| ExportError::Build(e.to_string()))
+            .and_then(|bytes| save_workbook(&bytes, &target).map_err(ExportError::Save));
+        let rows = refs.len();
+        send(&tx, &ctx, Message::Exported { outcome, rows });
+    });
+    Job {
+        kind: JobKind::Export,
+        cancel: Arc::new(AtomicBool::new(false)),
+        rx,
+    }
+}
+
+/// Which path a native dialog is choosing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Picking {
+    Source,
+    Output,
+}
+
+pub struct Picker {
+    pub what: Picking,
+    pub rx: Receiver<Option<PathBuf>>,
+}
+
+/// Show the dialog off the UI thread so the window keeps painting (rfd moves to
+/// the main thread by itself where the platform demands it).
+pub fn spawn_picker(what: Picking, dialog: rfd::FileDialog, ctx: Context) -> Picker {
+    let (tx, rx) = channel();
+    thread::spawn(move || {
+        let picked = match what {
+            Picking::Source => dialog.pick_folder(),
+            Picking::Output => dialog.save_file(),
+        };
+        let _ = tx.send(picked);
+        ctx.request_repaint();
+    });
+    Picker { what, rx }
+}

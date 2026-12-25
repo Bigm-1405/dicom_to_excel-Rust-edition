@@ -1,0 +1,605 @@
+//! Localization with two independent languages.
+//!
+//! [`UiLang`] drives every string the program shows (GUI and CLI messages).
+//! [`ExcelLang`] drives the workbook contents. They are distinct types, so
+//! passing one where the other is expected does not compile.
+
+use serde::{Deserialize, Serialize};
+
+/// A supported language. Italian is the default everywhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Lang {
+    #[default]
+    It,
+    En,
+}
+
+impl Lang {
+    pub fn code(self) -> &'static str {
+        match self {
+            Lang::It => "it",
+            Lang::En => "en",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "it" => Some(Lang::It),
+            "en" => Some(Lang::En),
+            _ => None,
+        }
+    }
+}
+
+/// Language of the program interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct UiLang(pub Lang);
+
+/// Language of the exported workbook.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ExcelLang(pub Lang);
+
+/// Fixed labels written into the workbook.
+pub struct ExcelText {
+    pub sheet_archive: &'static str,
+    pub sheet_summary: &'static str,
+    pub title_archive: &'static str,
+    pub group_age: &'static str,
+    pub group_dose: &'static str,
+    pub col_date: &'static str,
+    pub col_type: &'static str,
+    pub summary_title: &'static str,
+    pub total: &'static str,
+}
+
+const EXCEL_IT: ExcelText = ExcelText {
+    sheet_archive: "Archivio Esami RX",
+    sheet_summary: "Riepilogo Mensile",
+    title_archive: "ARCHIVIO ESAMI RX",
+    group_age: "ETA'",
+    group_dose: "DOSE DAP",
+    col_date: "DATA ESAME",
+    col_type: "TIPO ESAME",
+    summary_title: "RIEPILOGO MENSILE ESAMI",
+    total: "TOTALE",
+};
+
+const EXCEL_EN: ExcelText = ExcelText {
+    sheet_archive: "X-Ray Exam Archive",
+    sheet_summary: "Monthly Summary",
+    title_archive: "X-RAY EXAM ARCHIVE",
+    group_age: "AGE",
+    group_dose: "DAP DOSE",
+    col_date: "EXAM DATE",
+    col_type: "EXAM TYPE",
+    summary_title: "MONTHLY EXAM SUMMARY",
+    total: "TOTAL",
+};
+
+impl ExcelLang {
+    pub fn text(self) -> &'static ExcelText {
+        match self.0 {
+            Lang::It => &EXCEL_IT,
+            Lang::En => &EXCEL_EN,
+        }
+    }
+}
+
+macro_rules! ui_strings {
+    ($($name:ident: $it:expr, $en:expr;)*) => {
+        impl UiLang {
+            $(
+                pub fn $name(self) -> &'static str {
+                    match self.0 {
+                        Lang::It => $it,
+                        Lang::En => $en,
+                    }
+                }
+            )*
+        }
+
+        /// Every fixed interface string, used by the glyph coverage test.
+        pub fn all_fixed_ui_strings() -> Vec<&'static str> {
+            vec![$($it, $en),*]
+        }
+    };
+}
+
+ui_strings! {
+    app_title: "DICOM → Excel", "DICOM → Excel";
+    app_subtitle: "Utilità Archivio Clinico", "Clinical Archive Utility";
+    label_ui_lang: "UI:", "UI:";
+    label_excel_lang: "Excel:", "Excel:";
+    theme_light: "☀ Chiaro", "☀ Light";
+    theme_dark: "🌙 Scuro", "🌙 Dark";
+    theme_hover: "Passa al tema chiaro / scuro", "Switch between light and dark theme";
+    about_button: "Info / Avvertenza", "About / Disclaimer";
+
+    card_source: "Origine e destinazione", "Source & Output";
+    label_source: "Cartella OsiriX", "OsiriX folder";
+    hint_source: "Sfoglia o incolla il percorso della cartella", "Browse or paste the folder path";
+    browse: "Sfoglia…", "Browse…";
+    scan: "Scansiona", "Scan";
+    label_output: "File Excel", "Output .xlsx";
+    save_as: "Salva come…", "Save as…";
+    open_folder: "Apri cartella", "Open folder";
+    pick_source_title: "Seleziona la cartella OsiriX", "Select the OsiriX folder";
+    pick_output_title: "Salva il file Excel", "Save the Excel file";
+
+    card_years: "Anni e filtri", "Years & Filters";
+    years_empty: "Nessuna scansione: premi «Scansiona».", "Nothing scanned yet: press “Scan”.";
+    select_all: "Tutti", "All";
+    select_none: "Nessuno", "None";
+    debug: "Debug", "Debug";
+    debug_count: "Numero file Debug", "Debug count";
+    debug_hint:
+        "Durante la scansione mostra i tag dei primi N file DICOM",
+        "While scanning, list the tags of the first N DICOM files";
+
+    export_excel: "Esporta Excel", "Export Excel";
+    cancel: "Annulla", "Cancel";
+    scanning: "Scansione in corso…", "Scanning…";
+    exporting: "Esportazione in corso…", "Exporting…";
+    select_year_hint: "Seleziona almeno un anno", "Select at least one year";
+    scan_first_hint: "Prima scansiona una cartella", "Scan a folder first";
+    overwrite_question: "Il file esiste già. Sovrascriverlo?", "The file already exists. Overwrite it?";
+    overwrite: "Sovrascrivi", "Overwrite";
+    dismiss: "Chiudi", "Dismiss";
+
+    tab_summary: "Riepilogo", "Summary";
+    tab_logs: "Registro", "Logs";
+    tab_debug: "Output Debug", "Debug output";
+    copy: "Copia", "Copy";
+    clear: "Svuota", "Clear";
+    summary_empty:
+        "Scansiona una cartella per vedere il riepilogo.",
+        "Scan a folder to see the summary.";
+    summary_nothing_selected: "Nessun anno selezionato.", "No year selected.";
+    by_month: "Esami per mese", "Exams per month";
+    by_age: "Fasce d'età", "Age groups";
+    unknown_age: "Sconosciuta", "Unknown";
+    col_exam_type: "TIPO ESAME", "EXAM TYPE";
+    col_total: "TOTALE", "TOTAL";
+    data_quality: "Controlli sulla qualità dei dati", "Data quality checks";
+    debug_empty: "Attiva «Debug» e scansiona.", "Enable “Debug” and scan.";
+    debug_privacy:
+        "L'output di debug può contenere dati identificativi (nomi di cartelle e file). Non condividerlo.",
+        "Debug output can contain identifying data (folder and file names). Do not share it.";
+
+    no_studies: "Nessuno studio DICOM valido trovato.", "No valid DICOM studies found.";
+    no_studies_tip:
+        "Suggerimento: usa la modalità Debug per ispezionare i tag.",
+        "Tip: use Debug mode to inspect the tag contents.";
+    scan_cancelled: "Scansione annullata.", "Scan cancelled.";
+    worker_failed:
+        "L'operazione si è interrotta in modo imprevisto.",
+        "The operation stopped unexpectedly.";
+    source_changed:
+        "Cartella cambiata: scansiona di nuovo prima di esportare.",
+        "Folder changed: scan again before exporting.";
+
+    about_title: "Informazioni e avvertenza", "About & Disclaimer";
+    about_description:
+        "Estrae i metadati DICOM da una cartella OsiriX e produce un archivio Excel degli esami radiografici, una riga per studio.",
+        "Reads DICOM metadata from an OsiriX folder and builds an Excel archive of X-ray exams, one row per study.";
+    about_based_on:
+        "Edizione Rust di dicom_to_excel di Bigm. Licenza MIT © 2026 Bigm.",
+        "Rust edition of dicom_to_excel by Bigm. MIT License © 2026 Bigm.";
+    about_privacy:
+        "Funziona completamente offline: nessun dato lascia il computer. Nomi e ID dei pazienti non vengono mai salvati né esportati.",
+        "Works fully offline: no data leaves this computer. Patient names and IDs are never stored or exported.";
+    about_translation_note:
+        "",
+        "English translation; the Italian original is authoritative.";
+    disclaimer_heading: "AVVERTENZA", "DISCLAIMER";
+    disclaimer_1_title: "1. Non Approvato Medicalmente", "1. Not Medically Approved";
+    disclaimer_1_body:
+        "Questo programma non è approvato da alcun ente medico, agenzia regolatoria o autorità sanitaria. Non è un programma medico certificato e non deve essere utilizzato per diagnosi cliniche, trattamenti o qualsiasi decisione medica. Utilizzalo solo per scopi informativi, educativi o di ricerca.",
+        "This program is not approved by any medical body, regulatory agency or health authority. It is not a certified medical program and must not be used for clinical diagnosis, treatment or any medical decision. Use it only for informational, educational or research purposes.";
+    disclaimer_2_title: "2. Nessuna Responsabilità", "2. No Liability";
+    disclaimer_2_body:
+        "Bigm non si assume alcuna responsabilità per qualsiasi uso, uso improprio, danni, errori o conseguenze derivanti dall'uso di questo programma. Questo software è fornito \"così com'è\", senza garanzie di alcun tipo, esplicite o implicite. Utilizzalo a tuo rischio.",
+        "Bigm accepts no responsibility for any use, misuse, damage, error or consequence arising from the use of this program. This software is provided \"as is\", without warranty of any kind, express or implied. Use it at your own risk.";
+    disclaimer_3_title: "3. Credito Obbligatorio per la Ripubblicazione", "3. Credit Required for Redistribution";
+    disclaimer_3_body:
+        "Se ripubblichi, condividi, ridistribuisci o sviluppi a partire da questo programma, devi attribuire il giusto credito a Bigm. La ripubblicazione senza credito non è consentita.",
+        "If you republish, share, redistribute or build upon this program, you must give proper credit to Bigm. Republication without credit is not permitted.";
+    close: "Chiudi", "Close";
+
+    cli_about:
+        "Estrae i metadati DICOM da una cartella OsiriX → archivio Excel degli esami RX",
+        "Extract DICOM metadata from an OsiriX folder → X-ray exam Excel archive";
+    cli_help_folder: "Cartella radice degli studi OsiriX MD", "Root folder of the OsiriX MD studies";
+    cli_help_output: "File Excel di output", "Output Excel file";
+    cli_help_year:
+        "Esporta solo questi anni, separati da virgola (es. 2024 o 2023,2024)",
+        "Export only these years, comma-separated (e.g. 2024 or 2023,2024)";
+    cli_help_debug:
+        "Mostra i tag dei primi file DICOM ed esce",
+        "Print the tag values of the first DICOM files and exit";
+    cli_help_debug_count: "Numero di file per --debug", "Number of files for --debug";
+    cli_help_ui_lang: "Lingua dell'interfaccia", "Interface language";
+    cli_help_excel_lang: "Lingua del file Excel", "Excel workbook language";
+    cli_help_gui: "Apre l'interfaccia grafica", "Open the graphical interface";
+    cli_help_licenses: "Mostra le licenze ed esce", "Print the licenses and exit";
+    about_licenses: "Licenze", "Licenses";
+    cli_help_help: "Mostra l'aiuto", "Print help";
+    cli_help_version: "Mostra la versione", "Print version";
+    cli_footer:
+        "Senza argomenti si apre l'interfaccia grafica.\nGli errori di sintassi degli argomenti sono in inglese.",
+        "Run without arguments to open the graphical interface.\nArgument syntax errors are reported in English.";
+    cli_usage_heading: "Uso", "Usage";
+    cli_arguments_heading: "Argomenti", "Arguments";
+    cli_options_heading: "Opzioni", "Options";
+    cli_building: "Creazione del file Excel…", "Building the Excel file…";
+    cli_aborted: "Operazione annullata.", "Aborted.";
+    cli_non_interactive:
+        "Input non interattivo: esporto tutti gli anni (usa --year per filtrare).",
+        "Non-interactive input: exporting every year (use --year to filter).";
+    cli_no_studies_after_filter:
+        "Nessuno studio rimasto dopo il filtro per anno.",
+        "No studies left after the year filter.";
+    cli_folder_required:
+        "Indica la cartella OsiriX (oppure usa --gui).",
+        "Give the OsiriX folder (or use --gui).";
+    cli_missing_value: "<assente>", "<missing>";
+}
+
+fn plural(n: usize, one: &'static str, many: &'static str) -> &'static str {
+    if n == 1 { one } else { many }
+}
+
+impl UiLang {
+    pub fn studies_count(self, n: usize) -> String {
+        let word = match self.0 {
+            Lang::It => plural(n, "studio", "studi"),
+            Lang::En => plural(n, "study", "studies"),
+        };
+        format!("{n} {word}")
+    }
+
+    pub fn selection_count(self, selected: usize, total: usize) -> String {
+        match self.0 {
+            Lang::It => format!("{selected} studi selezionati su {total}"),
+            Lang::En => format!("{selected} of {total} studies selected"),
+        }
+    }
+
+    pub fn progress(self, done: u64, total: u64, studies: usize, skipped: u64) -> String {
+        match self.0 {
+            Lang::It => {
+                format!("{done}/{total} file, {studies} studi, {skipped} non RX esclusi")
+            }
+            Lang::En => {
+                format!("{done}/{total} files, {studies} studies, {skipped} non-X-ray skipped")
+            }
+        }
+    }
+
+    pub fn scanning_path(self, path: &str) -> String {
+        match self.0 {
+            Lang::It => format!("Scansione: {path}"),
+            Lang::En => format!("Scanning: {path}"),
+        }
+    }
+
+    pub fn scan_done(self, files: u64, studies: usize, skipped: u64, secs: f64) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Scansione completata: {files} file | {studies} studi | {skipped} non RX esclusi | {secs:.1}s"
+            ),
+            Lang::En => format!(
+                "Scan done: {files} files | {studies} studies | {skipped} non-X-ray skipped | {secs:.1}s"
+            ),
+        }
+    }
+
+    pub fn checks_to_review(self, n: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Attenzione: controlli sulla qualità dei dati da verificare: {n} (vedi Riepilogo)."
+            ),
+            Lang::En => {
+                format!("Attention: data quality checks to review: {n} (see Summary).")
+            }
+        }
+    }
+
+    pub fn exporting_studies(self, n: usize) -> String {
+        match self.0 {
+            Lang::It => format!("Esportazione di {}…", self.studies_count(n)),
+            Lang::En => format!("Exporting {}…", self.studies_count(n)),
+        }
+    }
+
+    pub fn saved(self, path: &str, rows: usize) -> String {
+        match self.0 {
+            Lang::It => format!("Salvato → {path}  ({rows} righe)"),
+            Lang::En => format!("Saved → {path}  ({rows} rows)"),
+        }
+    }
+
+    pub fn locked(self, requested: &str, cause: &str) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Impossibile scrivere «{requested}»: file bloccato o aperto in un altro programma ({cause})."
+            ),
+            Lang::En => format!(
+                "Cannot write “{requested}”: the file is locked or open in another program ({cause})."
+            ),
+        }
+    }
+
+    pub fn saved_alternate(self, actual: &str, rows: usize) -> String {
+        match self.0 {
+            Lang::It => format!("Salvato su percorso alternativo → {actual}  ({rows} righe)"),
+            Lang::En => format!("Saved to an alternate path → {actual}  ({rows} rows)"),
+        }
+    }
+
+    pub fn not_a_folder(self, path: &str) -> String {
+        match self.0 {
+            Lang::It => format!("«{path}» non è una cartella valida."),
+            Lang::En => format!("“{path}” is not a valid folder."),
+        }
+    }
+
+    pub fn error(self, detail: &str) -> String {
+        match self.0 {
+            Lang::It => format!("Errore: {detail}"),
+            Lang::En => format!("Error: {detail}"),
+        }
+    }
+
+    pub fn refuse_dicom_overwrite(self, path: &str) -> String {
+        match self.0 {
+            Lang::It => format!("«{path}» è un file DICOM: non verrà sovrascritto."),
+            Lang::En => format!("“{path}” is a DICOM file and will not be overwritten."),
+        }
+    }
+
+    pub fn output_is_folder(self, path: &str) -> String {
+        match self.0 {
+            Lang::It => format!("«{path}» è una cartella, non un file."),
+            Lang::En => format!("“{path}” is a folder, not a file."),
+        }
+    }
+
+    pub fn open_folder_failed(self, detail: &str) -> String {
+        match self.0 {
+            Lang::It => format!("Impossibile aprire la cartella: {detail}"),
+            Lang::En => format!("Could not open the folder: {detail}"),
+        }
+    }
+
+    pub fn version_line(self, version: &str) -> String {
+        match self.0 {
+            Lang::It => format!("Versione {version}"),
+            Lang::En => format!("Version {version}"),
+        }
+    }
+
+    // ── Data quality warnings ────────────────────────────────────────
+
+    pub fn warn_unreadable_files(self, n: u64) -> String {
+        match self.0 {
+            Lang::It => {
+                format!("File illeggibili (bloccati, corrotti o non supportati), non inclusi: {n}.")
+            }
+            Lang::En => {
+                format!("Unreadable files (locked, corrupt or unsupported), left out: {n}.")
+            }
+        }
+    }
+
+    pub fn warn_truncated_files(self, n: u64) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "File DICOM troncati (copia interrotta?): {n}. Usati solo i dati presenti prima dell'interruzione."
+            ),
+            Lang::En => format!(
+                "Truncated DICOM files (interrupted copy?): {n}. Only the data before the cut was used."
+            ),
+        }
+    }
+
+    pub fn warn_unreadable_dirs(self, n: u64) -> String {
+        match self.0 {
+            Lang::It => format!("Cartelle non leggibili (permessi?): {n}."),
+            Lang::En => format!("Folders that could not be read (permissions?): {n}."),
+        }
+    }
+
+    pub fn warn_no_date(self, n: usize) -> String {
+        match self.0 {
+            Lang::It => format!("Studi esclusi perché senza data d'esame: {n}."),
+            Lang::En => format!("Studies left out because they have no exam date: {n}."),
+        }
+    }
+
+    pub fn warn_no_type(self, n: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Studi senza tipo d'esame: {n}. Sono nell'archivio ma non nel riepilogo mensile."
+            ),
+            Lang::En => format!(
+                "Studies without an exam type: {n}. Listed in the archive but not counted in the monthly summary."
+            ),
+        }
+    }
+
+    pub fn warn_no_uid(self, n: u64) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "File senza StudyInstanceUID, raggruppati per data, produttore e nome file: {n}."
+            ),
+            Lang::En => format!(
+                "Files without StudyInstanceUID, grouped by date, manufacturer and file name: {n}."
+            ),
+        }
+    }
+
+    pub fn warn_multi_dose(self, n: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Studi con dosi diverse tra le immagini: {n}. Viene esportata solo la prima (come lo script originale), non la somma."
+            ),
+            Lang::En => format!(
+                "Studies with different dose values across their images: {n}. Only the first is exported (as the original script does), not the sum."
+            ),
+        }
+    }
+
+    pub fn warn_entrance_dose(self, n: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Studi la cui dose viene da un tag Entrance Dose (NON è un prodotto dose-area): {n}."
+            ),
+            Lang::En => format!(
+                "Studies whose dose comes from an Entrance Dose tag (NOT a dose-area product): {n}."
+            ),
+        }
+    }
+
+    pub fn warn_ambiguous_dose(self, n: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Studi con dose grezza tra 0.001 e 0.1, letta come già in Gy·m² (regola originale): {n}. Se l'apparecchio scrive in dGy·cm², il valore è 100 000 volte troppo alto. Verificare."
+            ),
+            Lang::En => format!(
+                "Studies with a raw dose between 0.001 and 0.1, read as already being in Gy·m² (original rule): {n}. If your device writes dGy·cm², the value is 100,000× too high. Please verify."
+            ),
+        }
+    }
+
+    // ── CLI-only ─────────────────────────────────────────────────────
+
+    pub fn cli_progress(self, files: u64, studies: usize, skipped: u64) -> String {
+        match self.0 {
+            Lang::It => {
+                format!("  … {files} file, {studies} studi, {skipped} non RX esclusi")
+            }
+            Lang::En => {
+                format!("  … {files} files, {studies} studies, {skipped} non-X-ray skipped")
+            }
+        }
+    }
+
+    pub fn cli_years_found(self) -> &'static str {
+        match self.0 {
+            Lang::It => "Anni trovati nei dati:",
+            Lang::En => "Years found in the data:",
+        }
+    }
+
+    pub fn cli_year_prompt(self, example_one: &str, example_many: &str) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Inserisci anno/i da esportare (es. {example_one} o {example_many}), oppure premi Invio per tutti: "
+            ),
+            Lang::En => format!(
+                "Enter the year(s) to export (e.g. {example_one} or {example_many}), or press Enter for all: "
+            ),
+        }
+    }
+
+    pub fn cli_years_not_found(self, invalid: &str, available: &str) -> String {
+        match self.0 {
+            Lang::It => format!("Non trovati: {invalid}. Anni disponibili: {available}"),
+            Lang::En => format!("Not found: {invalid}. Available years: {available}"),
+        }
+    }
+
+    pub fn cli_no_matching_years(self, n: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Nessun anno corrispondente: esporto TUTTI i {n} studi (come lo script originale)."
+            ),
+            Lang::En => format!(
+                "No matching years: exporting ALL {n} studies (as the original script does)."
+            ),
+        }
+    }
+
+    pub fn cli_exporting_all(self, n: usize) -> String {
+        match self.0 {
+            Lang::It => format!("Esporto tutti: {}.", self.studies_count(n)),
+            Lang::En => format!("Exporting all: {}.", self.studies_count(n)),
+        }
+    }
+
+    pub fn cli_selected_years(self, n: usize, years: &str) -> String {
+        match self.0 {
+            Lang::It => format!("{} per gli anni: {years}.", self.studies_count(n)),
+            Lang::En => format!("{} for year(s): {years}.", self.studies_count(n)),
+        }
+    }
+
+    pub fn cli_summary_title(self, n: usize) -> String {
+        match self.0 {
+            Lang::It => format!("Riepilogo: {n} studi esportati"),
+            Lang::En => format!("Summary: {n} studies exported"),
+        }
+    }
+
+    pub fn cli_exam_count_by_month(self) -> &'static str {
+        match self.0 {
+            Lang::It => "Conteggio esami per mese:",
+            Lang::En => "Exam count by month:",
+        }
+    }
+
+    pub fn cli_by_age(self) -> &'static str {
+        match self.0 {
+            Lang::It => "Per fascia d'età:",
+            Lang::En => "By age group:",
+        }
+    }
+
+    pub fn debug_header(self, n: u32, root: &str) -> String {
+        match self.0 {
+            Lang::It => format!("DEBUG – primi {n} file DICOM validi in: {root}"),
+            Lang::En => format!("DEBUG – first {n} valid DICOM files in: {root}"),
+        }
+    }
+
+    pub fn debug_file(self, index: u32, name: &str, folder: &str) -> String {
+        match self.0 {
+            Lang::It => format!("File n. {index}: {name}  (cartella: {folder})"),
+            Lang::En => format!("File #{index}: {name}  (folder: {folder})"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_italian() {
+        assert_eq!(UiLang::default().0, Lang::It);
+        assert_eq!(ExcelLang::default().0, Lang::It);
+    }
+
+    #[test]
+    fn parse_language_codes() {
+        assert_eq!(Lang::parse("IT"), Some(Lang::It));
+        assert_eq!(Lang::parse("en"), Some(Lang::En));
+        assert_eq!(Lang::parse("fr"), None);
+    }
+
+    #[test]
+    fn excel_sheet_names_are_valid_for_excel() {
+        for lang in [ExcelLang(Lang::It), ExcelLang(Lang::En)] {
+            let t = lang.text();
+            for name in [t.sheet_archive, t.sheet_summary] {
+                assert!(name.chars().count() <= 31, "{name}");
+                assert!(
+                    !name.contains(['[', ']', ':', '*', '?', '/', '\\']),
+                    "{name}"
+                );
+            }
+        }
+    }
+}

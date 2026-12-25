@@ -1,0 +1,18 @@
+Third-party software included in DICOM to Excel
+================================================
+
+Each component below is distributed under the licence shown with it. The source
+of every component, including the MPL-2.0 one, is available at the address
+listed for it.
+{{#each licenses}}
+
+--------------------------------------------------------------------------------
+{{{name}}} ({{{id}}})
+
+{{#each used_by}}
+  {{{crate.name}}} {{{crate.version}}}  https://crates.io/crates/{{{crate.name}}}/{{{crate.version}}}
+{{/each}}
+--------------------------------------------------------------------------------
+
+{{{text}}}
+{{/each}}
