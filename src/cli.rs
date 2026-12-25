@@ -16,7 +16,10 @@ use crate::i18n::{ExcelLang, Lang, UiLang};
 use crate::licenses;
 use crate::platform;
 use crate::scan::{StudyRecord, scan};
-use crate::summary::{Period, SummaryTable, age_counts, filter_years, summary_table, years};
+use crate::summary::{
+    DateRange, Period, SummaryTable, age_counts, bound_label, filter_years, limit_dates,
+    parse_bound, summary_table, years,
+};
 
 // `println!` panics once the reader has gone away (`… | head`), which would
 // stop an export half way through. These ignore that instead.
@@ -73,6 +76,12 @@ pub struct Cli {
 
     #[arg(long, value_name = "day|month", value_enum, ignore_case = true)]
     pub group_by: Option<Period>,
+
+    #[arg(long, value_name = "DATE")]
+    pub from: Option<String>,
+
+    #[arg(long, value_name = "DATE")]
+    pub to: Option<String>,
 
     #[arg(long)]
     pub gui: bool,
@@ -154,6 +163,8 @@ pub fn command(ui: UiLang) -> clap::Command {
         .mut_arg("group_by", |a| {
             a.help(ui.cli_help_group_by()).hide_possible_values(true)
         })
+        .mut_arg("from", |a| a.help(ui.cli_help_from()))
+        .mut_arg("to", |a| a.help(ui.cli_help_to()))
         .mut_arg("gui", |a| a.help(ui.cli_help_gui()))
         .mut_arg("licenses", |a| a.help(ui.cli_help_licenses()))
         .mut_arg("help", |a| a.help(ui.cli_help_help()))
@@ -260,11 +271,38 @@ fn prompt_years(
     }
 }
 
-/// Apply `--year`, or ask when several years are present.
+/// `--from` and `--to`, or the value that is not a date.
+fn date_range<'a>(from: Option<&'a str>, to: Option<&'a str>) -> Result<DateRange, &'a str> {
+    let bound = |text: Option<&'a str>| text.map(|text| parse_bound(text).ok_or(text)).transpose();
+    Ok(DateRange {
+        from: bound(from)?,
+        to: bound(to)?,
+    })
+}
+
+/// Apply `--from` and `--to` to what the year selection left, and say so.
+fn apply_date_range(ui: UiLang, records: &mut Vec<&StudyRecord>, range: &DateRange) {
+    if range.is_open() {
+        return;
+    }
+    let undated = limit_dates(records, range);
+    let end = |bound: &Option<String>| bound.as_deref().map_or("…".into(), bound_label);
+    say!(
+        "  → {}",
+        ui.cli_in_range(records.len(), &end(&range.from), &end(&range.to))
+    );
+    if undated > 0 {
+        say!("⚠️  {}", ui.undated_left_out(undated));
+    }
+}
+
+/// Apply `--year`, or ask when several years are present and no dates were
+/// given (a date range already says what is wanted).
 fn choose_records<'a>(
     ui: UiLang,
     records: &'a [StudyRecord],
     requested: Option<&str>,
+    ranged: bool,
 ) -> io::Result<Option<Vec<&'a StudyRecord>>> {
     let available = years(records);
     let all = || -> Vec<&StudyRecord> { records.iter().collect() };
@@ -297,7 +335,7 @@ fn choose_records<'a>(
         return Ok(Some(filtered));
     }
 
-    if available.len() <= 1 {
+    if available.len() <= 1 || ranged {
         return Ok(Some(all()));
     }
     if !io::stdin().is_terminal() {
@@ -458,6 +496,18 @@ pub fn run(cli: Cli) -> ExitCode {
         complain!("❌  {}", ui.cli_folder_required());
         return ExitCode::from(2);
     };
+    // Checked before the scan, which can take minutes.
+    let range = match date_range(cli.from.as_deref(), cli.to.as_deref()) {
+        Ok(range) if range.is_reversed() => {
+            complain!("❌  {}", ui.range_reversed());
+            return ExitCode::from(2);
+        }
+        Ok(range) => range,
+        Err(text) => {
+            complain!("❌  {}", ui.cli_bad_date(text));
+            return ExitCode::from(2);
+        }
+    };
     if !folder.is_dir() {
         complain!("❌  {}", ui.not_a_folder(&folder.to_string_lossy()));
         return ExitCode::FAILURE;
@@ -502,7 +552,8 @@ pub fn run(cli: Cli) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let records = match choose_records(ui, &result.records, cli.year.as_deref()) {
+    let ranged = !range.is_open();
+    let mut records = match choose_records(ui, &result.records, cli.year.as_deref(), ranged) {
         Ok(Some(records)) => records,
         Ok(None) => {
             complain!("{}", ui.cli_aborted());
@@ -513,6 +564,7 @@ pub fn run(cli: Cli) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    apply_date_range(ui, &mut records, &range);
     if records.is_empty() {
         say!("⚠️  {}", ui.cli_no_studies_after_filter());
         return ExitCode::SUCCESS;

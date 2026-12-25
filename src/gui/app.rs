@@ -9,8 +9,8 @@ use std::sync::mpsc::TryRecvError;
 use directories::UserDirs;
 use eframe::egui::style::ScrollStyle;
 use eframe::egui::{
-    self, Align, Button, Context, DragValue, Frame, Grid, Id, Key, Label, Layout, Margin, Modal,
-    ProgressBar, RichText, ScrollArea, TextEdit, TextStyle, Theme, Ui,
+    self, Align, Button, ComboBox, Context, DragValue, Frame, Grid, Id, Key, Label, Layout, Margin,
+    Modal, ProgressBar, RichText, ScrollArea, TextEdit, TextStyle, Theme, Ui,
 };
 use serde::{Deserialize, Serialize};
 
@@ -25,7 +25,7 @@ use crate::excel::{SaveError, SaveOutcome};
 use crate::i18n::{ExcelLang, Lang, UiLang};
 use crate::platform;
 use crate::scan::{Cancelled, ScanProgress, ScanReport, ScanResult, StudyRecord};
-use crate::summary::{self, AgeCounts, Period, SummaryTable};
+use crate::summary::{self, AgeCounts, DateRange, Period, SummaryTable};
 
 /// Remembered between sessions. Paths are deliberately left out: folder and
 /// file names can carry patient names.
@@ -130,15 +130,30 @@ struct Scanned {
     result: ScanResult,
     years: Vec<(String, usize)>,
     selected: BTreeSet<String>,
+    /// From / To, on top of the years.
+    range: DateRange,
+    /// How many studies the two leave, and how many the range had to leave out
+    /// for want of a date. Kept up to date by [`Scanned::recount`].
+    picked: usize,
+    undated: usize,
 }
 
 impl Scanned {
+    /// What would be exported.
+    fn records(&self) -> Vec<&StudyRecord> {
+        let mut records = summary::filter_years(&self.result.records, &self.selected);
+        summary::limit_dates(&mut records, &self.range);
+        records
+    }
+
+    fn recount(&mut self) {
+        let mut records = summary::filter_years(&self.result.records, &self.selected);
+        self.undated = summary::limit_dates(&mut records, &self.range);
+        self.picked = records.len();
+    }
+
     fn selected_count(&self) -> usize {
-        self.years
-            .iter()
-            .filter(|(year, _)| self.selected.contains(year))
-            .map(|(_, count)| count)
-            .sum()
+        self.picked
     }
 }
 
@@ -422,11 +437,15 @@ impl App {
         self.report(severity, events, None);
         let years = summary::years(&result.records);
         let selected = years.iter().map(|(year, _)| year.clone()).collect();
+        let picked = result.records.len();
         self.scanned = Some(Scanned {
             root: self.scan_root.clone(),
             result,
             years,
             selected,
+            range: DateRange::default(),
+            picked,
+            undated: 0,
         });
         self.summary = None;
         self.tab = if debug.is_some() {
@@ -465,11 +484,7 @@ impl App {
         let Some(scanned) = &self.scanned else {
             return;
         };
-        let records: Vec<StudyRecord> =
-            summary::filter_years(&scanned.result.records, &scanned.selected)
-                .into_iter()
-                .cloned()
-                .collect();
+        let records: Vec<StudyRecord> = scanned.records().into_iter().cloned().collect();
         if records.is_empty() {
             return;
         }
@@ -757,6 +772,7 @@ impl App {
                                 } else {
                                     BTreeSet::new()
                                 };
+                                s.recount();
                                 self.summary = None;
                             }
                         });
@@ -764,6 +780,7 @@ impl App {
                 });
                 match &mut self.scanned {
                     Some(s) if !s.years.is_empty() => {
+                        let mut changed = false;
                         ui.horizontal_wrapped(|ui| {
                             for (year, count) in &s.years {
                                 let mut on = s.selected.contains(year);
@@ -774,10 +791,14 @@ impl App {
                                     } else {
                                         s.selected.remove(year);
                                     }
-                                    self.summary = None;
+                                    changed = true;
                                 }
                             }
                         });
+                        if changed {
+                            s.recount();
+                            self.summary = None;
+                        }
                     }
                     Some(_) => {
                         ui.label(RichText::new(t.no_studies()).weak());
@@ -801,6 +822,7 @@ impl App {
                 if period != self.group_by {
                     self.set_group_by(period);
                 }
+                self.range_row(ui);
                 let mut unit = self.dap_unit;
                 ui.horizontal_wrapped(|ui| {
                     ui.label(t.dap_unit_label())
@@ -836,12 +858,51 @@ impl App {
         });
     }
 
+    /// From / To, in months or days like the summary.
+    fn range_row(&mut self, ui: &mut Ui) {
+        let t = self.ui_lang;
+        let period = self.group_by;
+        let Some(scanned) = self.scanned.as_mut().filter(|s| !s.years.is_empty()) else {
+            return;
+        };
+        let mut range = scanned.range.clone();
+        ui.horizontal_wrapped(|ui| {
+            let choices = |records: &[StudyRecord], selected: &BTreeSet<String>| -> Vec<String> {
+                let records = summary::filter_years(records, selected);
+                summary::period_choices(&records, period)
+            };
+            for (id, label, value) in [
+                ("range_from", t.range_from(), &mut range.from),
+                ("range_to", t.range_to(), &mut range.to),
+            ] {
+                let label = ui.label(label).on_hover_text(t.range_hint());
+                date_bound(ui, id, label.id, value, t.range_any(), || {
+                    choices(&scanned.result.records, &scanned.selected)
+                });
+            }
+        });
+        if range != scanned.range {
+            scanned.range = range;
+            scanned.recount();
+            self.summary = None;
+        }
+        let (color, _) = theme::palette(ui.ctx().theme()).warning;
+        if scanned.range.is_reversed() {
+            ui.label(RichText::new(t.range_reversed()).color(color));
+        }
+        if scanned.undated > 0 {
+            let line = format!("⚠  {}", t.undated_left_out(scanned.undated));
+            ui.add(Label::new(RichText::new(line).color(color)).wrap());
+        }
+    }
+
     fn export_row(&mut self, ui: &mut Ui) {
         let t = self.ui_lang;
         let blocker = match &self.scanned {
             None => Some(t.scan_first_hint()),
             Some(_) if self.stale() => Some(t.source_changed()),
-            Some(s) if s.selected_count() == 0 => Some(t.select_year_hint()),
+            Some(s) if s.selected.is_empty() => Some(t.select_year_hint()),
+            Some(s) if s.selected_count() == 0 => Some(t.range_empty()),
             Some(_) => None,
         };
         let enabled = blocker.is_none() && !self.busy() && !self.output.text.trim().is_empty();
@@ -967,7 +1028,7 @@ impl App {
         let excel = self.excel_lang;
         let period = self.group_by;
         let view = self.summary.get_or_insert_with(|| {
-            let records = summary::filter_years(&scanned.result.records, &scanned.selected);
+            let records = scanned.records();
             SummaryView {
                 studies: records.len(),
                 table: summary::summary_table(&records, excel, period),
@@ -993,8 +1054,10 @@ impl App {
         if view.studies == 0 {
             let text = if scanned.result.records.is_empty() {
                 t.no_studies()
-            } else {
+            } else if scanned.selected.is_empty() {
                 t.summary_nothing_selected()
+            } else {
+                t.range_empty()
             };
             ui.label(RichText::new(text).weak());
         } else {
@@ -1182,6 +1245,49 @@ fn row_from_right(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
 
 fn section_title(text: &str) -> RichText {
     RichText::new(text).strong().size(15.5)
+}
+
+/// A From or To choice: any date, or one of the months or days that have
+/// studies. Only the rows in view are built: years of days make a long list.
+fn date_bound(
+    ui: &mut Ui,
+    id: &str,
+    label: Id,
+    value: &mut Option<String>,
+    any: &str,
+    choices: impl FnOnce() -> Vec<String>,
+) {
+    let shown = value
+        .as_deref()
+        .map_or_else(|| any.to_string(), summary::bound_label);
+    ComboBox::from_id_salt(id)
+        .selected_text(shown)
+        .width(120.0)
+        // The list below scrolls itself.
+        .height(f32::INFINITY)
+        .show_ui(ui, |ui| {
+            if ui.selectable_label(value.is_none(), any).clicked() {
+                *value = None;
+            }
+            let choices = choices();
+            let row = ui.spacing().interact_size.y;
+            ScrollArea::vertical().max_height(240.0).show_rows(
+                ui,
+                row,
+                choices.len(),
+                |ui, rows| {
+                    for choice in &choices[rows] {
+                        let chosen = value.as_ref() == Some(choice);
+                        let text = summary::bound_label(choice);
+                        if ui.selectable_label(chosen, text).clicked() {
+                            *value = Some(choice.clone());
+                        }
+                    }
+                },
+            );
+        })
+        .response
+        .labelled_by(label);
 }
 
 /// `label  IT EN`, laid out right to left; returns a newly picked language.

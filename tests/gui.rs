@@ -662,3 +662,126 @@ fn the_summary_table_shows_the_right_numbers_by_month_and_by_day() {
         ],
     );
 }
+
+/// Open the From or To list and pick an entry.
+fn pick(window: &mut Window, list: &str, entry: &str) {
+    window.get_by_role_and_label(Role::ComboBox, list).click();
+    window.run();
+    window.get_by_role_and_label(Role::Button, entry).click();
+    window.run();
+}
+
+#[test]
+fn from_and_to_limit_what_is_exported_by_month_or_day() {
+    let (_dir, mut window, target) = scanned(Lang::En, Lang::En);
+    assert!(shows(&window, "3 of 3 studies selected"));
+
+    // Months while the summary is by month.
+    pick(&mut window, "From:", "02/2024");
+    assert!(shows(&window, "2 of 3 studies selected"));
+    assert!(!shows(&window, "01/2023"), "the summary follows");
+    click(&mut window, "Export Excel");
+    assert_eq!(sheet_rows(&target).1, 2);
+
+    // Switching to days keeps the selection, and offers days.
+    click(&mut window, "Day");
+    assert!(shows(&window, "2 of 3 studies selected"));
+    pick(&mut window, "To:", "10/02/2024");
+    assert!(shows(&window, "1 of 3 studies selected"));
+    assert!(shows(&window, "10/02/2024"));
+    assert!(!shows(&window, "05/03/2024"));
+    click(&mut window, "Export Excel");
+    click(&mut window, "Overwrite");
+    assert_eq!(sheet_rows(&target).1, 1);
+
+    // Back to months: a day bound stays a day bound.
+    click(&mut window, "Month");
+    assert!(shows(&window, "1 of 3 studies selected"));
+
+    // A start after the end is said, and nothing can be exported.
+    pick(&mut window, "From:", "03/2024");
+    assert!(shows(&window, "The start date is after the end date."));
+    assert!(shows(&window, "0 of 3 studies selected"));
+    assert!(shows(&window, "No studies in the chosen dates"));
+    let export = window.get_by_label("Export Excel");
+    assert!(export.accesskit_node().is_disabled());
+
+    pick(&mut window, "From:", "Any");
+    assert!(!shows(&window, "The start date is after the end date."));
+    assert!(shows(&window, "2 of 3 studies selected"));
+
+    // Years and dates both apply.
+    click(&mut window, "2023  (1 study)");
+    assert!(shows(&window, "1 of 3 studies selected"));
+
+    // A new scan starts from everything again.
+    click(&mut window, "Scan");
+    settle(&mut window);
+    assert!(shows(&window, "3 of 3 studies selected"));
+}
+
+#[test]
+fn undated_studies_left_out_by_a_range_are_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    // A study with no date at all is dropped by the scan; one whose date
+    // cannot be read is kept.
+    for (i, date) in ["20240115", "UNKNOWN"].into_iter().enumerate() {
+        common::write_image(
+            &dir.path().join(format!("{i}/IM0001")),
+            &common::Image {
+                study_uid: &format!("1.2.826.0.10.{i}"),
+                date,
+                ..common::Image::default()
+            },
+        );
+    }
+    let mut window = open(GuiOverrides {
+        ui_lang: Some(Lang::En),
+        folder: Some(dir.path().to_path_buf()),
+        ..GuiOverrides::default()
+    });
+    let warning = "⚠  Studies without a usable date, left out by the date range: 1";
+    assert!(shows(&window, "2 of 2 studies selected"));
+    assert!(!shows(&window, warning));
+    pick(&mut window, "From:", "01/2024");
+    assert!(shows(&window, warning));
+    assert!(shows(&window, "1 of 2 studies selected"));
+    pick(&mut window, "From:", "Any");
+    assert!(!shows(&window, warning));
+    assert!(shows(&window, "2 of 2 studies selected"));
+}
+
+/// Years of days make a long list; only what is in view is built.
+#[test]
+fn a_long_list_of_days_builds_only_the_rows_in_view() {
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..240 {
+        common::write_image(
+            &dir.path().join(format!("{i}/IM0001")),
+            &common::Image {
+                study_uid: &format!("1.2.826.0.11.{i}"),
+                date: &format!("2024{:02}{:02}", 1 + i / 24, 1 + i % 24),
+                ..common::Image::default()
+            },
+        );
+    }
+    let mut window = open(GuiOverrides {
+        ui_lang: Some(Lang::En),
+        group_by: Some(Period::Day),
+        folder: Some(dir.path().to_path_buf()),
+        ..GuiOverrides::default()
+    });
+    let buttons = |window: &Window| window.get_all_by_role(Role::Button).count();
+    let before = buttons(&window);
+    window
+        .get_by_role_and_label(Role::ComboBox, "From:")
+        .click();
+    window.run();
+    let added = buttons(&window) - before;
+    assert!((2..=20).contains(&added), "{added} rows built for 240 days");
+    window
+        .get_by_role_and_label(Role::Button, "01/01/2024")
+        .click();
+    window.run();
+    assert!(shows(&window, "240 of 240 studies selected"));
+}

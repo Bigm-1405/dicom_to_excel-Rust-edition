@@ -5,7 +5,8 @@
 
 The fixtures come from `cargo run --example make_fixtures -- <folder>`. Checks
 --version and --licenses, exports the fixtures in all four interface/workbook
-language pairs and inspects each workbook, then draws the window once.
+language pairs and inspects each workbook, exports by day within a date range,
+then draws the window once.
 """
 
 import argparse
@@ -21,6 +22,7 @@ SHEETS = {
     "it": ["Archivio Esami RX", "Riepilogo Mensile", "Note"],
     "en": ["X-Ray Exam Archive", "Monthly Summary", "Notes"],
 }
+DAILY = {"it": "Riepilogo Giornaliero", "en": "Daily Summary"}
 EXAMS = {
     "it": ["RX TORACE PA", "RX GINOCCHIO LL", "RX PIEDE AP"],
     "en": ["XR CHEST PA", "XR KNEE LAT", "XR FOOT AP"],
@@ -75,6 +77,21 @@ def check_pair(program, fixtures, ui, excel, folder):
     print(f"ok  ui={ui} excel={excel}")
 
 
+def check_days(program, fixtures, excel, folder):
+    workbook = folder / f"days-{excel}.xlsx"
+    run([*program, fixtures, "-o", str(workbook), "--excel-lang", excel,
+         "--group-by", "day", "--from", "2024-01", "--to", "2024-02"])
+    with zipfile.ZipFile(workbook) as archive:
+        names = archive.read("xl/workbook.xml").decode("utf-8")
+        strings = archive.read("xl/sharedStrings.xml").decode("utf-8")
+    for sheet in [*SHEETS[excel], DAILY[excel]]:
+        if f'name="{sheet}"' not in names:
+            fail(f"excel={excel}: no sheet called {sheet}")
+    if "10/02/2024" not in strings or "15/01/2023" in strings:
+        fail("the date range was not applied")
+    print(f"ok  by day, February 2024, excel={excel}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fixtures", required=True)
@@ -93,6 +110,8 @@ def main():
         for ui in ("it", "en"):
             for excel in ("it", "en"):
                 check_pair(args.program, args.fixtures, ui, excel, Path(folder))
+        for excel in ("it", "en"):
+            check_days(args.program, args.fixtures, excel, Path(folder))
 
     if args.gui != "skip":
         try:

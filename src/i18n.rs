@@ -227,12 +227,20 @@ ui_strings! {
     summary_nothing_selected: "Nessun anno selezionato.", "No year selected.";
     by_month: "Esami per mese", "Exams per month";
     by_day: "Esami per giorno", "Exams per day";
-    group_by_label: "Riepilogo per:", "Summary by:";
+    range_from: "Da:", "From:";
+    range_to: "A:", "To:";
+    range_any: "Qualsiasi", "Any";
+    range_hint:
+        "Mesi o giorni, secondo «Conta e filtra per». Si aggiunge alla scelta degli anni.",
+        "Months or days, following “Count and filter by”. Applies on top of the year choice.";
+    range_empty: "Nessuno studio nelle date scelte", "No studies in the chosen dates";
+    range_reversed: "La data iniziale è successiva a quella finale.", "The start date is after the end date.";
+    group_by_label: "Conta e filtra per:", "Count and filter by:";
     group_day: "Giorno", "Day";
     group_month: "Mese", "Month";
     group_by_hint:
-        "Conta gli esami per giorno o per mese. Con «Giorno» il file Excel ha anche il foglio giornaliero.",
-        "Count exams by day or by month. “Day” also adds a daily sheet to the workbook.";
+        "Riepilogo e date «Da / A» per giorno o per mese. Con «Giorno» il file Excel ha anche il foglio giornaliero.",
+        "Summary and From / To dates by day or by month. “Day” also adds a daily sheet to the workbook.";
     col_exam_date: "DATA ESAME", "EXAM DATE";
     by_age: "Fasce d'età", "Age groups";
     unknown_age: "Sconosciuta", "Unknown";
@@ -301,6 +309,12 @@ ui_strings! {
     cli_help_dap_unit:
         "Unità del DAP nei file DICOM: dgycm2 (standard, predefinita) o gym2",
         "Unit of the DAP in the DICOM files: dgycm2 (standard, default) or gym2";
+    cli_help_from:
+        "Solo gli studi da questa data, compresa (AAAA-MM o AAAA-MM-GG)",
+        "Only studies from this date on, inclusive (YYYY-MM or YYYY-MM-DD)";
+    cli_help_to:
+        "Solo gli studi fino a questa data, compresa (AAAA-MM o AAAA-MM-GG)",
+        "Only studies up to this date, inclusive (YYYY-MM or YYYY-MM-DD)";
     cli_help_group_by:
         "Riepilogo per month (mese, predefinito) o day (giorno, che aggiunge un foglio Excel)",
         "Summary by month (default) or day (which also adds a workbook sheet)";
@@ -321,8 +335,8 @@ ui_strings! {
         "Input non interattivo: esporto tutti gli anni (usa --year per filtrare).",
         "Non-interactive input: exporting every year (use --year to filter).";
     cli_no_studies_after_filter:
-        "Nessuno studio rimasto dopo il filtro per anno.",
-        "No studies left after the year filter.";
+        "Nessuno studio rimasto dopo i filtri per anno e data.",
+        "No studies left after the year and date filters.";
     cli_folder_required:
         "Indica la cartella OsiriX (oppure usa --gui).",
         "Give the OsiriX folder (or use --gui).";
@@ -637,6 +651,30 @@ impl UiLang {
         match self.0 {
             Lang::It => format!("{} per gli anni: {years}.", self.studies_count(n)),
             Lang::En => format!("{} for year(s): {years}.", self.studies_count(n)),
+        }
+    }
+
+    pub fn undated_left_out(self, n: usize) -> String {
+        match self.0 {
+            Lang::It => {
+                format!("Studi senza una data utilizzabile, esclusi dall'intervallo: {n}")
+            }
+            Lang::En => format!("Studies without a usable date, left out by the date range: {n}"),
+        }
+    }
+
+    pub fn cli_bad_date(self, text: &str) -> String {
+        match self.0 {
+            Lang::It => format!("Data non valida: {text}. Usare AAAA-MM o AAAA-MM-GG."),
+            Lang::En => format!("Not a date: {text}. Use YYYY-MM or YYYY-MM-DD."),
+        }
+    }
+
+    /// `from` and `to` are dates, or "…" for an open end.
+    pub fn cli_in_range(self, n: usize, from: &str, to: &str) -> String {
+        match self.0 {
+            Lang::It => format!("{} nelle date: {from} – {to}.", self.studies_count(n)),
+            Lang::En => format!("{} dated: {from} – {to}.", self.studies_count(n)),
         }
     }
 

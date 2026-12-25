@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use rust_xlsxwriter::ExcelDateTime;
 use serde::{Deserialize, Serialize};
 
 use crate::domain;
@@ -71,6 +72,111 @@ fn day_key(sort_date: &str) -> String {
     } else {
         date.to_string()
     }
+}
+
+/// The study's day as `YYYYMMDD`, if it has one a date range can compare.
+fn usable_day(sort_date: &str) -> Option<String> {
+    let key = day_key(sort_date);
+    (key.len() == 8 && key.bytes().all(|b| b.is_ascii_digit())).then_some(key)
+}
+
+/// Limits on study dates, on top of the year selection. Each end is a month
+/// (`YYYYMM`) or a day (`YYYYMMDD`), both inclusive; `None` leaves it open.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DateRange {
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+impl DateRange {
+    pub fn is_open(&self) -> bool {
+        self.from.is_none() && self.to.is_none()
+    }
+
+    /// Whether the start lies after the end, so that nothing can be in it.
+    pub fn is_reversed(&self) -> bool {
+        match (&self.from, &self.to) {
+            // Padded to days: "00" sorts before and "99" after any day.
+            (Some(from), Some(to)) => format!("{from:0<8}") > format!("{to:9<8}"),
+            _ => false,
+        }
+    }
+
+    fn holds(&self, day: &str) -> bool {
+        // A month bound compares only the year and month of the day.
+        let from = self.from.as_deref();
+        let to = self.to.as_deref();
+        from.is_none_or(|from| &day[..from.len()] >= from)
+            && to.is_none_or(|to| &day[..to.len()] <= to)
+    }
+}
+
+/// Keep the records inside `range`. Returns how many had to be left out because
+/// they carry no usable date, so that they can be reported.
+pub fn limit_dates(records: &mut Vec<&StudyRecord>, range: &DateRange) -> usize {
+    if range.is_open() {
+        return 0;
+    }
+    let mut undated = 0;
+    records.retain(|record| match usable_day(&record.sort_date) {
+        Some(day) => range.holds(&day),
+        None => {
+            undated += 1;
+            false
+        }
+    });
+    undated
+}
+
+/// The months or days that have studies, as range bounds, chronological.
+pub fn period_choices(records: &[&StudyRecord], period: Period) -> Vec<String> {
+    let choices: BTreeSet<String> = records
+        .iter()
+        .filter_map(|r| usable_day(&r.sort_date))
+        .map(|day| match period {
+            Period::Month => day[..6].to_string(),
+            Period::Day => day,
+        })
+        .collect();
+    choices.into_iter().collect()
+}
+
+/// A range bound as people read it: `MM/YYYY` or `DD/MM/YYYY`.
+pub fn bound_label(bound: &str) -> String {
+    match bound.len() {
+        6 => format!("{}/{}", &bound[4..], &bound[..4]),
+        _ => domain::format_date(bound),
+    }
+}
+
+/// A range bound as people type it: `YYYY-MM` or `MM/YYYY` for a month,
+/// `YYYY-MM-DD` or `DD/MM/YYYY` for a day. `None` if it is no calendar date.
+pub fn parse_bound(text: &str) -> Option<String> {
+    let number = |part: &str, digits: std::ops::RangeInclusive<usize>| {
+        (digits.contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| part.parse::<u16>().ok())
+            .flatten()
+    };
+    let text = text.trim();
+    let dashed: Vec<&str> = text.split('-').collect();
+    let slashed: Vec<&str> = text.split('/').collect();
+    let (year, month, day) = match (dashed.as_slice(), slashed.as_slice()) {
+        ([year, month], _) | (_, [month, year]) => (year, month, None),
+        ([year, month, day], _) | (_, [day, month, year]) => (year, month, Some(day)),
+        _ => return None,
+    };
+    let year = number(year, 4..=4)?;
+    let month = u8::try_from(number(month, 1..=2)?).ok()?;
+    let day = match day {
+        Some(day) => Some(u8::try_from(number(day, 1..=2)?).ok()?),
+        None => None,
+    };
+    // Refuses month 13, 30 February and the like.
+    ExcelDateTime::from_ymd(year, month, day.unwrap_or(1)).ok()?;
+    Some(match day {
+        Some(day) => format!("{year:04}{month:02}{day:02}"),
+        None => format!("{year:04}{month:02}"),
+    })
 }
 
 /// Sort key and label of the period a study date falls in.
@@ -300,6 +406,118 @@ mod tests {
                 assert_eq!(sum, month_row.counts[i], "{} {month}", row.exam_type);
             }
         }
+    }
+
+    /// The dates left in `range`, and how many studies were left out as undated.
+    fn limited(dates: &[&str], from: &str, to: &str) -> (Vec<String>, usize) {
+        let records: Vec<StudyRecord> = dates.iter().map(|d| record(d, "RX", None)).collect();
+        let mut refs: Vec<&StudyRecord> = records.iter().collect();
+        let bound = |text: &str| (!text.is_empty()).then(|| parse_bound(text).unwrap());
+        let range = DateRange {
+            from: bound(from),
+            to: bound(to),
+        };
+        let undated = limit_dates(&mut refs, &range);
+        (refs.iter().map(|r| r.sort_date.clone()).collect(), undated)
+    }
+
+    #[test]
+    fn date_ranges_take_months_and_days_inclusively() {
+        let dates = [
+            "20240131",
+            "20240201",
+            "20240229",
+            "20240301",
+            "2024.02.15",
+            "",
+            "soon",
+        ];
+        let all: Vec<String> = dates.iter().map(|d| d.to_string()).collect();
+        assert_eq!(
+            limited(&dates, "", ""),
+            (all, 0),
+            "open: nothing is dropped"
+        );
+
+        let february = ["20240201", "20240229", "2024.02.15"].map(String::from);
+        assert_eq!(
+            limited(&dates, "2024-02", "02/2024"),
+            (february.to_vec(), 2)
+        );
+        // Days are inclusive at both ends.
+        let (kept, _) = limited(&dates, "01/02/2024", "2024-02-15");
+        assert_eq!(kept, ["20240201", "2024.02.15"]);
+        // A month at one end and a day at the other.
+        let (kept, _) = limited(&dates, "2024-02-29", "2024-03");
+        assert_eq!(kept, ["20240229", "20240301"]);
+        let (kept, _) = limited(&dates, "", "2024-01");
+        assert_eq!(kept, ["20240131"]);
+    }
+
+    #[test]
+    fn reversed_ranges_are_recognised() {
+        let range = |from: &str, to: &str| DateRange {
+            from: parse_bound(from),
+            to: parse_bound(to),
+        };
+        assert!(range("2024-04", "2024-03-15").is_reversed());
+        assert!(range("2024-03-16", "2024-03-15").is_reversed());
+        // 16 to 31 March, and 1 to 15 March.
+        assert!(!range("2024-03-16", "2024-03").is_reversed());
+        assert!(!range("2024-03", "2024-03-15").is_reversed());
+        assert!(!range("2024-03", "2024-03").is_reversed());
+        assert!(!range("2024-03", "").is_reversed());
+    }
+
+    #[test]
+    fn typed_dates_are_checked_against_the_calendar() {
+        for (text, bound) in [
+            ("2024-03", "202403"),
+            ("3/2024", "202403"),
+            (" 2024-03-05 ", "20240305"),
+            ("5/3/2024", "20240305"),
+            ("29/02/2024", "20240229"),
+        ] {
+            assert_eq!(parse_bound(text).as_deref(), Some(bound), "{text}");
+        }
+        for text in [
+            "",
+            "2024",
+            "20240305",
+            "2024-13",
+            "13/2024",
+            "30/02/2024",
+            "29/02/2023",
+            "2024-03-00",
+            "24-03-05",
+            "2024-03/05",
+            "05.03.2024",
+            "-2024-03",
+            "1800-01",
+            "65537-01",
+            "2024-300",
+        ] {
+            assert_eq!(parse_bound(text), None, "{text}");
+        }
+        assert_eq!(bound_label("202403"), "03/2024");
+        assert_eq!(bound_label("20240305"), "05/03/2024");
+    }
+
+    #[test]
+    fn range_choices_are_the_periods_that_have_studies() {
+        let records = [
+            record("20240305", "RX", None),
+            record("2023.12.01", "", None),
+            record("20240305", "RX", None),
+            record("20240301", "RX", None),
+            record("unknown", "RX", None),
+        ];
+        let refs: Vec<&StudyRecord> = records.iter().collect();
+        assert_eq!(period_choices(&refs, Period::Month), ["202312", "202403"]);
+        assert_eq!(
+            period_choices(&refs, Period::Day),
+            ["20231201", "20240301", "20240305"]
+        );
     }
 
     #[test]

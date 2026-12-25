@@ -758,3 +758,132 @@ fn group_by_is_documented_and_checked() {
     assert_eq!(output.status.code(), Some(2));
     assert!(text(&output.stderr).contains("week"));
 }
+
+/// The DATA ESAME column of the archive sheet.
+fn exported_dates(path: &Path) -> Vec<String> {
+    let rows = &workbook(path)[0].1;
+    rows.iter().skip(2).map(|row| row[0].clone()).collect()
+}
+
+#[test]
+fn from_and_to_limit_the_export_by_month_or_day() {
+    let dir = tempfile::tempdir().unwrap();
+    common::sample_tree(&dir.path().join("in"));
+    let target = dir.path().join("out.xlsx");
+    let export = |extra: &[&str]| {
+        let _ = std::fs::remove_file(&target);
+        let mut args: Vec<&dyn AsRef<OsStr>> = vec![&"in", &"-o", &target, &"--ui-lang", &"en"];
+        args.extend(extra.iter().map(|a| a as &dyn AsRef<OsStr>));
+        run_in(dir.path(), &args)
+    };
+    let all = ["15/01/2023", "10/02/2024", "05/03/2024"];
+    for (flags, expected, said) in [
+        (&[][..], &all[..], None),
+        (
+            &["--from", "2024-01", "--to", "02/2024"],
+            &all[1..2],
+            Some("1 study dated: 01/2024 – 02/2024."),
+        ),
+        (
+            &["--from", "10/02/2024", "--to", "2024-03-05"],
+            &all[1..],
+            Some("2 studies dated: 10/02/2024 – 05/03/2024."),
+        ),
+        (
+            &["--to", "2023-12"],
+            &all[..1],
+            Some("1 study dated: … – 12/2023."),
+        ),
+        (
+            &["--year", "2024", "--from", "2023-01", "--to", "2024-02"],
+            &all[1..2],
+            Some("1 study dated: 01/2023 – 02/2024."),
+        ),
+    ] {
+        let output = export(flags);
+        assert_ok(&output);
+        assert_eq!(exported_dates(&target), expected, "{flags:?}");
+        let out = text(&output.stdout);
+        match said {
+            Some(said) => assert!(out.contains(said), "{flags:?}\n{out}"),
+            None => assert!(!out.contains("dated:"), "{out}"),
+        }
+        assert!(!out.contains("without a usable date"), "{out}");
+    }
+
+    // The summaries follow the filter.
+    assert_ok(&export(&["--from", "2024-03", "--group-by", "day"]));
+    let daily = &workbook(&target)[2].1;
+    assert_eq!(daily.len(), 4, "title, header, one day, total");
+    assert_eq!(daily[2][0], DAYS[2]);
+
+    // Nothing in the dates: said, and no empty workbook written.
+    for flags in [
+        &["--from", "2025-01"][..],
+        &["--year", "2023", "--from", "2024-01"],
+    ] {
+        let output = export(flags);
+        assert_ok(&output);
+        let out = text(&output.stdout);
+        assert!(out.contains("No studies left"), "{out}");
+        assert!(!target.exists(), "{flags:?}");
+    }
+
+    // Mistakes stop before anything is scanned or written.
+    for (flags, message) in [
+        (&["--from", "2024-02-30"][..], "Not a date: 2024-02-30"),
+        (&["--to", "March"], "Not a date: March"),
+        (&["--from", "2024-03", "--to", "2024-02"], "after the end"),
+    ] {
+        let output = export(flags);
+        assert_eq!(output.status.code(), Some(2), "{flags:?}");
+        let err = text(&output.stderr);
+        assert!(err.contains(message), "{flags:?}\n{err}");
+        assert!(!text(&output.stdout).contains("in)"), "{flags:?}");
+        assert!(!target.exists(), "{flags:?}");
+    }
+}
+
+#[test]
+fn a_date_range_reports_the_studies_it_cannot_place() {
+    let dir = tempfile::tempdir().unwrap();
+    // A study with no date at all is dropped by the scan; one whose date
+    // cannot be read is kept.
+    for (i, date) in ["20240115", "UNKNOWN"].into_iter().enumerate() {
+        common::write_image(
+            &dir.path().join(format!("in/{i}/IM0001")),
+            &common::Image {
+                study_uid: &format!("1.2.826.0.9.{i}"),
+                date,
+                ..common::Image::default()
+            },
+        );
+    }
+    let target = dir.path().join("out.xlsx");
+    let output = run_in(dir.path(), &[&"in", &"-o", &target]);
+    assert_ok(&output);
+    assert_eq!(exported_dates(&target).len(), 2, "kept without a range");
+
+    for (ui, words) in [
+        ("it", "esclusi dall'intervallo: 1"),
+        ("en", "left out by the date range: 1"),
+    ] {
+        let target = dir.path().join(format!("{ui}.xlsx"));
+        let output = run_in(
+            dir.path(),
+            &[
+                &"in",
+                &"-o",
+                &target,
+                &"--ui-lang",
+                &ui,
+                &"--from",
+                &"2000-01",
+            ],
+        );
+        assert_ok(&output);
+        assert_eq!(exported_dates(&target), ["15/01/2024"]);
+        let out = text(&output.stdout);
+        assert!(out.contains(words), "{out}");
+    }
+}
