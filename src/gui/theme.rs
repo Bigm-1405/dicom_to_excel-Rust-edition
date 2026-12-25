@@ -169,6 +169,7 @@ pub fn card(theme: Theme) -> Frame {
 mod tests {
     use eframe::egui::{Context, FontFamily, FontId, RawInput};
 
+    use crate::domain::DapUnit;
     use crate::i18n::{Lang, UiLang, all_fixed_ui_strings};
 
     /// A missing glyph renders as an empty box.
@@ -195,8 +196,10 @@ mod tests {
                 ui.scan_done(3, 2, 1, 0.5),
                 ui.progress(1, 2, 3, 4),
                 ui.warn_multi_dose(2),
-                ui.warn_entrance_dose(2),
-                ui.warn_ambiguous_dose(2),
+                ui.warn_entrance_only(2),
+                ui.warn_suspicious_dose(2, DapUnit::DGyCm2),
+                ui.warn_suspicious_dose(2, DapUnit::GyM2),
+                ui.cli_dap_unit(DapUnit::GyM2),
                 ui.warn_no_type(2),
                 ui.refuse_dicom_overwrite("/a"),
                 ui.output_is_folder("/a"),

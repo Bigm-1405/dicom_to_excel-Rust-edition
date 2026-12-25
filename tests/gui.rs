@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use calamine::{Reader, Xlsx, open_workbook};
 use dicom_to_excel::cli::GuiOverrides;
+use dicom_to_excel::domain::DapUnit;
 use dicom_to_excel::gui::{App, ThemeChoice};
 use dicom_to_excel::i18n::{ExcelLang, Lang, UiLang};
 use eframe::egui::{self, Key, Theme, accesskit::Role};
@@ -64,6 +65,7 @@ fn scanned(ui: Lang, excel: Lang) -> (tempfile::TempDir, Window, PathBuf) {
         ui_lang: Some(ui),
         excel_lang: Some(excel),
         folder: Some(dir.path().join("in")),
+        ..GuiOverrides::default()
     });
     let target = dir.path().join("out.xlsx");
     window.state_mut().set_output_file(target.clone());
@@ -104,6 +106,7 @@ fn language_matrix() {
             let (sheets, rows) = sheet_rows(&target);
             assert_eq!(sheets[0], ExcelLang(excel).text().sheet_archive, "{case}");
             assert_eq!(sheets[1], ExcelLang(excel).text().sheet_summary, "{case}");
+            assert_eq!(sheets[2], ExcelLang(excel).text().sheet_notes, "{case}");
             assert_eq!(rows, 3, "{case}");
         }
     }
@@ -132,6 +135,34 @@ fn the_two_language_selectors_are_independent() {
     assert!(shows(&window, "Origine e destinazione"));
     press(&mut window, "IT", 1);
     assert_eq!(languages(&window), (Lang::It, Lang::It));
+}
+
+#[test]
+fn the_dap_unit_selector_changes_what_is_exported() {
+    let (_dir, mut window, target) = scanned(Lang::En, Lang::En);
+    assert_eq!(window.state().dap_unit(), DapUnit::DGyCm2, "default");
+    // The sample doses are 1.5 and 0.5: ordinary for dGy·cm², not for Gy·m².
+    assert!(!shows(&window, "implausible read as"));
+
+    click(&mut window, "Gy·m²");
+    assert_eq!(window.state().dap_unit(), DapUnit::GyM2);
+    assert!(shows(&window, "implausible read as Gy·m²: 2."));
+    click(&mut window, "Export Excel");
+    let doses = |path: &Path| {
+        let mut book: Xlsx<_> = open_workbook(path).expect("open the workbook");
+        let name = book.sheet_names()[0].clone();
+        let range = book.worksheet_range(&name).unwrap();
+        range
+            .rows()
+            .skip(2)
+            .map(|row| row[6].to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(doses(&target), ["1.50e+00 Gy.m2", "5.00e-01 Gy.m2", ""]);
+
+    click(&mut window, "dGy·cm² (standard)");
+    assert_eq!(window.state().dap_unit(), DapUnit::DGyCm2);
+    assert!(!shows(&window, "implausible read as"));
 }
 
 #[test]

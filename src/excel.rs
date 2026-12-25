@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, Workbook, Worksheet, XlsxError};
 
-use crate::domain::{self, AGE_LABELS};
+use crate::domain::{self, AGE_LABELS, DapUnit};
 use crate::i18n::ExcelLang;
 use crate::scan::StudyRecord;
 use crate::summary::{MonthlyTable, monthly_table};
@@ -19,6 +19,12 @@ use crate::summary::{MonthlyTable, monthly_table};
 const BLUE: Color = Color::RGB(0xBDD7EE);
 const GREY: Color = Color::RGB(0xD9D9D9);
 const LIGHT_BLUE: Color = Color::RGB(0xDAEEF3);
+/// Fill of a dose cell that needs checking.
+const AMBER: Color = Color::RGB(0xFFE699);
+
+/// Width of the single column of the notes sheet, in characters. It fits an
+/// A4 page, for people who print the sheet.
+const NOTES_WIDTH: u32 = 90;
 
 /// Excel's limit for the text in one cell.
 const MAX_CELL_CHARS: usize = 32_767;
@@ -72,8 +78,13 @@ fn set_width(sheet: &mut Worksheet, col: u16, chars: u32) -> Result<(), XlsxErro
     Ok(())
 }
 
-/// Build the `.xlsx` in memory.
-pub fn build_workbook(records: &[&StudyRecord], lang: ExcelLang) -> Result<Vec<u8>, XlsxError> {
+/// Build the `.xlsx` in memory. `unit` is how the dose-area products of the
+/// records are to be read; the workbook shows them in Gy·m².
+pub fn build_workbook(
+    records: &[&StudyRecord],
+    lang: ExcelLang,
+    unit: DapUnit,
+) -> Result<Vec<u8>, XlsxError> {
     let text = lang.text();
     let mut workbook = Workbook::new();
     let sheet = workbook.add_worksheet();
@@ -111,6 +122,8 @@ pub fn build_workbook(records: &[&StudyRecord], lang: ExcelLang) -> Result<Vec<u
     let wrapped = base_format(9)
         .set_align(FormatAlign::Center)
         .set_text_wrap();
+    let flagged = wrapped.clone().set_background_color(AMBER);
+    let mut suspicious = 0;
 
     for (index, record) in records.iter().enumerate() {
         let row = index as u32 + 2;
@@ -122,7 +135,14 @@ pub fn build_workbook(records: &[&StudyRecord], lang: ExcelLang) -> Result<Vec<u
             let mark = if marked == Some(offset) { "X" } else { "" };
             write_text(sheet, row, COL_AGE + offset, mark, &center)?;
         }
-        write_text(sheet, row, COL_DOSE, &record.dose, &wrapped)?;
+        let format = if domain::dose_is_suspicious(&record.dap, unit) {
+            suspicious += 1;
+            &flagged
+        } else {
+            &wrapped
+        };
+        let dose = domain::format_dose(&record.dap, unit);
+        write_text(sheet, row, COL_DOSE, &dose, format)?;
         sheet.set_row_height(row, 15)?;
     }
 
@@ -132,8 +152,66 @@ pub fn build_workbook(records: &[&StudyRecord], lang: ExcelLang) -> Result<Vec<u
     if let Some(table) = monthly_table(records, lang) {
         write_summary_sheet(workbook.add_worksheet(), &table, lang)?;
     }
+    let notes = notes(records, lang, unit, suspicious);
+    write_notes_sheet(workbook.add_worksheet(), &notes, lang)?;
 
     workbook.save_to_buffer()
+}
+
+/// What a reader has to know before trusting the dose column.
+fn notes(
+    records: &[&StudyRecord],
+    lang: ExcelLang,
+    unit: DapUnit,
+    suspicious: usize,
+) -> Vec<String> {
+    let text = lang.text();
+    let multiple = records.iter().filter(|r| r.multiple_daps).count();
+    let entrance_only = records.iter().filter(|r| r.entrance_only).count();
+
+    let unit_note = match unit {
+        DapUnit::DGyCm2 => text.note_unit_dgycm2,
+        DapUnit::GyM2 => text.note_unit_gym2,
+    };
+    let mut notes = vec![text.note_not_medical.to_string(), unit_note.to_string()];
+    if suspicious > 0 {
+        notes.push(lang.note_suspicious_doses(suspicious));
+    }
+    notes.push(text.note_first_image.to_string());
+    if multiple > 0 {
+        notes.push(lang.note_multiple_doses(multiple));
+    }
+    notes.push(text.note_entrance.to_string());
+    if entrance_only > 0 {
+        notes.push(lang.note_entrance_only(entrance_only));
+    }
+    notes.push(lang.note_created_with(env!("CARGO_PKG_VERSION")));
+    notes
+}
+
+fn write_notes_sheet(
+    sheet: &mut Worksheet,
+    notes: &[String],
+    lang: ExcelLang,
+) -> Result<(), XlsxError> {
+    let text = lang.text();
+    sheet.set_name(text.sheet_notes)?;
+    set_width(sheet, 0, NOTES_WIDTH)?;
+
+    sheet.write_string_with_format(0, 0, text.notes_title, &header_format(BLUE, 11))?;
+    sheet.set_row_height(0, 22)?;
+
+    let body = base_format(10)
+        .set_align(FormatAlign::Left)
+        .set_align(FormatAlign::Top)
+        .set_text_wrap();
+    for (row, note) in (1..).zip(notes) {
+        write_text(sheet, row, 0, note, &body)?;
+        // Row heights are not adjusted by every program that opens the file.
+        let lines = note.chars().count().div_ceil(NOTES_WIDTH as usize) as u32;
+        sheet.set_row_height(row, 4 + 14 * lines)?;
+    }
+    Ok(())
 }
 
 fn write_summary_sheet(

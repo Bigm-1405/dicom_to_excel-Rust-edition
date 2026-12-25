@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use dicom_dictionary_std::tags;
 
 use crate::dicom_read::{DicomHeader, ReadError, read_header};
-use crate::domain::{self, AgeGroup, XRAY_MODALITIES};
+use crate::domain::{self, AgeGroup, DapUnit, XRAY_MODALITIES};
 use crate::i18n::UiLang;
 
 /// Exam description tags, highest priority first.
@@ -36,7 +36,14 @@ pub struct StudyRecord {
     /// Exam type as the original script computes it (Italian).
     pub exam_type: String,
     pub age: Option<AgeGroup>,
-    pub dose: String,
+    /// Raw Image and Fluoroscopy Area Dose Product (0018,115E) of the first
+    /// image that has one, in the device's own unit; empty if none does. An
+    /// entrance dose is a different quantity and is never put here.
+    pub dap: String,
+    /// Its images carry different dose-area products; only one is exported.
+    pub multiple_daps: bool,
+    /// No image has a dose-area product, only an entrance dose.
+    pub entrance_only: bool,
 }
 
 impl StudyRecord {
@@ -59,14 +66,25 @@ pub struct ScanReport {
     pub studies_without_type: usize,
     pub files_without_uid: u64,
     pub multi_dose_studies: usize,
-    pub entrance_dose_studies: usize,
-    pub ambiguous_dose_studies: usize,
+    /// Studies with an entrance dose but no dose-area product.
+    pub entrance_only_studies: usize,
+    /// Studies whose dose looks wrong when read as dGy·cm².
+    pub suspicious_as_dgycm2: usize,
+    /// Studies whose dose looks wrong when read as Gy·m².
+    pub suspicious_as_gym2: usize,
     pub elapsed: Duration,
 }
 
 impl ScanReport {
+    pub fn suspicious_doses(&self, unit: DapUnit) -> usize {
+        match unit {
+            DapUnit::DGyCm2 => self.suspicious_as_dgycm2,
+            DapUnit::GyM2 => self.suspicious_as_gym2,
+        }
+    }
+
     /// How many distinct data quality warnings apply.
-    pub fn warning_count(&self) -> usize {
+    pub fn warning_count(&self, unit: DapUnit) -> usize {
         [
             self.unreadable_dirs > 0,
             self.unreadable_files > 0,
@@ -75,8 +93,8 @@ impl ScanReport {
             self.studies_without_type > 0,
             self.files_without_uid > 0,
             self.multi_dose_studies > 0,
-            self.entrance_dose_studies > 0,
-            self.ambiguous_dose_studies > 0,
+            self.entrance_only_studies > 0,
+            self.suspicious_doses(unit) > 0,
         ]
         .into_iter()
         .filter(|present| *present)
@@ -84,7 +102,7 @@ impl ScanReport {
     }
 
     /// Data quality warnings, in the requested interface language.
-    pub fn warnings(&self, ui: UiLang) -> Vec<String> {
+    pub fn warnings(&self, ui: UiLang, unit: DapUnit) -> Vec<String> {
         let mut out = Vec::new();
         if self.unreadable_dirs > 0 {
             out.push(ui.warn_unreadable_dirs(self.unreadable_dirs));
@@ -113,11 +131,11 @@ impl ScanReport {
         if self.multi_dose_studies > 0 {
             out.push(ui.warn_multi_dose(self.multi_dose_studies));
         }
-        if self.entrance_dose_studies > 0 {
-            out.push(ui.warn_entrance_dose(self.entrance_dose_studies));
+        if self.entrance_only_studies > 0 {
+            out.push(ui.warn_entrance_only(self.entrance_only_studies));
         }
-        if self.ambiguous_dose_studies > 0 {
-            out.push(ui.warn_ambiguous_dose(self.ambiguous_dose_studies));
+        if self.suspicious_doses(unit) > 0 {
+            out.push(ui.warn_suspicious_dose(self.suspicious_doses(unit), unit));
         }
         out
     }
@@ -206,18 +224,9 @@ struct Study {
     date_raw: String,
     age_raw: String,
     exam_type: String,
-    dose_raw: Option<(String, bool)>,
-    distinct_doses: BTreeSet<String>,
-}
-
-/// The first dose tag present: `(raw value, comes from an entrance dose tag)`.
-fn dose_of(header: &DicomHeader) -> Option<(String, bool)> {
-    if let Some(dap) = header.value(tags::IMAGE_AND_FLUOROSCOPY_AREA_DOSE_PRODUCT) {
-        return Some((dap.to_string(), false));
-    }
-    header
-        .first(&[tags::ENTRANCE_DOSE_INM_GY, tags::ENTRANCE_DOSE])
-        .map(|raw| (raw.to_string(), true))
+    dap: Option<String>,
+    distinct_daps: BTreeSet<String>,
+    has_entrance_dose: bool,
 }
 
 /// Scan a folder tree and group X-ray files into studies.
@@ -271,24 +280,22 @@ pub fn scan(
         if study.exam_type.is_empty() {
             report.studies_without_type += 1;
         }
-        let dose = match &study.dose_raw {
-            Some((raw, entrance)) => {
-                let formatted = domain::format_dose(raw);
-                if !formatted.is_empty() {
-                    report.entrance_dose_studies += usize::from(*entrance);
-                    report.ambiguous_dose_studies += usize::from(domain::dose_is_ambiguous(raw));
-                    report.multi_dose_studies += usize::from(study.distinct_doses.len() > 1);
-                }
-                formatted
-            }
-            None => String::new(),
-        };
+        let entrance_only = study.dap.is_none() && study.has_entrance_dose;
+        report.entrance_only_studies += usize::from(entrance_only);
+        let dap = study.dap.unwrap_or_default();
+        let suspicious = |unit| usize::from(domain::dose_is_suspicious(&dap, unit));
+        report.suspicious_as_dgycm2 += suspicious(DapUnit::DGyCm2);
+        report.suspicious_as_gym2 += suspicious(DapUnit::GyM2);
+        let multiple_daps = domain::parse_dose(&dap).is_some() && study.distinct_daps.len() > 1;
+        report.multi_dose_studies += usize::from(multiple_daps);
         records.push(StudyRecord {
             date: domain::format_date(&study.date_raw),
             age: domain::parse_age(&study.age_raw).map(AgeGroup::from_age),
             exam_type: study.exam_type,
             sort_date: study.date_raw,
-            dose,
+            dap,
+            multiple_daps,
+            entrance_only,
         });
     }
     // Stable: studies from the same day keep the order in which they were found.
@@ -340,11 +347,15 @@ fn add_file(
         );
     }
 
-    if let Some((raw, entrance)) = dose_of(header) {
-        let formatted = domain::format_dose(&raw);
-        if !formatted.is_empty() {
-            study.distinct_doses.insert(formatted);
+    if let Some(dap) = header.value(tags::IMAGE_AND_FLUOROSCOPY_AREA_DOSE_PRODUCT) {
+        // Compared as printed (three digits), whatever the unit turns out to be.
+        let printed = domain::format_dose(dap, DapUnit::GyM2);
+        if !printed.is_empty() {
+            study.distinct_daps.insert(printed);
         }
-        study.dose_raw.get_or_insert((raw, entrance));
+        study.dap.get_or_insert_with(|| dap.to_string());
     }
+    study.has_entrance_dose |= header
+        .first(&[tags::ENTRANCE_DOSE_INM_GY, tags::ENTRANCE_DOSE])
+        .is_some();
 }

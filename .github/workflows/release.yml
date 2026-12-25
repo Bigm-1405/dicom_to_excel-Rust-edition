@@ -4,8 +4,8 @@ name: Release
 # publishes them as one GitHub release. A version with a hyphen (v0.1.0-rc.1)
 # is published as a pre-release.
 #
-#   git tag -a v0.1.0-rc.1 -m v0.1.0-rc.1
-#   git push origin v0.1.0-rc.1
+#   git tag -a v0.1.0-rc.2 -m v0.1.0-rc.2
+#   git push origin v0.1.0-rc.2
 #
 # A push to a claude/** or release/** branch runs the same checks on every
 # platform and publishes nothing: the pre-release check.
@@ -170,12 +170,10 @@ jobs:
           cp target/release/dicom_to_excel.exe "dist/$ASSET"
       - name: Smoke-test the executable
         timeout-minutes: 10
-        # A runner without a GPU may be unable to open the window; the command
-        # line checks are still required.
         run: |
           cargo run --locked --example make_fixtures -- "$RUNNER_TEMP/fixtures"
           python tools/smoke_test.py \
-            --fixtures "$RUNNER_TEMP/fixtures" --version "$VERSION" --gui optional \
+            --fixtures "$RUNNER_TEMP/fixtures" --version "$VERSION" --gui required \
             -- "$PWD/dist/$ASSET"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -229,7 +227,7 @@ jobs:
           codesign --verify --strict --verbose=2 "$app"
           [ "$(lipo -archs "$app/Contents/MacOS/dicom_to_excel")" = "$ARCH" ]
           python3 tools/smoke_test.py \
-            --fixtures "$RUNNER_TEMP/fixtures" --version "$VERSION" --gui optional \
+            --fixtures "$RUNNER_TEMP/fixtures" --version "$VERSION" --gui required \
             -- "$app/Contents/MacOS/dicom_to_excel"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

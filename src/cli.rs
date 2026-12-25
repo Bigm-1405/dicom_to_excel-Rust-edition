@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 use clap::{ArgAction, CommandFactory, FromArgMatches, Parser};
 
 use crate::debug_dump::debug_dump;
-use crate::domain::{AGE_LABELS, printable};
+use crate::domain::{AGE_LABELS, DapUnit, printable};
 use crate::excel::{SaveError, SaveOutcome, build_workbook, save_workbook};
 use crate::i18n::{ExcelLang, Lang, UiLang};
 use crate::licenses;
@@ -68,6 +68,9 @@ pub struct Cli {
     #[arg(long, value_name = "it|en", value_enum, ignore_case = true)]
     pub excel_lang: Option<Lang>,
 
+    #[arg(long, value_name = "dgycm2|gym2", value_enum, ignore_case = true)]
+    pub dap_unit: Option<DapUnit>,
+
     #[arg(long)]
     pub gui: bool,
 
@@ -86,6 +89,7 @@ pub struct Cli {
 pub struct GuiOverrides {
     pub ui_lang: Option<Lang>,
     pub excel_lang: Option<Lang>,
+    pub dap_unit: Option<DapUnit>,
     pub folder: Option<PathBuf>,
 }
 
@@ -140,6 +144,9 @@ pub fn command(ui: UiLang) -> clap::Command {
         .mut_arg("excel_lang", |a| {
             a.help(ui.cli_help_excel_lang()).hide_possible_values(true)
         })
+        .mut_arg("dap_unit", |a| {
+            a.help(ui.cli_help_dap_unit()).hide_possible_values(true)
+        })
         .mut_arg("gui", |a| a.help(ui.cli_help_gui()))
         .mut_arg("licenses", |a| a.help(ui.cli_help_licenses()))
         .mut_arg("help", |a| a.help(ui.cli_help_help()))
@@ -179,6 +186,7 @@ pub fn parse(args: Vec<OsString>) -> Launch {
         Ok(cli) if cli.gui => Launch::Gui(GuiOverrides {
             ui_lang: cli.ui_lang,
             excel_lang: cli.excel_lang,
+            dap_unit: cli.dap_unit,
             folder: cli.folder,
         }),
         Ok(cli) => Launch::Cli(Box::new(cli)),
@@ -387,6 +395,7 @@ fn save_error_message(ui: UiLang, error: SaveError) -> String {
 pub fn run(cli: Cli) -> ExitCode {
     let ui = UiLang(cli.ui_lang.unwrap_or_default());
     let excel = ExcelLang(cli.excel_lang.unwrap_or_default());
+    let unit = cli.dap_unit.unwrap_or_default();
 
     let Some(folder) = cli.folder else {
         complain!("❌  {}", ui.cli_folder_required());
@@ -401,7 +410,7 @@ pub fn run(cli: Cli) -> ExitCode {
     if cli.debug {
         match debug_dump(&folder, cli.debug_count, &cancel) {
             Ok(dump) => {
-                let _ = write!(io::stdout(), "\n{}", dump.render(ui));
+                let _ = write!(io::stdout(), "\n{}", dump.render(ui, unit));
             }
             Err(_) => return ExitCode::FAILURE,
         }
@@ -428,7 +437,7 @@ pub fn run(cli: Cli) -> ExitCode {
             report.elapsed.as_secs_f64()
         )
     );
-    print_warnings(&report.warnings(ui));
+    print_warnings(&report.warnings(ui, unit));
 
     if result.records.is_empty() {
         say!("⚠️  {}", ui.no_studies());
@@ -452,8 +461,9 @@ pub fn run(cli: Cli) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    say!("    {}", ui.cli_dap_unit(unit));
     say!("📊  {}", ui.cli_building());
-    let bytes = match build_workbook(&records, excel) {
+    let bytes = match build_workbook(&records, excel, unit) {
         Ok(bytes) => bytes,
         Err(e) => {
             complain!("❌  {}", ui.error(&e.to_string()));

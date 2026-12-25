@@ -137,7 +137,9 @@ mod tests {
             date: domain::format_date(date),
             exam_type: exam_type.to_string(),
             age,
-            dose: String::new(),
+            dap: String::new(),
+            multiple_daps: false,
+            entrance_only: false,
         }
     }
 

@@ -20,7 +20,7 @@ use super::theme::{self, ThemeChoice};
 use super::worker::{self, ExportError, Job, JobKind, Message, Picker, Picking};
 use crate::cli::{DEFAULT_OUTPUT, GuiOverrides};
 use crate::debug_dump::DebugDump;
-use crate::domain::AGE_LABELS;
+use crate::domain::{AGE_LABELS, DapUnit};
 use crate::excel::{SaveError, SaveOutcome};
 use crate::i18n::{ExcelLang, Lang, UiLang};
 use crate::platform;
@@ -34,6 +34,8 @@ use crate::summary::{self, AgeCounts, MonthlyTable};
 pub struct Settings {
     pub ui_lang: Lang,
     pub excel_lang: Lang,
+    /// A property of the site's X-ray device, so it is worth remembering.
+    pub dap_unit: DapUnit,
     pub theme: ThemeChoice,
 }
 
@@ -54,7 +56,7 @@ enum LogEvent {
         skipped: u64,
         secs: f64,
     },
-    Warnings(Box<ScanReport>),
+    Warnings(Box<ScanReport>, DapUnit),
     ChecksToReview(usize),
     NoStudies,
     ScanCancelled,
@@ -89,7 +91,7 @@ impl LogEvent {
                 skipped,
                 secs,
             } => ui.scan_done(*files, *studies, *skipped, *secs),
-            LogEvent::Warnings(report) => report.warnings(ui).join("\n"),
+            LogEvent::Warnings(report, unit) => report.warnings(ui, *unit).join("\n"),
             LogEvent::ChecksToReview(n) => ui.checks_to_review(*n),
             LogEvent::NoStudies => format!("{} {}", ui.no_studies(), ui.no_studies_tip()),
             LogEvent::ScanCancelled => ui.scan_cancelled().to_string(),
@@ -234,7 +236,7 @@ pub struct App {
     scanned: Option<Scanned>,
     summary: Option<SummaryView>,
     debug_dump: Option<DebugDump>,
-    debug_text: Option<(Lang, String)>,
+    debug_text: Option<(Lang, DapUnit, String)>,
     job: Option<Job>,
     progress: Option<ScanProgress>,
     picker: Option<Picker>,
@@ -245,6 +247,8 @@ pub struct App {
     unsaved_settings: bool,
     about_open: bool,
     tab: Tab,
+    /// How the dose-area products in the scanned files are to be read.
+    dap_unit: DapUnit,
     /// Smoke test only: close the window after drawing this many more frames.
     frames_left: Option<u32>,
 }
@@ -263,6 +267,7 @@ impl App {
         let mut app = App {
             ui_lang: UiLang(overrides.ui_lang.unwrap_or(settings.ui_lang)),
             excel_lang: ExcelLang(overrides.excel_lang.unwrap_or(settings.excel_lang)),
+            dap_unit: overrides.dap_unit.unwrap_or(settings.dap_unit),
             settings,
             source: PathField::default(),
             output,
@@ -310,6 +315,10 @@ impl App {
 
     pub fn excel_lang(&self) -> ExcelLang {
         self.excel_lang
+    }
+
+    pub fn dap_unit(&self) -> DapUnit {
+        self.dap_unit
     }
 
     pub fn theme_choice(&self) -> ThemeChoice {
@@ -385,9 +394,10 @@ impl App {
             skipped: report.skipped_non_xray,
             secs: report.elapsed.as_secs_f64(),
         };
-        let checks = report.warning_count();
+        let checks = report.warning_count(self.dap_unit);
         if checks > 0 {
-            self.log.push(LogEvent::Warnings(Box::new(report.clone())));
+            let warnings = LogEvent::Warnings(Box::new(report.clone()), self.dap_unit);
+            self.log.push(warnings);
         }
         let mut events = vec![done];
         if result.records.is_empty() {
@@ -460,6 +470,7 @@ impl App {
         self.job = Some(worker::spawn_export(
             records,
             self.excel_lang,
+            self.dap_unit,
             target,
             ctx.clone(),
         ));
@@ -609,6 +620,12 @@ impl App {
         self.summary = None;
     }
 
+    fn set_dap_unit(&mut self, unit: DapUnit) {
+        self.dap_unit = unit;
+        self.settings.dap_unit = unit;
+        self.unsaved_settings = true;
+    }
+
     // ── Layout ──────────────────────────────────────────────────────
 
     fn top_bar(&mut self, ui: &mut Ui) {
@@ -752,6 +769,22 @@ impl App {
                     None => {
                         ui.label(RichText::new(t.years_empty()).weak());
                     }
+                }
+                let mut unit = self.dap_unit;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(t.dap_unit_label())
+                        .on_hover_text(t.dap_unit_hint());
+                    for choice in [DapUnit::DGyCm2, DapUnit::GyM2] {
+                        let text = match choice {
+                            DapUnit::DGyCm2 => format!("{} (standard)", choice.symbol()),
+                            DapUnit::GyM2 => choice.symbol().to_string(),
+                        };
+                        ui.radio_value(&mut unit, choice, text)
+                            .on_hover_text(t.dap_unit_hint());
+                    }
+                });
+                if unit != self.dap_unit {
+                    self.set_dap_unit(unit);
                 }
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.debug_enabled, t.debug())
@@ -910,7 +943,7 @@ impl App {
             }
         });
 
-        let warnings = scanned.result.report.warnings(t);
+        let warnings = scanned.result.report.warnings(t, self.dap_unit);
         if !warnings.is_empty() {
             ui.label(section_title(t.data_quality()));
             let (color, _) = theme::palette(ui.ctx().theme()).warning;
@@ -979,14 +1012,15 @@ impl App {
             ui.label(RichText::new(t.debug_empty()).weak());
             return;
         };
+        let unit = self.dap_unit;
         if self
             .debug_text
             .as_ref()
-            .is_none_or(|(lang, _)| *lang != t.0)
+            .is_none_or(|(lang, shown, _)| *lang != t.0 || *shown != unit)
         {
-            self.debug_text = Some((t.0, dump.render(t)));
+            self.debug_text = Some((t.0, unit, dump.render(t, unit)));
         }
-        if let Some((_, text)) = &self.debug_text {
+        if let Some((_, _, text)) = &self.debug_text {
             if ui.button(t.copy()).clicked() {
                 ui.ctx().copy_text(text.clone());
             }

@@ -24,7 +24,10 @@ pub struct Image<'a> {
     pub modality: &'a str,
     pub description: &'a str,
     pub age: &'a str,
+    /// Image and Fluoroscopy Area Dose Product.
     pub dose: &'a str,
+    /// Entrance Dose in mGy, which is not a dose-area product.
+    pub entrance: &'a str,
     pub syntax: &'a str,
 }
 
@@ -37,6 +40,7 @@ impl Default for Image<'_> {
             description: "CHEST PA",
             age: "045Y",
             dose: "1.5",
+            entrance: "",
             syntax: EXPLICIT_LE,
         }
     }
@@ -61,6 +65,7 @@ pub fn write_image(path: &Path, image: &Image) {
     put(&mut object, Tag(0x0010, 0x1010), VR::AS, image.age);
     put(&mut object, Tag(0x0018, 0x115E), VR::DS, image.dose);
     put(&mut object, Tag(0x0020, 0x000D), VR::UI, image.study_uid);
+    put(&mut object, Tag(0x0040, 0x8302), VR::DS, image.entrance);
 
     let meta = FileMetaTableBuilder::new()
         .media_storage_sop_class_uid(SOP_CLASS)
@@ -91,6 +96,7 @@ pub fn sample_tree(root: &Path) {
             description: "KNEE LAT",
             age: "008Y",
             dose: "0.5",
+            entrance: "",
             syntax: IMPLICIT_LE,
         },
     );

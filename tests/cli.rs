@@ -3,6 +3,8 @@
 mod common;
 
 use std::ffi::OsStr;
+use std::fs::File;
+use std::io::Read as _;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
@@ -71,14 +73,14 @@ struct Interface {
 const INTERFACES: [Interface; 2] = [
     Interface {
         code: "it",
-        scan_done: "Scansione completata: 6 file | 3 studi | 1 non RX esclusi",
+        scan_done: "Scansione completata: 6 file | 3 studi | 1 file non RX esclusi",
         saved: "Salvato →",
         by_month: "Conteggio esami per mese:",
         type_column: "TIPO ESAME",
     },
     Interface {
         code: "en",
-        scan_done: "Scan done: 6 files | 3 studies | 1 non-X-ray skipped",
+        scan_done: "Scan done: 6 files | 3 studies | 1 non-X-ray files skipped",
         saved: "Saved →",
         by_month: "Exam count by month:",
         type_column: "EXAM TYPE",
@@ -87,7 +89,9 @@ const INTERFACES: [Interface; 2] = [
 
 struct Book {
     code: &'static str,
-    sheets: [&'static str; 2],
+    sheets: [&'static str; 3],
+    dose_group: &'static str,
+    notes_title: &'static str,
     title: &'static str,
     headers: [&'static str; 2],
     summary_title: &'static str,
@@ -98,7 +102,9 @@ struct Book {
 const BOOKS: [Book; 2] = [
     Book {
         code: "it",
-        sheets: ["Archivio Esami RX", "Riepilogo Mensile"],
+        sheets: ["Archivio Esami RX", "Riepilogo Mensile", "Note"],
+        dose_group: "DOSE DAP (vedi Note)",
+        notes_title: "NOTE: LEGGERE PRIMA DI USARE I DATI",
         title: "ARCHIVIO ESAMI RX",
         headers: ["DATA ESAME", "TIPO ESAME"],
         summary_title: "RIEPILOGO MENSILE ESAMI",
@@ -107,7 +113,9 @@ const BOOKS: [Book; 2] = [
     },
     Book {
         code: "en",
-        sheets: ["X-Ray Exam Archive", "Monthly Summary"],
+        sheets: ["X-Ray Exam Archive", "Monthly Summary", "Notes"],
+        dose_group: "DAP DOSE (see Notes)",
+        notes_title: "NOTES: READ BEFORE USING THE DATA",
         title: "X-RAY EXAM ARCHIVE",
         headers: ["EXAM DATE", "EXAM TYPE"],
         summary_title: "MONTHLY EXAM SUMMARY",
@@ -160,7 +168,9 @@ fn language_matrix() {
             assert_eq!(archive[1][..2], book.headers, "{case}");
             assert_eq!(archive_types(&sheets), book.types, "{case}");
             assert_eq!(archive[2][0], "15/01/2023", "{case}");
+            assert_eq!(archive[0][6], book.dose_group, "{case}");
             assert_eq!(archive[2][6], "1.50e-05 Gy.m2", "{case}");
+            assert_eq!(sheets[2].1[0][0], book.notes_title, "{case}");
             let summary = &sheets[1].1;
             assert_eq!(summary[0][0], book.summary_title, "{case}");
             assert_eq!(summary.last().unwrap()[0], book.total, "{case}");
@@ -171,6 +181,154 @@ fn language_matrix() {
             assert!(!everything.contains("ZZSECRET"), "{case}");
         }
     }
+}
+
+/// The fill colour of one cell of the first sheet, read from the raw XML.
+fn fill_of(path: &Path, cell: &str) -> Option<String> {
+    let mut archive = zip::ZipArchive::new(File::open(path).unwrap()).unwrap();
+    let mut part = |name: &str| {
+        let mut xml = String::new();
+        let mut entry = archive.by_name(name).unwrap();
+        entry.read_to_string(&mut xml).unwrap();
+        xml
+    };
+    let sheet = part("xl/worksheets/sheet1.xml");
+    let styles = part("xl/styles.xml");
+
+    let after = |text: &str, mark: &str| text.split_once(mark).map(|(_, rest)| rest.to_string());
+    let number = |text: &str| text.split('"').next().unwrap().parse::<usize>().unwrap();
+    let style = number(&after(&sheet, &format!("<c r=\"{cell}\" s=\""))?);
+    let formats = after(&styles, "<cellXfs").unwrap();
+    let format = formats.split("<xf ").nth(style + 1).unwrap();
+    let fill = number(&after(format, "fillId=\"").unwrap());
+    let fills = after(&styles, "<fills").unwrap();
+    let pattern = fills.split("<fill>").nth(fill + 1).unwrap();
+    let pattern = pattern.split("</fill>").next().unwrap();
+    after(pattern, "rgb=\"").map(|rgb| rgb.split('"').next().unwrap().to_string())
+}
+
+/// The lines of the notes sheet, joined.
+fn notes(sheets: &[(String, Vec<Vec<String>>)]) -> String {
+    sheets[2]
+        .1
+        .iter()
+        .map(|row| row[0].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn dose_column(sheets: &[(String, Vec<Vec<String>>)]) -> Vec<String> {
+    sheets[0].1[2..].iter().map(|row| row[6].clone()).collect()
+}
+
+/// The unit is what the user says, never a guess from the size of the number.
+#[test]
+fn the_dap_unit_decides_the_dose() {
+    let dir = tempfile::tempdir().unwrap();
+    // The original script took the second of these for Gy·m².
+    for (i, dose) in ["1.5", "0.05", "0.000015"].into_iter().enumerate() {
+        common::write_image(
+            &dir.path().join(format!("in/{i}/IM0001")),
+            &common::Image {
+                study_uid: &format!("1.2.826.0.5.{i}"),
+                date: ["20240101", "20240102", "20240103"][i],
+                dose,
+                ..common::Image::default()
+            },
+        );
+    }
+    let amber = Some("FFFFE699".to_string());
+    let base = ["in", "--ui-lang=en", "--excel-lang=en", "-o"];
+
+    let target = dir.path().join("standard.xlsx");
+    let output = run_in(
+        dir.path(),
+        &[&base[0], &base[1], &base[2], &base[3], &target],
+    );
+    assert_ok(&output);
+    let sheets = workbook(&target);
+    assert_eq!(
+        dose_column(&sheets),
+        ["1.50e-05 Gy.m2", "5.00e-07 Gy.m2", "1.50e-10 Gy.m2"]
+    );
+    // Only the value that cannot be a dGy·cm² exposure is highlighted.
+    let fills = ["G3", "G4", "G5"].map(|cell| fill_of(&target, cell));
+    assert_eq!(fills, [None, None, amber.clone()]);
+    assert!(notes(&sheets).contains("was read as dGy·cm²"), "{sheets:?}");
+    assert!(notes(&sheets).contains("to be checked: 1."), "{sheets:?}");
+    assert!(text(&output.stdout).contains("DAP in the files read as dGy·cm²."));
+    assert!(text(&output.stderr).contains("implausible read as dGy·cm²: 1."));
+
+    let target = dir.path().join("converted.xlsx");
+    let output = run_in(
+        dir.path(),
+        &[
+            &base[0],
+            &base[1],
+            &base[2],
+            &base[3],
+            &target,
+            &"--dap-unit",
+            &"GyM2",
+        ],
+    );
+    assert_ok(&output);
+    let sheets = workbook(&target);
+    assert_eq!(
+        dose_column(&sheets),
+        ["1.50e+00 Gy.m2", "5.00e-02 Gy.m2", "1.50e-05 Gy.m2"]
+    );
+    let fills = ["G3", "G4", "G5"].map(|cell| fill_of(&target, cell));
+    assert_eq!(fills, [amber.clone(), amber, None]);
+    assert!(
+        notes(&sheets).contains("already being in Gy·m²"),
+        "{sheets:?}"
+    );
+    assert!(notes(&sheets).contains("to be checked: 2."), "{sheets:?}");
+    assert!(text(&output.stderr).contains("implausible read as Gy·m²: 2."));
+}
+
+#[test]
+fn an_entrance_dose_is_never_put_in_the_dap_column() {
+    let dir = tempfile::tempdir().unwrap();
+    let entrance = common::Image {
+        dose: "",
+        entrance: "0.8",
+        ..common::Image::default()
+    };
+    common::write_image(&dir.path().join("in/a/IM0001"), &entrance);
+    // Here only the first image lacks the dose-area product, and the other two
+    // disagree about it.
+    let second = common::Image {
+        study_uid: "1.2.826.0.6.2",
+        date: "20240201",
+        ..entrance
+    };
+    common::write_image(&dir.path().join("in/b/IM0001"), &second);
+    for (name, dose) in [("IM0002", "2"), ("IM0003", "3")] {
+        common::write_image(
+            &dir.path().join("in/b").join(name),
+            &common::Image {
+                dose,
+                entrance: "",
+                ..second
+            },
+        );
+    }
+
+    let output = run_in(dir.path(), &[&"in", &"--ui-lang=en", &"--excel-lang=en"]);
+    assert_ok(&output);
+    let sheets = workbook(&dir.path().join("Archivio_Esami_RX.xlsx"));
+    assert_eq!(dose_column(&sheets), ["", "2.00e-05 Gy.m2"]);
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains("Studies with only an entrance dose: 1."),
+        "{stderr}"
+    );
+    let notes = notes(&sheets);
+    assert!(notes.contains("left without a dose: 1."), "{notes}");
+    assert!(notes.contains("only one is shown here): 1."), "{notes}");
+    assert!(!notes.contains("highlighted"), "{notes}");
 }
 
 #[test]
@@ -253,6 +411,11 @@ fn errors_and_help_follow_the_interface_language() {
     let english = run_in(dir.path(), &[&"--help", &"--ui-lang", &"en"]);
     assert_ok(&english);
     assert!(text(&english.stdout).contains("Excel workbook language"));
+    for help in [&italian, &english] {
+        assert!(text(&help.stdout).contains("--dap-unit <dgycm2|gym2>"));
+    }
+    let bad_unit = run_in(dir.path(), &[&".", &"--dap-unit", &"mgy"]);
+    assert_eq!(bad_unit.status.code(), Some(2));
 
     let version = run_in(dir.path(), &[&"--version"]);
     assert!(text(&version.stdout).contains(env!("CARGO_PKG_VERSION")));
