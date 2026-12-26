@@ -296,6 +296,7 @@ src/
   main.rs, lib.rs               entry point
   cli.rs                        command line
   dicom_read.rs, scan.rs        header reader and folder walk
+  dose_report.rs                the device's dose reports (DICOM SR)
   domain.rs, summary.rs         exam names, dose, age, summaries, dates
   excel.rs                      workbook and locked-file fallback
   i18n.rs                       every string, in both languages
@@ -305,7 +306,7 @@ src/
   gui/table.rs                  summary table
   gui/theme.rs, about.rs, worker.rs
 tests/
-  cli.rs, gui.rs, robustness.rs, common/mod.rs
+  cli.rs, gui.rs, reports.rs, robustness.rs, common/mod.rs
 tools/
   smoke_test.py                 checks a packaged download
   check_licenses.py             notices cover every shipped crate
