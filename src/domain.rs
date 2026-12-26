@@ -45,6 +45,13 @@ impl DapUnit {
         }
     }
 
+    pub fn other(self) -> Self {
+        match self {
+            DapUnit::DGyCm2 => DapUnit::GyM2,
+            DapUnit::GyM2 => DapUnit::DGyCm2,
+        }
+    }
+
     /// A value written in this unit, in Gy·m².
     pub fn in_gym2(self, value: f64) -> f64 {
         match self {

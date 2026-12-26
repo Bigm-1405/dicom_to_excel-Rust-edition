@@ -48,6 +48,13 @@ pub struct StudyRecord {
     pub entrance_only: bool,
     /// No image was saved: only a dose report knows of this exam.
     pub report_only: bool,
+    /// Its dose report holds a value that could not be read.
+    pub unread_report: bool,
+    /// Read as dGy·cm², the images agree with less of the dose report than read
+    /// as Gy·m².
+    pub doubt_dgycm2: bool,
+    /// The other way round.
+    pub doubt_gym2: bool,
 }
 
 /// One dose-area product of a study, as the workbook lists it.
@@ -64,6 +71,14 @@ pub struct Dap {
 impl StudyRecord {
     pub fn year(&self) -> String {
         self.sort_date.chars().take(4).collect()
+    }
+
+    /// Whether the dose report speaks against reading the images in `unit`.
+    pub fn unit_doubted(&self, unit: DapUnit) -> bool {
+        match unit {
+            DapUnit::DGyCm2 => self.doubt_dgycm2,
+            DapUnit::GyM2 => self.doubt_gym2,
+        }
     }
 
     /// The values to list when the images' are read in `unit`.
@@ -118,6 +133,13 @@ pub struct ScanReport {
     pub from_reports_gym2: FromReports,
     /// Studies with no saved image, listed from their dose report.
     pub report_only_studies: usize,
+    /// Dose reports holding a value that could not be read.
+    pub unread_reports: u64,
+    pub unread_examples: Vec<PathBuf>,
+    /// Studies whose dose report speaks against dGy·cm².
+    pub unit_doubt_dgycm2: usize,
+    /// Studies whose dose report speaks against Gy·m².
+    pub unit_doubt_gym2: usize,
     pub elapsed: Duration,
 }
 
@@ -136,6 +158,21 @@ impl ScanReport {
         }
     }
 
+    /// Studies whose dose report says the images are not in `unit`.
+    pub fn unit_doubt(&self, unit: DapUnit) -> usize {
+        match unit {
+            DapUnit::DGyCm2 => self.unit_doubt_dgycm2,
+            DapUnit::GyM2 => self.unit_doubt_gym2,
+        }
+    }
+
+    /// What to say when `unit_doubt` is not zero. Studies that speak against
+    /// the other unit are the ones that confirm this one.
+    pub fn unit_doubt_warning(&self, ui: UiLang, unit: DapUnit) -> String {
+        let confirmed = self.unit_doubt(unit.other());
+        ui.warn_unit_doubt(self.unit_doubt(unit), confirmed, unit)
+    }
+
     /// How many distinct data quality warnings apply.
     pub fn warning_count(&self, unit: DapUnit) -> usize {
         [
@@ -147,6 +184,8 @@ impl ScanReport {
             self.files_without_uid > 0,
             self.entrance_only_studies > 0,
             self.suspicious_doses(unit) > 0,
+            self.unit_doubt(unit) > 0,
+            self.unread_reports > 0,
         ]
         .into_iter()
         .filter(|present| *present)
@@ -156,6 +195,16 @@ impl ScanReport {
     /// Data quality warnings, in the requested interface language.
     pub fn warnings(&self, ui: UiLang, unit: DapUnit) -> Vec<String> {
         let mut out = Vec::new();
+        // These two change what the workbook holds, so they come first.
+        if self.unit_doubt(unit) > 0 {
+            out.push(self.unit_doubt_warning(ui, unit));
+        }
+        if self.unread_reports > 0 {
+            out.push(ui.warn_unread_reports(self.unread_reports));
+            for path in &self.unread_examples {
+                out.push(domain::printable(&format!("    {}", path.display())));
+            }
+        }
         if self.unreadable_dirs > 0 {
             out.push(ui.warn_unreadable_dirs(self.unreadable_dirs));
         }
@@ -278,6 +327,7 @@ struct Study {
     /// What the dose reports state, each exposure once.
     reported: Vec<ReportDose>,
     report_only: bool,
+    unread_report: bool,
 }
 
 /// One image's dose-area product, with what tells its exposure from others.
@@ -401,6 +451,12 @@ pub fn scan(
                 match found {
                     Some(found) if found.has_dose() && header_uid(&header).is_some() => {
                         report.dose_reports += 1;
+                        if found.unread {
+                            report.unread_reports += 1;
+                            if report.unread_examples.len() < MAX_EXAMPLES {
+                                report.unread_examples.push(path.clone());
+                            }
+                        }
                         add_report(path, &header, found, &mut reports, &mut report_keys);
                     }
                     _ => add_file(path, &header, &mut order, &mut by_key, &mut report),
@@ -426,7 +482,10 @@ pub fn scan(
     // is of the exam.
     for (uid, mut study) in reports {
         match by_key.get(&uid) {
-            Some(&index) => order[index].reported = study.reported,
+            Some(&index) => {
+                order[index].reported = study.reported;
+                order[index].unread_report = study.unread_report;
+            }
             None => {
                 study.report_only = true;
                 order.push(study);
@@ -447,6 +506,13 @@ pub fn scan(
         let daps_dgycm2 = list(&images, &study.reported, DapUnit::DGyCm2);
         let daps_gym2 = list(&images, &study.reported, DapUnit::GyM2);
         let entrance_only = daps_dgycm2.is_empty() && study.has_entrance_dose;
+        // How many of the report's doses the images stand for, in either unit.
+        let agreed =
+            |daps: &[Dap]| study.reported.len() - daps.iter().filter(|dap| dap.from_report).count();
+        let doubt_dgycm2 = agreed(&daps_gym2) > agreed(&daps_dgycm2);
+        let doubt_gym2 = agreed(&daps_dgycm2) > agreed(&daps_gym2);
+        report.unit_doubt_dgycm2 += usize::from(doubt_dgycm2);
+        report.unit_doubt_gym2 += usize::from(doubt_gym2);
         report.entrance_only_studies += usize::from(entrance_only);
         report.report_only_studies += usize::from(study.report_only);
         report.from_reports_dgycm2.add(&daps_dgycm2);
@@ -463,6 +529,9 @@ pub fn scan(
             daps_gym2,
             entrance_only,
             report_only: study.report_only,
+            unread_report: study.unread_report,
+            doubt_dgycm2,
+            doubt_gym2,
         });
     }
     // Stable: studies from the same day keep the order in which they were found.
@@ -505,6 +574,7 @@ fn add_report(
         reports.len() - 1
     });
     let study = &mut reports[index].1;
+    study.unread_report |= found.unread;
 
     if study.exam_type.is_empty() {
         // A report's series is the report itself, so it does not name the exam.

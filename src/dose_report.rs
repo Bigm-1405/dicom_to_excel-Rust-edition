@@ -33,7 +33,7 @@ const MAX_DOSES: usize = 10_000;
 const MAX_TEXTS: usize = 1_000;
 
 /// The units a dose-area product comes in, and their size in Gy·m².
-const UNITS: [(&str, f64); 14] = [
+const UNITS: [(&str, f64); 20] = [
     ("gy.m2", 1.0),
     ("gym2", 1.0),
     ("mgy.m2", 1e-3),
@@ -48,6 +48,12 @@ const UNITS: [(&str, f64); 14] = [
     ("cgycm2", 1e-6),
     ("mgy.cm2", 1e-7),
     ("mgycm2", 1e-7),
+    ("ugy.cm2", 1e-10),
+    ("ugycm2", 1e-10),
+    ("dgy.m2", 1e-1),
+    ("dgym2", 1e-1),
+    ("cgy.m2", 1e-2),
+    ("cgym2", 1e-2),
 ];
 
 /// A figure written out in words: "Dose Area Product: 8.2e-06 Gy.m2".
@@ -55,7 +61,7 @@ static IN_WORDS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i)(total\W{0,3})?dose\W{0,3}area\W{0,3}product(\W{0,3}total)?[^0-9]{0,20}?",
         r"(\.?[0-9]+(?:[.,][0-9]+)?(?:e[+-]?[0-9]+)?)\s*",
-        r"([^0-9\s]\S{1,9}(?:\s?[cm]m.?)?)",
+        r"([^0-9\s]\S{1,9}(?:\s?[cm]?m.?)?)",
     ))
     .expect("a valid pattern")
 });
@@ -97,6 +103,8 @@ pub struct DoseReport {
     pub doses: Vec<ReportDose>,
     /// Exam totals found. A total is a sum and is never listed as a value.
     pub totals: usize,
+    /// An exposure's value is there but its unit or wording is not understood.
+    pub unread: bool,
     /// The first Acquisition Protocol, which names the exam.
     pub protocol: String,
     /// Patient's Birth Date.
@@ -108,7 +116,7 @@ pub struct DoseReport {
 impl DoseReport {
     /// Whether this report says anything about a dose-area product.
     pub fn has_dose(&self) -> bool {
-        !self.doses.is_empty() || self.totals > 0
+        !self.doses.is_empty() || self.totals > 0 || self.unread
     }
 }
 
@@ -259,6 +267,13 @@ fn stated_in_words(text: &str) -> impl Iterator<Item = (bool, ReportDose)> {
     })
 }
 
+/// Whether text names a dose-area product and then gives a figure.
+fn gives_a_figure(text: &str) -> bool {
+    text.to_lowercase()
+        .split_once("dose area product")
+        .is_some_and(|(_, after)| after.chars().any(|c| c.is_ascii_digit()))
+}
+
 /// A `DT` value, without its time zone.
 fn moment(value: &str) -> Option<Moment> {
     let local = value.split(['+', '-']).next()?;
@@ -366,6 +381,7 @@ impl Collector {
             || meaning.contains("dose area product")
         {
             let total = item.code == CODE_TOTAL || meaning.contains("total");
+            let before = item.found.len();
             if !item.number.is_empty() {
                 let stated = dose(&item.number, &item.unit);
                 item.found.extend(stated.map(|dose| (total, dose)));
@@ -374,6 +390,8 @@ impl Collector {
                 item.found
                     .extend(stated_in_words(&words).map(|(_, dose)| (total, dose)));
             }
+            let figure = !item.number.is_empty() || item.text.chars().any(|c| c.is_ascii_digit());
+            self.report.unread |= !total && figure && item.found.len() == before;
         } else if item.code == CODE_STARTED || meaning == "datetime started" {
             parent.started = moment(&item.datetime);
         } else if (item.code == CODE_PROTOCOL || meaning == "acquisition protocol")
@@ -397,12 +415,12 @@ impl Collector {
             self.close_item();
         }
         let mut stated = self.items.pop().map(|root| root.found).unwrap_or_default();
-        if stated.is_empty() {
-            stated = self
-                .texts
-                .iter()
-                .flat_map(|text| stated_in_words(text))
-                .collect();
+        if stated.is_empty() && !self.report.unread {
+            for text in &self.texts {
+                let before = stated.len();
+                stated.extend(stated_in_words(text));
+                self.report.unread |= stated.len() == before && gives_a_figure(text);
+            }
         }
         for (total, dose) in stated.into_iter().take(MAX_DOSES) {
             if total {

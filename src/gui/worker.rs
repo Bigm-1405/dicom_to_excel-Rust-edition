@@ -24,7 +24,7 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(50);
 pub enum Message {
     Progress(ScanProgress),
     Scanned {
-        result: Result<ScanResult, Cancelled>,
+        result: Result<Box<ScanResult>, Cancelled>,
         debug: Option<DebugDump>,
     },
     Exported {
@@ -76,6 +76,7 @@ pub fn spawn_scan(root: PathBuf, debug_count: Option<u32>, ctx: Context) -> Job 
             (Ok(_), Some(count)) => debug_dump(&root, count, &flag).ok(),
             _ => None,
         };
+        let result = result.map(Box::new);
         send(&tx, &ctx, Message::Scanned { result, debug });
     });
     Job {

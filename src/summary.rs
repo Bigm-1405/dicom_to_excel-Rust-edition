@@ -333,6 +333,9 @@ mod tests {
             daps_gym2: Vec::new(),
             entrance_only: false,
             report_only: false,
+            unread_report: false,
+            doubt_dgycm2: false,
+            doubt_gym2: false,
         }
     }
 

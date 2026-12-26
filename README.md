@@ -178,6 +178,9 @@ Italian result, so switching language never changes which studies are counted.
 - **An exam with no saved image at all** gets a row from its report, named from
   `Acquisition Protocol` or the study description.
 - **Exam totals in a report are not listed**: each column is a single exposure.
+- **A report value that cannot be read**, because its unit or wording is
+  unknown, is not dropped silently: the program names the file and the notes
+  sheet says values are missing.
 - **`--dap-values N`**, or the field in the window, keeps the first N of each
   exam. A workbook with values left out says so at the top of the notes sheet.
 - After a scan the program says how many reports it read, how many values no
@@ -194,7 +197,9 @@ The application flags the affected studies where it can.
   an X-ray exam can hardly give in the chosen unit are highlighted in yellow:
   under 0.001 read as dGy·cm², 0.01 or more read as Gy·m², and zero or negative
   values. The highlight catches most wrong choices, not all, so compare a few
-  studies with the device console.
+  studies with the device console. Where there are dose reports, which name
+  their own unit, the program also says when they agree with the images only in
+  the other unit.
 - **Check a few exams against the device.** Dose reports are read as the DICOM
   standard describes them and tested with generated files, not with yours. Look
   first at exams with a value that no image has, and at exams with no image at

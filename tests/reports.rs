@@ -5,9 +5,13 @@ mod common;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
+use calamine::{Reader, Xlsx};
 use common::{Form, Image, Report};
-use dicom_to_excel::domain::{AgeGroup, DapUnit};
+use dicom_to_excel::domain::{AgeGroup, DapUnit, DapValues};
+use dicom_to_excel::excel::build_workbook;
+use dicom_to_excel::i18n::{ExcelLang, Lang, UiLang};
 use dicom_to_excel::scan::{ScanResult, StudyRecord, scan};
+use dicom_to_excel::summary::{Period, Selection};
 
 fn scanned(root: &Path) -> ScanResult {
     scan(root, &AtomicBool::new(false), &mut |_| {}).expect("scan")
@@ -291,4 +295,153 @@ fn absurdly_long_numbers_are_survivable() {
     );
     let result = scanned(dir.path());
     assert_eq!(cells(&result.records[0]), [gy(1)]);
+}
+
+fn notes_sheet(result: &ScanResult, unit: DapUnit) -> String {
+    let records: Vec<&StudyRecord> = result.records.iter().collect();
+    let selection = Selection {
+        found: records.len(),
+        ..Selection::default()
+    };
+    let bytes = build_workbook(
+        &records,
+        ExcelLang(Lang::En),
+        unit,
+        DapValues::All,
+        Period::Month,
+        &selection,
+    )
+    .expect("workbook");
+    let mut workbook: Xlsx<_> = Xlsx::new(std::io::Cursor::new(bytes)).expect("open");
+    let notes = workbook.worksheet_range("Notes").expect("notes sheet");
+    notes
+        .rows()
+        .flatten()
+        .map(|cell| cell.to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The device writes Gy·m² in its images: the reports show it.
+#[test]
+fn a_unit_the_reports_contradict_is_said() {
+    let dir = tempfile::tempdir().unwrap();
+    images(dir.path(), &["0.00001", "0.00002"]);
+    common::write_report(
+        &dir.path().join("report/SR0001"),
+        &Report {
+            doses: &[("1e-05", ""), ("2e-05", "")],
+            ..Report::default()
+        },
+    );
+    let result = scanned(dir.path());
+    assert_eq!(result.report.unit_doubt(DapUnit::DGyCm2), 1);
+    assert_eq!(result.report.unit_doubt(DapUnit::GyM2), 0);
+    let said = |unit| {
+        result
+            .report
+            .warnings(UiLang(Lang::En), unit)
+            .iter()
+            .any(|warning| warning.contains("only in Gy·m²"))
+    };
+    assert!(said(DapUnit::DGyCm2));
+    assert!(!said(DapUnit::GyM2));
+    assert!(notes_sheet(&result, DapUnit::DGyCm2).contains("probably wrong"));
+    assert!(!notes_sheet(&result, DapUnit::GyM2).contains("probably wrong"));
+}
+
+#[test]
+fn a_report_value_that_cannot_be_read_is_said() {
+    for form in [Form::Numbers, Form::Text, Form::Words] {
+        let dir = tempfile::tempdir().unwrap();
+        images(dir.path(), &["1"]);
+        common::write_report(
+            &dir.path().join("report/SR0001"),
+            &Report {
+                doses: &[("9e-05", "")],
+                unit: "R.cm2",
+                form,
+                ..Report::default()
+            },
+        );
+        let result = scanned(dir.path());
+        let context = format!("{}", form as u8);
+        assert_eq!(cells(&result.records[0]), [gy(1)], "{context}");
+        assert_eq!(result.report.unread_reports, 1, "{context}");
+        let warnings = result.report.warnings(UiLang(Lang::En), DapUnit::DGyCm2);
+        assert!(
+            warnings.iter().any(|w| w.contains("could not be read")),
+            "{context}: {warnings:?}"
+        );
+        assert!(warnings.iter().any(|w| w.contains("SR0001")), "{context}");
+        assert!(
+            notes_sheet(&result, DapUnit::DGyCm2).contains("missing from this file"),
+            "{context}"
+        );
+    }
+}
+
+/// Units devices use, and ones close enough to be confused.
+#[test]
+fn a_reports_value_is_read_in_every_usual_unit() {
+    for (unit, number) in [
+        ("uGy.cm2", "100000"),
+        ("uGy*m^2", "10"),
+        ("Gy m2", "1e-05"),
+        ("cGy.m2", "0.001"),
+        ("dGy.m2", "0.0001"),
+        ("mGy cm2", "100"),
+    ] {
+        for form in [Form::Numbers, Form::Words] {
+            let dir = tempfile::tempdir().unwrap();
+            images(dir.path(), &["2"]);
+            common::write_report(
+                &dir.path().join("report/SR0001"),
+                &Report {
+                    doses: &[(number, "")],
+                    unit,
+                    form,
+                    ..Report::default()
+                },
+            );
+            let result = scanned(dir.path());
+            let context = format!("{unit} {}", form as u8);
+            assert_eq!(cells(&result.records[0]), [gy(2), gy(1)], "{context}");
+            assert_eq!(result.report.unread_reports, 0, "{context}");
+        }
+    }
+}
+
+/// Two devices, two units: no choice is right for both, and that is said.
+#[test]
+fn a_folder_that_mixes_units_is_not_told_to_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, uid, dose) in [("a", "1.1", "1"), ("b", "1.2", "0.00001")] {
+        common::write_image(
+            &dir.path().join(format!("images/{name}")),
+            &Image {
+                study_uid: uid,
+                sop_instance: uid,
+                dose,
+                ..Image::default()
+            },
+        );
+        common::write_report(
+            &dir.path().join(format!("report/{name}")),
+            &Report {
+                study_uid: uid,
+                doses: &[("1e-05", "")],
+                ..Report::default()
+            },
+        );
+    }
+    let result = scanned(dir.path());
+    for unit in [DapUnit::DGyCm2, DapUnit::GyM2] {
+        assert_eq!(result.report.unit_doubt(unit), 1);
+        let warnings = result.report.warnings(UiLang(Lang::En), unit);
+        assert!(warnings.iter().any(|w| w.contains("mixes DAP units")));
+        let notes = notes_sheet(&result, unit);
+        assert!(notes.contains("mixes units"));
+        assert!(!notes.contains("probably wrong"));
+    }
 }

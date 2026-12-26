@@ -208,10 +208,18 @@ pub fn build_workbook(
     {
         write_daily_sheet(workbook.add_worksheet(), &table, lang)?;
     }
-    // What has been left out comes first.
+    // What has been left out, or may be wrong, comes first.
+    let doubted = records.iter().filter(|r| r.unit_doubted(unit)).count();
+    let confirmed = records
+        .iter()
+        .filter(|r| r.unit_doubted(unit.other()))
+        .count();
+    let unread = records.iter().filter(|r| r.unread_report).count();
     let left_out: Vec<String> = filtered_note(records.len(), lang, selection)
         .into_iter()
         .chain((cut_short > 0).then(|| lang.note_first_values(dose_columns, cut_short)))
+        .chain((doubted > 0).then(|| lang.note_unit_doubt(doubted, confirmed, unit)))
+        .chain((unread > 0).then(|| lang.note_unread_reports(unread)))
         .collect();
     let notes = notes(records, lang, unit, suspicious, from_reports);
     write_notes_sheet(workbook.add_worksheet(), &left_out, &notes, lang)?;

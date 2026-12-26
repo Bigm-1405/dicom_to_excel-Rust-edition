@@ -651,7 +651,7 @@ impl App {
                 Ok(Message::Progress(progress)) => self.progress = Some(progress),
                 Ok(Message::Scanned { result, debug }) => {
                     self.job = None;
-                    self.scan_finished(result, debug);
+                    self.scan_finished(result.map(|result| *result), debug);
                 }
                 Ok(Message::Exported { outcome, rows }) => {
                     self.job = None;
@@ -874,6 +874,7 @@ impl App {
                 if unit != self.dap_unit {
                     self.set_dap_unit(unit);
                 }
+                self.unit_doubt_row(ui);
                 self.values_row(ui);
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.debug_enabled, t.debug())
@@ -930,6 +931,23 @@ impl App {
             let line = format!("⚠  {}", t.undated_left_out(scanned.undated));
             ui.add(Label::new(RichText::new(line).color(color)).wrap());
         }
+    }
+
+    /// Said next to the unit choice when the dose reports contradict it.
+    fn unit_doubt_row(&mut self, ui: &mut Ui) {
+        let Some(scanned) = &self.scanned else {
+            return;
+        };
+        let report = &scanned.result.report;
+        if report.unit_doubt(self.dap_unit) == 0 {
+            return;
+        }
+        let (color, _) = theme::palette(ui.ctx().theme()).warning;
+        let line = format!(
+            "⚠  {}",
+            report.unit_doubt_warning(self.ui_lang, self.dap_unit)
+        );
+        ui.add(Label::new(RichText::new(line).color(color)).wrap());
     }
 
     /// How many of each exam's DAP values to export, and what that leaves out.

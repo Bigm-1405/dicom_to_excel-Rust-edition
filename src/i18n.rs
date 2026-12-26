@@ -183,6 +183,37 @@ impl ExcelLang {
         }
     }
 
+    /// The dose reports say the images of `doubted` studies are not in the
+    /// `unit` chosen, and those of `confirmed` studies are.
+    pub fn note_unit_doubt(self, doubted: usize, confirmed: usize, unit: DapUnit) -> String {
+        let (chosen, other) = (unit.symbol(), unit.other().symbol());
+        match (self.0, confirmed) {
+            (Lang::It, 0) => format!(
+                "ATTENZIONE: in alcuni esami il report di dose concorda con le immagini solo leggendole in {other}. L'unità scelta ({chosen}) è probabilmente sbagliata: esportare di nuovo. Esami: {doubted}."
+            ),
+            (Lang::It, _) => format!(
+                "ATTENZIONE: questa cartella mescola le unità. Esami il cui report di dose concorda con le immagini solo in {other}: {doubted}; solo in {chosen}: {confirmed}. Nessuna scelta vale per tutti: controllare le celle evidenziate."
+            ),
+            (Lang::En, 0) => format!(
+                "ATTENTION: in some exams the dose report agrees with the images only if they are read in {other}. The chosen unit ({chosen}) is probably wrong: export again. Exams: {doubted}."
+            ),
+            (Lang::En, _) => format!(
+                "ATTENTION: this folder mixes units. Exams whose dose report agrees with the images only in {other}: {doubted}; only in {chosen}: {confirmed}. No single choice fits all: check the highlighted cells."
+            ),
+        }
+    }
+
+    pub fn note_unread_reports(self, studies: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: il report di dose di alcuni esami contiene valori che non è stato possibile leggere, quindi mancano in questo file. Esami: {studies}."
+            ),
+            Lang::En => format!(
+                "ATTENTION: the dose report of some exams holds values that could not be read, so they are missing from this file. Exams: {studies}."
+            ),
+        }
+    }
+
     pub fn note_report_only(self, n: usize) -> String {
         match self.0 {
             Lang::It => format!(
@@ -644,6 +675,35 @@ impl UiLang {
             ),
             (Lang::En, _) => format!(
                 "Studies with more than {limit} DAP values: {studies}. Only the first {limit} are exported."
+            ),
+        }
+    }
+
+    pub fn warn_unit_doubt(self, doubted: usize, confirmed: usize, unit: DapUnit) -> String {
+        let (chosen, other) = (unit.symbol(), unit.other().symbol());
+        match (self.0, confirmed) {
+            (Lang::It, 0) => format!(
+                "Esami il cui report di dose concorda con le immagini solo in {other}: {doubted}. L'unità DAP scelta ({chosen}) è probabilmente sbagliata."
+            ),
+            (Lang::It, _) => format!(
+                "La cartella mescola le unità DAP. Esami che concordano con il report solo in {other}: {doubted}; solo in {chosen}: {confirmed}. Controllare le celle evidenziate."
+            ),
+            (Lang::En, 0) => format!(
+                "Exams whose dose report agrees with the images only in {other}: {doubted}. The chosen DAP unit ({chosen}) is probably wrong."
+            ),
+            (Lang::En, _) => format!(
+                "This folder mixes DAP units. Exams that agree with their report only in {other}: {doubted}; only in {chosen}: {confirmed}. Check the highlighted cells."
+            ),
+        }
+    }
+
+    pub fn warn_unread_reports(self, files: u64) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Report di dose con valori che non è stato possibile leggere (unità o dicitura sconosciuta): {files}"
+            ),
+            Lang::En => format!(
+                "Dose reports with values that could not be read (unit or wording not understood): {files}"
             ),
         }
     }

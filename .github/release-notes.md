@@ -36,6 +36,8 @@
   esame non sono riportati.
 - Si può limitare il numero di valori per esame (campo «Valori DAP per esame»,
   oppure `--dap-values N`); in tal caso il foglio *Note* lo dichiara.
+- Il programma avvisa se un report contiene un valore che non sa leggere, o se
+  i report indicano che l'unità DAP scelta è sbagliata.
 - La lettura dei report è stata provata con file di prova, non con quelli del
   vostro apparecchio: controllare qualche esame sulla console.
 
@@ -47,6 +49,8 @@
   listed too, and so are exams that have only a report. Exam totals are not.
 - The number of values per exam can be limited (the *DAP values per exam*
   field, or `--dap-values N`); the *Notes* sheet then says so.
+- The program says when a report holds a value it cannot read, or when the
+  reports show that the chosen DAP unit is wrong.
 - Report reading has been tested with generated files, not with your device's:
   check a few exams on the console.
 
