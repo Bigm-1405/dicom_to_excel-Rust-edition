@@ -75,11 +75,11 @@ git push -u origin main
 From a clean checkout of the commit to release:
 
 ```bash
-git tag -a v0.1.0-rc.3 -m "v0.1.0-rc.3"
+git tag -a v0.1.0-rc.4 -m "v0.1.0-rc.4"
 ```
 
 ```bash
-git push origin v0.1.0-rc.3
+git push origin v0.1.0-rc.4
 ```
 
 Follow it under **Actions → Release**. The tag must equal `v` + the version in

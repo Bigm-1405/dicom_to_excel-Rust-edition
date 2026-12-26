@@ -13,9 +13,9 @@ use rust_xlsxwriter::{
     Color, ExcelDateTime, Format, FormatAlign, FormatBorder, Workbook, Worksheet, XlsxError,
 };
 
-use crate::domain::{self, AGE_LABELS, DapUnit};
+use crate::domain::{self, AGE_LABELS, DapUnit, DapValues};
 use crate::i18n::ExcelLang;
-use crate::scan::StudyRecord;
+use crate::scan::{FromReports, StudyRecord};
 use crate::summary::{Period, Selection, SummaryTable, bound_label, summary_table};
 
 const BLUE: Color = Color::RGB(0xBDD7EE);
@@ -37,7 +37,12 @@ const PIXELS_PER_CHAR: u32 = 7;
 const COL_DATE: u16 = 0;
 const COL_TYPE: u16 = 1;
 const COL_AGE: u16 = 2;
+/// The first dose column; the others follow it.
 const COL_DOSE: u16 = 6;
+
+/// A sheet has 16,384 columns. No study comes near this many images, but the
+/// workbook must still be written if one claims to.
+const MAX_DOSE_COLUMNS: usize = 16_000;
 
 fn base_format(size: u32) -> Format {
     Format::new()
@@ -81,14 +86,16 @@ fn set_width(sheet: &mut Worksheet, col: u16, chars: u32) -> Result<(), XlsxErro
 }
 
 /// Build the `.xlsx` in memory. `unit` is how the dose-area products of the
-/// records are to be read; the workbook shows them in Gy·m². [`Period::Day`]
-/// adds a daily summary sheet; the other sheets are the same either way. If
-/// `selection` says that `records` are only some of the studies found, the
-/// notes sheet starts by saying so.
+/// records are to be read; the workbook shows them in Gy·m², a column for each
+/// of a study's values up to `values`. [`Period::Day`] adds a daily summary
+/// sheet; the other sheets are the same either way. If `selection` says that
+/// `records` are only some of the studies found, or `values` leaves doses out,
+/// the notes sheet starts by saying so.
 pub fn build_workbook(
     records: &[&StudyRecord],
     lang: ExcelLang,
     unit: DapUnit,
+    values: DapValues,
     period: Period,
     selection: &Selection,
 ) -> Result<Vec<u8>, XlsxError> {
@@ -97,15 +104,34 @@ pub fn build_workbook(
     let sheet = workbook.add_worksheet();
     sheet.set_name(text.sheet_archive)?;
 
-    for (col, chars) in [14, 28, 7, 7, 8, 7, 40].into_iter().enumerate() {
+    // As many dose columns as the study that shows the most values needs.
+    let dose_columns = records
+        .iter()
+        .map(|record| values.shown(record.daps(unit).len()))
+        .max()
+        .unwrap_or(0)
+        .clamp(1, MAX_DOSE_COLUMNS);
+    let last_col = COL_DOSE + dose_columns as u16 - 1;
+
+    for (col, chars) in [14, 28, 7, 7, 8, 7].into_iter().enumerate() {
         set_width(sheet, col as u16, chars)?;
+    }
+    // A single dose column is as wide as in the original.
+    let dose_width = if dose_columns == 1 { 40 } else { 17 };
+    for col in COL_DOSE..=last_col {
+        set_width(sheet, col, dose_width)?;
     }
 
     // Row 1: group headers.
     let title = header_format(BLUE, 11);
     sheet.merge_range(0, COL_DATE, 0, COL_TYPE, text.title_archive, &title)?;
     sheet.merge_range(0, COL_AGE, 0, COL_AGE + 3, text.group_age, &title)?;
-    sheet.write_string_with_format(0, COL_DOSE, text.group_dose, &title)?;
+    // A merge needs two cells.
+    if dose_columns == 1 {
+        sheet.write_string_with_format(0, COL_DOSE, text.group_dose, &title)?;
+    } else {
+        sheet.merge_range(0, COL_DOSE, 0, last_col, text.group_dose, &title)?;
+    }
 
     // Row 2: column headers.
     let header = header_format(GREY, 9);
@@ -116,10 +142,17 @@ pub fn build_workbook(
         AGE_LABELS[1],
         AGE_LABELS[2],
         AGE_LABELS[3],
-        "Gy·m²",
     ];
     for (col, label) in labels.into_iter().enumerate() {
         sheet.write_string_with_format(1, col as u16, label, &header)?;
+    }
+    for (number, col) in (1..).zip(COL_DOSE..=last_col) {
+        let label = if dose_columns == 1 {
+            "Gy·m²".to_string()
+        } else {
+            format!("Gy·m² {number}")
+        };
+        sheet.write_string_with_format(1, col, label, &header)?;
     }
     sheet.set_row_height(0, 20)?;
     sheet.set_row_height(1, 18)?;
@@ -131,6 +164,10 @@ pub fn build_workbook(
         .set_text_wrap();
     let flagged = wrapped.clone().set_background_color(AMBER);
     let mut suspicious = 0;
+    // Studies that have more values than there are columns for.
+    let mut cut_short = 0;
+    // Values in the sheet that no saved image has.
+    let mut from_reports = FromReports::default();
 
     for (index, record) in records.iter().enumerate() {
         let row = index as u32 + 2;
@@ -142,19 +179,26 @@ pub fn build_workbook(
             let mark = if marked == Some(offset) { "X" } else { "" };
             write_text(sheet, row, COL_AGE + offset, mark, &center)?;
         }
-        let format = if domain::dose_is_suspicious(&record.dap, unit) {
-            suspicious += 1;
-            &flagged
-        } else {
-            &wrapped
-        };
-        let dose = domain::format_dose(&record.dap, unit);
-        write_text(sheet, row, COL_DOSE, &dose, format)?;
+        let daps = record.daps(unit);
+        let shown = values.shown(daps.len()).min(dose_columns);
+        cut_short += usize::from(shown < daps.len());
+        from_reports.add(&daps[..shown]);
+        let mut doses = daps[..shown].iter();
+        for col in COL_DOSE..=last_col {
+            let dap = doses.next();
+            let format = if dap.is_some_and(|dap| dap.suspicious) {
+                suspicious += 1;
+                &flagged
+            } else {
+                &wrapped
+            };
+            write_text(sheet, row, col, dap.map_or("", |dap| &dap.cell), format)?;
+        }
         sheet.set_row_height(row, 15)?;
     }
 
     sheet.set_freeze_panes(2, 0)?;
-    sheet.autofilter(1, COL_DATE, records.len() as u32 + 1, COL_DOSE)?;
+    sheet.autofilter(1, COL_DATE, records.len() as u32 + 1, last_col)?;
 
     if let Some(table) = summary_table(records, lang, Period::Month) {
         write_summary_sheet(workbook.add_worksheet(), &table, lang)?;
@@ -164,9 +208,21 @@ pub fn build_workbook(
     {
         write_daily_sheet(workbook.add_worksheet(), &table, lang)?;
     }
-    let filtered = filtered_note(records.len(), lang, selection);
-    let notes = notes(records, lang, unit, suspicious);
-    write_notes_sheet(workbook.add_worksheet(), filtered.as_deref(), &notes, lang)?;
+    // What has been left out, or may be wrong, comes first.
+    let doubted = records.iter().filter(|r| r.unit_doubted(unit)).count();
+    let confirmed = records
+        .iter()
+        .filter(|r| r.unit_doubted(unit.other()))
+        .count();
+    let unread = records.iter().filter(|r| r.unread_report).count();
+    let left_out: Vec<String> = filtered_note(records.len(), lang, selection)
+        .into_iter()
+        .chain((cut_short > 0).then(|| lang.note_first_values(dose_columns, cut_short)))
+        .chain((doubted > 0).then(|| lang.note_unit_doubt(doubted, confirmed, unit)))
+        .chain((unread > 0).then(|| lang.note_unread_reports(unread)))
+        .collect();
+    let notes = notes(records, lang, unit, suspicious, from_reports);
+    write_notes_sheet(workbook.add_worksheet(), &left_out, &notes, lang)?;
 
     workbook.save_to_buffer()
 }
@@ -198,9 +254,9 @@ fn notes(
     lang: ExcelLang,
     unit: DapUnit,
     suspicious: usize,
+    from_reports: FromReports,
 ) -> Vec<String> {
     let text = lang.text();
-    let multiple = records.iter().filter(|r| r.multiple_daps).count();
     let entrance_only = records.iter().filter(|r| r.entrance_only).count();
 
     let unit_note = match unit {
@@ -211,9 +267,13 @@ fn notes(
     if suspicious > 0 {
         notes.push(lang.note_suspicious_doses(suspicious));
     }
-    notes.push(text.note_first_image.to_string());
-    if multiple > 0 {
-        notes.push(lang.note_multiple_doses(multiple));
+    notes.push(text.note_values.to_string());
+    if from_reports.values > 0 {
+        notes.push(lang.note_from_reports(from_reports.values, from_reports.studies));
+    }
+    let report_only = records.iter().filter(|r| r.report_only).count();
+    if report_only > 0 {
+        notes.push(lang.note_report_only(report_only));
     }
     notes.push(text.note_entrance.to_string());
     if entrance_only > 0 {
@@ -225,7 +285,7 @@ fn notes(
 
 fn write_notes_sheet(
     sheet: &mut Worksheet,
-    filtered: Option<&str>,
+    left_out: &[String],
     notes: &[String],
     lang: ExcelLang,
 ) -> Result<(), XlsxError> {
@@ -241,10 +301,10 @@ fn write_notes_sheet(
         .set_align(FormatAlign::Top)
         .set_text_wrap();
     let highlighted = body.clone().set_background_color(AMBER);
-    let lines = filtered
-        .into_iter()
+    let lines = left_out
+        .iter()
         .map(|note| (note, &highlighted))
-        .chain(notes.iter().map(|note| (note.as_str(), &body)));
+        .chain(notes.iter().map(|note| (note, &body)));
     for (row, (note, format)) in (1..).zip(lines) {
         write_text(sheet, row, 0, note, format)?;
         // Row heights are not adjusted by every program that opens the file.

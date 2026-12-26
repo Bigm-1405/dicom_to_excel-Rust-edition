@@ -4,6 +4,7 @@ pub mod cli;
 pub mod debug_dump;
 pub mod dicom_read;
 pub mod domain;
+pub mod dose_report;
 pub mod excel;
 pub mod gui;
 pub mod i18n;

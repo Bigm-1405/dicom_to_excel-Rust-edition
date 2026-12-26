@@ -24,6 +24,10 @@ that everything else must still match:
 
   * the dose-area product is read in one chosen unit (--dap-unit), never
     guessed from its size;
+  * every exposure of a study has its own dose column, in the order the images
+    were taken, and values only a dose report has follow them. The expected
+    values are worked out here, from the generated files, and written into the
+    reference's workbook;
   * an entrance dose is not put in the dose column;
   * implausible dose cells are highlighted, the column header points to a third
     sheet of notes, and that sheet exists only in the Rust workbook;
@@ -35,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import copy
 import importlib.util
 import io
 import os
@@ -51,6 +56,7 @@ from pathlib import Path
 import openpyxl
 import pandas as pd
 import pydicom
+from openpyxl.utils import get_column_letter
 from pydicom.dataelem import DataElement
 from pydicom.dataset import Dataset, FileDataset, FileMetaDataset
 from pydicom.filebase import DicomBytesIO
@@ -151,6 +157,17 @@ def make_dataset(rng, body_parts, study, syntax):
     elif roll < 0.66:
         ds.add(DataElement(0x00400302, "US", rng.randint(0, 900)))
 
+    # Few different times and exposure ids, so that images often share one.
+    if rng.random() < 0.4:
+        ds.AcquisitionTime = rng.choice(["101500", "101500", "101600", "0930"])
+        if rng.random() < 0.8:
+            ds.AcquisitionDate = study["date"] or "20240101"
+    if rng.random() < 0.3:
+        ds.ContentTime = rng.choice(["101400", "102000"])
+    if rng.random() < 0.5:
+        ds.InstanceNumber = str(rng.randint(1, 12))
+    if rng.random() < 0.05:
+        ds.add(DataElement(0x00083010, "UI", f"1.2.826.0.4.{study['index']}"))
     if rng.random() < 0.2:
         item = Dataset()
         item.CodeValue = "X"
@@ -210,6 +227,7 @@ def make_study(rng, index):
     if rng.random() < 0.04:
         sop = "1.2.840.10008.5.1.4.1.1.88.11"
     return {
+        "index": index,
         "uid": None if rng.random() < 0.05 else f"1.2.826.0.9.{index}.{rng.getrandbits(40)}",
         "date": date,
         "modality": rng.choice(MODALITIES),
@@ -234,6 +252,11 @@ def generate(root: Path, rng: random.Random, studies: int, body_parts: list[str]
             path = folder / name
             write_file(path, make_dataset(rng, body_parts, study, syntax), syntax, rng)
             written += 1
+            if rng.random() < 0.05:
+                folder = root / rng.choice(folders)
+                folder.mkdir(parents=True, exist_ok=True)
+                shutil.copy(path, folder / f"copy-{name}")
+                written += 1
             roll = rng.random()
             raw = path.read_bytes()
             if roll < 0.01:
@@ -273,6 +296,153 @@ def deterministic_reference():
         yield
     finally:
         os.walk, pd.DataFrame.sort_values = walk, sort_values
+
+
+def read_studies(root: Path, reference) -> list[dict]:
+    """The studies in sheet order, each with its images' doses: first taken
+    first, one exposure once."""
+    studies: dict[str, dict] = {}
+    for directory, folders, files in os.walk(root):
+        folders.sort()
+        for name in sorted(files):
+            try:
+                ds = pydicom.dcmread(os.path.join(directory, name), stop_before_pixels=True)
+            except Exception:
+                continue
+
+            def text(keyword, ds=ds):
+                value = str(ds.get(keyword, "") or "").strip()
+                return "" if value.upper() == "NONE" else value
+
+            modality = text("Modality").upper()
+            if modality and modality not in reference.XRAY_MODALITIES:
+                continue
+            uid, date = text("StudyInstanceUID"), text("StudyDate")
+            key = uid or f"{date}|{text('Manufacturer')}|{name}"
+            study = studies.setdefault(key, {"uid": uid, "date": date, "images": []})
+            raw = reference._tag(ds, (0x0018, 0x115E))
+            try:
+                value = float(raw)
+            except ValueError:
+                continue
+            number = text("InstanceNumber")
+            taken = (text("AcquisitionDate") or text("ContentDate"),
+                     text("AcquisitionTime") or text("ContentTime"),
+                     int(number) if number.isdigit() else 0)
+            if text("IrradiationEventUID"):
+                exposure = ("event", text("IrradiationEventUID"), value)
+            elif text("AcquisitionTime"):
+                exposure = ("instant", text("AcquisitionDate"), text("AcquisitionTime"), value)
+            elif text("SOPInstanceUID"):
+                exposure = ("image", text("SOPInstanceUID"), value)
+            else:
+                exposure = ("unknown", directory, name)
+            study["images"].append((taken, exposure, raw, value))
+    for study in studies.values():
+        seen: set = set()
+        doses = []
+        for _, exposure, raw, value in sorted(study["images"], key=lambda i: i[0]):
+            if exposure not in seen:
+                seen.add(exposure)
+                doses.append((raw, value))
+        study["doses"] = doses
+    return sorted((s for s in studies.values() if s["date"]), key=lambda s: s["date"])
+
+
+def code(value: str, meaning: str) -> Dataset:
+    item = Dataset()
+    item.CodeValue, item.CodeMeaning = value, meaning
+    return item
+
+
+def sequence(items: list[Dataset], tag: int, rng) -> DataElement:
+    element = DataElement(tag, "SQ", Sequence(items))
+    element.is_undefined_length = rng.random() < 0.5
+    return element
+
+
+def report_item(concept, rng, children=None, number=None) -> Dataset:
+    item = Dataset()
+    item.ValueType = "NUM" if number is not None else "CONTAINER"
+    item.add(sequence([code(*concept)], 0x0040A043, rng))
+    if number is not None:
+        measured = Dataset()
+        measured.add(sequence([code("Gy.m2", "Gy.m2")], 0x004008EA, rng))
+        measured.NumericValue = number
+        item.add(sequence([measured], 0x0040A300, rng))
+    else:
+        item.add(sequence(children, 0x0040A730, rng))
+    return item
+
+
+def add_reports(root: Path, rng: random.Random, studies: list[dict], unit: str) -> int:
+    """Dose reports for some studies: lines that repeat the images' doses and
+    lines no image has. Returns how many files were written, and appends the
+    values the reports add to each study."""
+    size = 1e-5 if unit == "dgycm2" else 1.0
+    written = 0
+    for number, study in enumerate(studies):
+        study["added"] = []
+        if not study["uid"] or rng.random() > 0.35:
+            continue
+        shots = [value * size for _, value in study["doses"]]
+        lines = [(f"{shot:.2e}", False) for shot in shots
+                 if shot >= 0 and rng.random() < 0.7]
+        for _ in range(rng.choice([0, 1, 1, 3])):
+            extra = 10 ** rng.uniform(-6, -2)
+            if all(abs(extra - shot) > 0.02 * max(extra, abs(shot)) for shot in shots):
+                lines.append((f"{extra:.2e}", True))
+        rng.shuffle(lines)
+        if not lines:
+            continue
+        study["added"] = [f"{float(line):.2e} Gy.m2" for line, extra in lines if extra]
+        items = [report_item(("113706", "Irradiation Event X-Ray Data"), rng, children=[
+                     report_item(("122130", "Dose Area Product"), rng, number=line)])
+                 for line, _ in lines]
+        total = report_item(("113722", "Dose Area Product Total"), rng, number="1.23e-01")
+        items.append(report_item(("113702", "Accumulated X-Ray Dose Data"), rng, children=[total]))
+        ds = Dataset()
+        ds.SOPClassUID = "1.2.840.10008.5.1.4.1.1.88.67"
+        ds.SOPInstanceUID = f"1.2.826.0.5.{number}"
+        ds.PatientName, ds.PatientID = PATIENT_NAME, PATIENT_ID
+        ds.Modality, ds.StudyDate = "SR", study["date"]
+        ds.StudyInstanceUID = study["uid"]
+        ds.add(sequence(items, 0x0040A730, rng))
+        syntax = rng.choice([IMPLICIT_LE, EXPLICIT_LE, EXPLICIT_BE, DEFLATED])
+        # Sometimes the same report is there twice: it must count once.
+        for copy_number in range(rng.choice([1, 1, 2])):
+            folder = root / rng.choice(["SR", "a/report", "OsiriX/reports"])
+            folder.mkdir(parents=True, exist_ok=True)
+            write_file(folder / f"SR{number:04d}-{copy_number}", ds, syntax, random.Random(1))
+            written += 1
+    return written
+
+
+def expect_dose_columns(path: Path, studies: list[dict], format_dose) -> None:
+    """Put the expected dose columns into the reference's workbook."""
+    rows = [[format_dose(raw) for raw, _ in s["doses"]] + s["added"] for s in studies]
+    book = openpyxl.load_workbook(path)
+    sheet = book[book.sheetnames[0]]
+    assert sheet.max_row == len(rows) + 2, f"{sheet.max_row - 2} rows for {len(rows)} studies"
+    columns = max([1, *map(len, rows)])
+    last = get_column_letter(6 + columns)
+    title, header = sheet["G1"], sheet["G2"]
+    cell_style = copy.copy(sheet["G3"]._style)
+    for offset in range(columns):
+        column = 7 + offset
+        sheet.cell(2, column).value = "Gy·m²" if columns == 1 else f"Gy·m² {offset + 1}"
+        sheet.cell(2, column)._style = copy.copy(header._style)
+        if offset:
+            sheet.cell(1, column)._style = copy.copy(title._style)
+        sheet.column_dimensions[get_column_letter(column)].width = 40 if columns == 1 else 17
+        for row, values in enumerate(rows, start=3):
+            cell = sheet.cell(row, column)
+            cell.value = values[offset] if offset < len(values) and values[offset] else None
+            cell._style = copy.copy(cell_style)
+    if columns > 1:
+        sheet.merge_cells(f"G1:{last}1")
+    sheet.auto_filter.ref = f"A2:{last}{len(rows) + 2}"
+    book.save(path)
 
 
 def load_reference(path: Path):
@@ -397,7 +567,7 @@ def compare(expected_path: Path, actual_path: Path,
                 left, right = a.cell(row, column), b.cell(row, column)
                 if left.value != right.value:
                     problems.append(f"{name} {left.coordinate}: {left.value!r} != {right.value!r}")
-                elif name == archive and column == 7 and row >= 3:
+                elif name == archive and column >= 7 and row >= 3:
                     # The same style apart from the fill, which marks doubt.
                     plain, marked = style_of(left), style_of(right)
                     fill = marked[3]
@@ -436,11 +606,14 @@ def run_one(seed: int, args, reference) -> tuple[list[str], int, int]:
         tree.mkdir()
         body_parts = list(reference._BODY_PART_IT)
         files = generate(tree, rng, args.studies, body_parts)
+        studies = read_studies(tree, reference)
+        files += add_reports(tree, rng, studies, unit)
         expected, actual = work / "expected.xlsx", work / "actual.xlsx"
         log = io.StringIO()
         with deterministic_reference(), contextlib.redirect_stdout(log):
             frame = reference.scan_folder(str(tree))
             reference.build_excel(frame, str(expected))
+        expect_dose_columns(expected, studies, reference.format_dose)
         # The default unit is left unsaid, so that the default is what is tested.
         chosen = ["--dap-unit", unit] if unit != "dgycm2" else []
         done = subprocess.run(
@@ -452,6 +625,8 @@ def run_one(seed: int, args, reference) -> tuple[list[str], int, int]:
         problems = compare(expected, actual, suspicious) + check_no_patient_identity(actual)
         if "Traceback" in done.stderr or "panicked" in done.stderr:
             problems.append(done.stderr)
+        args.values += sum(len(s["doses"]) + len(s["added"]) for s in studies)
+        args.added += sum(len(s["added"]) for s in studies)
         if problems and args.keep:
             shutil.copytree(work, Path(args.keep) / f"seed-{seed}", dirs_exist_ok=True)
         return problems, files, len(frame)
@@ -469,6 +644,7 @@ def main() -> int:
     parser.add_argument("--keep", help="directory to keep failing cases in")
     args = parser.parse_args()
     args.binary = args.binary.resolve()
+    args.values = args.added = 0
     reference = load_reference(args.reference.resolve())
     drop_entrance_dose(reference)
     same_month_rule(reference)
@@ -484,7 +660,8 @@ def main() -> int:
             for problem in problems[:25]:
                 print(f"    {problem}")
     print(f"{args.seeds - failed}/{args.seeds} seeds match "
-          f"({total_files} DICOM files, {total_rows} exported rows)")
+          f"({total_files} DICOM files, {total_rows} exported rows, "
+          f"{args.values} dose values of which {args.added} only in a report)")
     return 1 if failed else 0
 
 

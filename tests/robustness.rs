@@ -234,7 +234,9 @@ fn a_truncated_file_keeps_the_values_before_the_cut() {
     assert_eq!(result.report.truncated_files, 1);
     assert_eq!(result.records.len(), 1);
     assert_eq!(result.records[0].date, "15/01/2023");
-    assert_eq!(result.records[0].dap, "1.5");
+    let daps = &result.records[0].daps_dgycm2;
+    assert_eq!(daps.len(), 1);
+    assert_eq!(daps[0].cell, "1.50e-05 Gy.m2");
 }
 
 #[test]

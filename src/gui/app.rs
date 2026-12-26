@@ -20,11 +20,11 @@ use super::theme::{self, ThemeChoice};
 use super::worker::{self, ExportError, Job, JobKind, Message, Picker, Picking};
 use crate::cli::{DEFAULT_OUTPUT, GuiOverrides};
 use crate::debug_dump::DebugDump;
-use crate::domain::{AGE_LABELS, DapUnit};
+use crate::domain::{AGE_LABELS, DapUnit, DapValues};
 use crate::excel::{SaveError, SaveOutcome};
 use crate::i18n::{ExcelLang, Lang, UiLang};
 use crate::platform;
-use crate::scan::{Cancelled, ScanProgress, ScanReport, ScanResult, StudyRecord};
+use crate::scan::{Cancelled, FromReports, ScanProgress, ScanReport, ScanResult, StudyRecord};
 use crate::summary::{self, AgeCounts, DateRange, Period, SummaryTable};
 
 /// Remembered between sessions. Paths are deliberately left out: folder and
@@ -59,6 +59,11 @@ enum LogEvent {
         secs: f64,
     },
     Warnings(Box<ScanReport>, DapUnit),
+    DoseReports {
+        files: u64,
+        added: FromReports,
+        report_only: usize,
+    },
     ChecksToReview(usize),
     NoStudies,
     ScanCancelled,
@@ -94,6 +99,11 @@ impl LogEvent {
                 secs,
             } => ui.scan_done(*files, *studies, *skipped, *secs),
             LogEvent::Warnings(report, unit) => report.warnings(ui, *unit).join("\n"),
+            LogEvent::DoseReports {
+                files,
+                added,
+                report_only,
+            } => ui.dose_reports(*files, *added, *report_only),
             LogEvent::ChecksToReview(n) => ui.checks_to_review(*n),
             LogEvent::NoStudies => format!("{} {}", ui.no_studies(), ui.no_studies_tip()),
             LogEvent::ScanCancelled => ui.scan_cancelled().to_string(),
@@ -267,6 +277,11 @@ pub struct App {
     /// How the dose-area products in the scanned files are to be read.
     dap_unit: DapUnit,
     group_by: Period,
+    /// How many DAP values each exam exports. Not remembered between sessions:
+    /// an old limit must never leave doses out unnoticed.
+    dap_values: DapValues,
+    /// The number in the field while every value is exported.
+    dap_first: u32,
     /// Smoke test only: close the window after drawing this many more frames.
     frames_left: Option<u32>,
 }
@@ -287,6 +302,8 @@ impl App {
             excel_lang: ExcelLang(overrides.excel_lang.unwrap_or(settings.excel_lang)),
             dap_unit: overrides.dap_unit.unwrap_or(settings.dap_unit),
             group_by: overrides.group_by.unwrap_or(settings.group_by),
+            dap_values: overrides.dap_values.unwrap_or_default(),
+            dap_first: overrides.dap_values.and_then(DapValues::limit).unwrap_or(1),
             settings,
             source: PathField::default(),
             output,
@@ -342,6 +359,10 @@ impl App {
 
     pub fn group_by(&self) -> Period {
         self.group_by
+    }
+
+    pub fn dap_values(&self) -> DapValues {
+        self.dap_values
     }
 
     pub fn theme_choice(&self) -> ThemeChoice {
@@ -417,6 +438,11 @@ impl App {
             skipped: report.skipped_non_xray,
             secs: report.elapsed.as_secs_f64(),
         };
+        let dose_reports = (report.dose_reports > 0).then(|| LogEvent::DoseReports {
+            files: report.dose_reports,
+            added: report.from_reports(self.dap_unit),
+            report_only: report.report_only_studies,
+        });
         let checks = report.warning_count(self.dap_unit);
         if checks > 0 {
             let warnings = LogEvent::Warnings(Box::new(report.clone()), self.dap_unit);
@@ -434,6 +460,8 @@ impl App {
         } else {
             Severity::Success
         };
+        // Said last: what the reports added is news, not a problem.
+        events.extend(dose_reports);
         self.report(severity, events, None);
         let years = summary::years(&result.records);
         let selected = years.iter().map(|(year, _)| year.clone()).collect();
@@ -496,9 +524,12 @@ impl App {
         self.job = Some(worker::spawn_export(
             records,
             selection,
-            self.excel_lang,
-            self.dap_unit,
-            self.group_by,
+            worker::ExportOptions {
+                excel: self.excel_lang,
+                unit: self.dap_unit,
+                values: self.dap_values,
+                period: self.group_by,
+            },
             target,
             ctx.clone(),
         ));
@@ -620,7 +651,7 @@ impl App {
                 Ok(Message::Progress(progress)) => self.progress = Some(progress),
                 Ok(Message::Scanned { result, debug }) => {
                     self.job = None;
-                    self.scan_finished(result, debug);
+                    self.scan_finished(result.map(|result| *result), debug);
                 }
                 Ok(Message::Exported { outcome, rows }) => {
                     self.job = None;
@@ -843,6 +874,8 @@ impl App {
                 if unit != self.dap_unit {
                     self.set_dap_unit(unit);
                 }
+                self.unit_doubt_row(ui);
+                self.values_row(ui);
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.debug_enabled, t.debug())
                         .on_hover_text(t.debug_hint());
@@ -896,6 +929,61 @@ impl App {
         }
         if scanned.undated > 0 {
             let line = format!("⚠  {}", t.undated_left_out(scanned.undated));
+            ui.add(Label::new(RichText::new(line).color(color)).wrap());
+        }
+    }
+
+    /// Said next to the unit choice when the dose reports contradict it.
+    fn unit_doubt_row(&mut self, ui: &mut Ui) {
+        let Some(scanned) = &self.scanned else {
+            return;
+        };
+        let report = &scanned.result.report;
+        if report.unit_doubt(self.dap_unit) == 0 {
+            return;
+        }
+        let (color, _) = theme::palette(ui.ctx().theme()).warning;
+        let line = format!(
+            "⚠  {}",
+            report.unit_doubt_warning(self.ui_lang, self.dap_unit)
+        );
+        ui.add(Label::new(RichText::new(line).color(color)).wrap());
+    }
+
+    /// How many of each exam's DAP values to export, and what that leaves out.
+    fn values_row(&mut self, ui: &mut Ui) {
+        let t = self.ui_lang;
+        let mut all = self.dap_values == DapValues::All;
+        ui.horizontal_wrapped(|ui| {
+            let label = ui
+                .label(t.dap_values_label())
+                .on_hover_text(t.dap_values_hint());
+            ui.checkbox(&mut all, t.dap_values_all())
+                .on_hover_text(t.dap_values_hint());
+            ui.add_enabled(!all, DragValue::new(&mut self.dap_first).range(1..=999))
+                .labelled_by(label.id)
+                .on_hover_text(t.dap_values_hint());
+        });
+        self.dap_values = if all {
+            DapValues::All
+        } else {
+            DapValues::First(self.dap_first)
+        };
+        let Some(limit) = self.dap_values.limit() else {
+            return;
+        };
+        let cut = self.scanned.as_ref().map_or(0, |scanned| {
+            let records = scanned.records();
+            let values = self.dap_values;
+            let unit = self.dap_unit;
+            records
+                .iter()
+                .filter(|r| values.shown(r.daps(unit).len()) < r.daps(unit).len())
+                .count()
+        });
+        if cut > 0 {
+            let (color, _) = theme::palette(ui.ctx().theme()).warning;
+            let line = format!("⚠  {}", t.warn_more_values(cut, limit));
             ui.add(Label::new(RichText::new(line).color(color)).wrap());
         }
     }

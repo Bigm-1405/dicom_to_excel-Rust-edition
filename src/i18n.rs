@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::domain::DapUnit;
+use crate::scan::FromReports;
 
 /// A supported language. Italian is the default everywhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, clap::ValueEnum)]
@@ -60,7 +61,7 @@ pub struct ExcelText {
     pub note_not_medical: &'static str,
     pub note_unit_dgycm2: &'static str,
     pub note_unit_gym2: &'static str,
-    pub note_first_image: &'static str,
+    pub note_values: &'static str,
     pub note_entrance: &'static str,
 }
 
@@ -81,7 +82,7 @@ const EXCEL_IT: ExcelText = ExcelText {
     note_not_medical: "Questo programma non è un dispositivo medico e non è approvato per diagnosi, trattamenti o decisioni cliniche. Prima di usare un valore, controllarlo sulla console dell'apparecchio.",
     note_unit_dgycm2: "Dose: il prodotto dose-area del tag DICOM (0018,115E) è stato letto in dGy·cm², come previsto dallo standard, e convertito in Gy·m² (× 0,00001). Se l'apparecchio scrive già in Gy·m², i valori di questo file sono 100 000 volte troppo bassi: esportare di nuovo scegliendo Gy·m².",
     note_unit_gym2: "Dose: il prodotto dose-area del tag DICOM (0018,115E) è stato letto come già espresso in Gy·m², senza conversione, per scelta di chi ha esportato. Lo standard DICOM prevede dGy·cm²: se l'apparecchio segue lo standard, i valori di questo file sono 100 000 volte troppo alti.",
-    note_first_image: "Per ogni studio è riportata la dose della prima immagine che la contiene, non la somma delle immagini.",
+    note_values: "Per ogni studio è riportato un DAP per ogni immagine che ne contiene uno, nell'ordine in cui le immagini sono state acquisite. I valori non vengono sommati. La stessa esposizione salvata due volte compare una sola volta. Compaiono anche i valori presenti solo nel report di dose dell'apparecchio, senza immagine salvata. I totali per esame indicati nel report non sono riportati.",
     note_entrance: "La dose di ingresso (Entrance Dose) non è un prodotto dose-area e non è riportata.",
 };
 
@@ -102,7 +103,7 @@ const EXCEL_EN: ExcelText = ExcelText {
     note_not_medical: "This program is not a medical device and is not approved for diagnosis, treatment or clinical decisions. Check a value on the device console before using it.",
     note_unit_dgycm2: "Dose: the dose-area product in DICOM tag (0018,115E) was read as dGy·cm², as the standard defines it, and converted to Gy·m² (× 0.00001). If your device already writes Gy·m², the values in this file are 100,000 times too low: export again with Gy·m² selected.",
     note_unit_gym2: "Dose: the dose-area product in DICOM tag (0018,115E) was read as already being in Gy·m², with no conversion, as chosen by whoever exported. The DICOM standard defines dGy·cm²: if your device follows it, the values in this file are 100,000 times too high.",
-    note_first_image: "Each study shows the dose of its first image that has one, not the sum of its images.",
+    note_values: "Each study shows one DAP for every image that has one, in the order the images were taken. The values are not added up. One exposure stored twice is listed once. Values that only the device's dose report has, with no saved image, are listed too. The exam totals a report states are not.",
     note_entrance: "An entrance dose is not a dose-area product and is not reported.",
 };
 
@@ -153,14 +154,74 @@ impl ExcelLang {
         }
     }
 
-    pub fn note_multiple_doses(self, n: usize) -> String {
+    /// Says that `studies` have more values than the `shown` in the sheet.
+    pub fn note_first_values(self, shown: usize, studies: usize) -> String {
+        match (self.0, shown) {
+            (Lang::It, 1) => format!(
+                "DOSI NON MOSTRATE: di ogni studio è riportato solo il primo valore DAP. Studi che ne hanno altri: {studies}."
+            ),
+            (Lang::It, _) => format!(
+                "DOSI NON MOSTRATE: di ogni studio sono riportati solo i primi {shown} valori DAP. Studi che ne hanno altri: {studies}."
+            ),
+            (Lang::En, 1) => format!(
+                "DOSES LEFT OUT: only the first DAP value of each study is shown. Studies with more: {studies}."
+            ),
+            (Lang::En, _) => format!(
+                "DOSES LEFT OUT: only the first {shown} DAP values of each study are shown. Studies with more: {studies}."
+            ),
+        }
+    }
+
+    pub fn note_from_reports(self, values: usize, studies: usize) -> String {
         match self.0 {
             Lang::It => format!(
-                "Studi le cui immagini riportano dosi diverse (qui ne compare una sola): {n}."
+                "Valori presi dai report di dose, senza immagine salvata: {values} (esami: {studies})."
             ),
-            Lang::En => {
-                format!("Studies whose images carry different doses (only one is shown here): {n}.")
-            }
+            Lang::En => format!(
+                "Values taken from dose reports, with no saved image: {values} (exams: {studies})."
+            ),
+        }
+    }
+
+    /// The dose reports say the images of `doubted` studies are not in the
+    /// `unit` chosen, and those of `confirmed` studies are.
+    pub fn note_unit_doubt(self, doubted: usize, confirmed: usize, unit: DapUnit) -> String {
+        let (chosen, other) = (unit.symbol(), unit.other().symbol());
+        match (self.0, confirmed) {
+            (Lang::It, 0) => format!(
+                "ATTENZIONE: in alcuni esami il report di dose concorda con le immagini solo leggendole in {other}. L'unità scelta ({chosen}) è probabilmente sbagliata: esportare di nuovo. Esami: {doubted}."
+            ),
+            (Lang::It, _) => format!(
+                "ATTENZIONE: questa cartella mescola le unità. Esami il cui report di dose concorda con le immagini solo in {other}: {doubted}; solo in {chosen}: {confirmed}. Nessuna scelta vale per tutti: controllare le celle evidenziate."
+            ),
+            (Lang::En, 0) => format!(
+                "ATTENTION: in some exams the dose report agrees with the images only if they are read in {other}. The chosen unit ({chosen}) is probably wrong: export again. Exams: {doubted}."
+            ),
+            (Lang::En, _) => format!(
+                "ATTENTION: this folder mixes units. Exams whose dose report agrees with the images only in {other}: {doubted}; only in {chosen}: {confirmed}. No single choice fits all: check the highlighted cells."
+            ),
+        }
+    }
+
+    pub fn note_unread_reports(self, studies: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: il report di dose di alcuni esami contiene valori che non è stato possibile leggere, quindi mancano in questo file. Esami: {studies}."
+            ),
+            Lang::En => format!(
+                "ATTENTION: the dose report of some exams holds values that could not be read, so they are missing from this file. Exams: {studies}."
+            ),
+        }
+    }
+
+    pub fn note_report_only(self, n: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Esami senza alcuna immagine salvata, riportati dal solo report di dose: {n}."
+            ),
+            Lang::En => format!(
+                "Exams with no saved image at all, listed from their dose report alone: {n}."
+            ),
         }
     }
 
@@ -244,6 +305,12 @@ ui_strings! {
     dap_unit_hint:
         "Unità in cui l'apparecchio scrive il tag (0018,115E). Lo standard DICOM prevede dGy·cm²; alcuni apparecchi scrivono già in Gy·m². Il file Excel è sempre in Gy·m².",
         "Unit in which the device writes tag (0018,115E). The DICOM standard is dGy·cm²; some devices already write Gy·m². The workbook is always in Gy·m².";
+
+    dap_values_label: "Valori DAP per esame:", "DAP values per exam:";
+    dap_values_all: "Tutti i valori", "All values";
+    dap_values_hint:
+        "Quanti valori DAP scrivere per ogni esame, contando dal primo acquisito. Ogni valore ha la sua colonna; non vengono sommati.",
+        "How many DAP values to write for each exam, counting from the first one taken. Each value has its own column; they are not added up.";
 
     export_excel: "Esporta Excel", "Export Excel";
     cancel: "Annulla", "Cancel";
@@ -348,6 +415,9 @@ ui_strings! {
     cli_help_dap_unit:
         "Unità del DAP nei file DICOM: dgycm2 (standard, predefinita) o gym2",
         "Unit of the DAP in the DICOM files: dgycm2 (standard, default) or gym2";
+    cli_help_dap_values:
+        "Quanti valori DAP per studio, dal primo acquisito: un numero o all (tutti, predefinito)",
+        "How many DAP values per study, from the first taken: a number or all (default)";
     cli_help_from:
         "Solo gli studi da questa data, compresa (AAAA-MM o AAAA-MM-GG)",
         "Only studies from this date on, inclusive (YYYY-MM or YYYY-MM-DD)";
@@ -429,6 +499,19 @@ impl UiLang {
             ),
             Lang::En => format!(
                 "Scan done: {files} files | {studies} studies | {skipped} non-X-ray files skipped | {secs:.1}s"
+            ),
+        }
+    }
+
+    /// What the dose reports of a scan added.
+    pub fn dose_reports(self, files: u64, added: FromReports, report_only: usize) -> String {
+        let FromReports { values, studies } = added;
+        match self.0 {
+            Lang::It => format!(
+                "Report di dose letti: {files} | valori senza immagine salvata: {values} (esami: {studies}) | esami senza alcuna immagine: {report_only}"
+            ),
+            Lang::En => format!(
+                "Dose reports read: {files} | values with no saved image: {values} (exams: {studies}) | exams with no image at all: {report_only}"
             ),
         }
     }
@@ -578,13 +661,49 @@ impl UiLang {
         }
     }
 
-    pub fn warn_multi_dose(self, n: usize) -> String {
+    /// `studies` have more values than the `limit` asked for.
+    pub fn warn_more_values(self, studies: usize, limit: u32) -> String {
+        match (self.0, limit) {
+            (Lang::It, 1) => {
+                format!("Studi con più di un valore DAP: {studies}. Viene esportato solo il primo.")
+            }
+            (Lang::It, _) => format!(
+                "Studi con più di {limit} valori DAP: {studies}. Vengono esportati solo i primi {limit}."
+            ),
+            (Lang::En, 1) => format!(
+                "Studies with more than one DAP value: {studies}. Only the first is exported."
+            ),
+            (Lang::En, _) => format!(
+                "Studies with more than {limit} DAP values: {studies}. Only the first {limit} are exported."
+            ),
+        }
+    }
+
+    pub fn warn_unit_doubt(self, doubted: usize, confirmed: usize, unit: DapUnit) -> String {
+        let (chosen, other) = (unit.symbol(), unit.other().symbol());
+        match (self.0, confirmed) {
+            (Lang::It, 0) => format!(
+                "Esami il cui report di dose concorda con le immagini solo in {other}: {doubted}. L'unità DAP scelta ({chosen}) è probabilmente sbagliata."
+            ),
+            (Lang::It, _) => format!(
+                "La cartella mescola le unità DAP. Esami che concordano con il report solo in {other}: {doubted}; solo in {chosen}: {confirmed}. Controllare le celle evidenziate."
+            ),
+            (Lang::En, 0) => format!(
+                "Exams whose dose report agrees with the images only in {other}: {doubted}. The chosen DAP unit ({chosen}) is probably wrong."
+            ),
+            (Lang::En, _) => format!(
+                "This folder mixes DAP units. Exams that agree with their report only in {other}: {doubted}; only in {chosen}: {confirmed}. Check the highlighted cells."
+            ),
+        }
+    }
+
+    pub fn warn_unread_reports(self, files: u64) -> String {
         match self.0 {
             Lang::It => format!(
-                "Studi con dosi diverse tra le immagini: {n}. Viene esportata solo la prima (come lo script originale), non la somma."
+                "Report di dose con valori che non è stato possibile leggere (unità o dicitura sconosciuta): {files}"
             ),
             Lang::En => format!(
-                "Studies with different dose values across their images: {n}. Only the first is exported (as the original script does), not the sum."
+                "Dose reports with values that could not be read (unit or wording not understood): {files}"
             ),
         }
     }

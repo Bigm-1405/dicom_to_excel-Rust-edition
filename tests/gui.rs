@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use calamine::{Reader, Xlsx, open_workbook};
 use dicom_to_excel::cli::GuiOverrides;
-use dicom_to_excel::domain::DapUnit;
+use dicom_to_excel::domain::{DapUnit, DapValues};
 use dicom_to_excel::gui::{App, ThemeChoice};
 use dicom_to_excel::i18n::{ExcelLang, Lang, UiLang};
 use dicom_to_excel::summary::Period;
@@ -208,6 +208,86 @@ fn the_dap_unit_selector_changes_what_is_exported() {
     click(&mut window, "dGy·cm² (standard)");
     assert_eq!(window.state().dap_unit(), DapUnit::DGyCm2);
     assert!(!shows(&window, "implausible read as"));
+}
+
+#[test]
+fn the_dap_value_field_limits_what_is_exported() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, time, dose) in [
+        ("a", "100100", "1"),
+        ("b", "100200", "2"),
+        ("c", "100300", "3"),
+    ] {
+        let image = common::Image {
+            time,
+            dose,
+            ..common::Image::default()
+        };
+        common::write_image(&dir.path().join("in").join(name), &image);
+    }
+    let mut window = open(GuiOverrides {
+        ui_lang: Some(Lang::En),
+        excel_lang: Some(Lang::En),
+        folder: Some(dir.path().join("in")),
+        ..GuiOverrides::default()
+    });
+    let target = dir.path().join("out.xlsx");
+    window.state_mut().set_output_file(target.clone());
+    settle(&mut window);
+    let doses = |path: &Path| {
+        let mut book: Xlsx<_> = open_workbook(path).expect("open the workbook");
+        let name = book.sheet_names()[0].clone();
+        let range = book.worksheet_range(&name).unwrap();
+        let row = range.rows().nth(2).unwrap();
+        row[6..].iter().map(ToString::to_string).collect::<Vec<_>>()
+    };
+    let gy = |n: u32| format!("{n}.00e-05 Gy.m2");
+    let export = |window: &mut Window| {
+        click(window, "Export Excel");
+        if shows(window, "Overwrite") {
+            click(window, "Overwrite");
+        }
+    };
+    let field = |window: &Window| {
+        window
+            .get_by_role_and_label(Role::SpinButton, "DAP values per exam:")
+            .accesskit_node()
+            .is_disabled()
+    };
+
+    // Every value unless asked otherwise, and the number cannot be edited.
+    assert_eq!(window.state().dap_values(), DapValues::All);
+    assert!(field(&window));
+    export(&mut window);
+    assert_eq!(doses(&target), [gy(1), gy(2), gy(3)]);
+
+    click(&mut window, "All values");
+    assert_eq!(window.state().dap_values(), DapValues::First(1));
+    assert!(!field(&window));
+    assert!(shows(&window, "Studies with more than one DAP value: 1."));
+    export(&mut window);
+    assert_eq!(doses(&target), [gy(1)]);
+    assert!(first_note(&target).contains("only the first DAP value"));
+
+    window
+        .get_by_role_and_label(Role::SpinButton, "DAP values per exam:")
+        .click();
+    window.run();
+    window.event(egui::Event::Text("2".to_string()));
+    window.run();
+    window.key_press(Key::Enter);
+    settle(&mut window);
+    assert_eq!(window.state().dap_values(), DapValues::First(2));
+    assert!(shows(&window, "Studies with more than 2 DAP values: 1."));
+    export(&mut window);
+    assert_eq!(doses(&target), [gy(1), gy(2)]);
+
+    click(&mut window, "All values");
+    assert_eq!(window.state().dap_values(), DapValues::All);
+    assert!(!shows(&window, "Studies with more than"));
+    export(&mut window);
+    assert_eq!(doses(&target), [gy(1), gy(2), gy(3)]);
+    assert!(!first_note(&target).contains("DOSES LEFT OUT"));
 }
 
 #[test]

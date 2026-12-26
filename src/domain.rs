@@ -44,6 +44,64 @@ impl DapUnit {
             DapUnit::GyM2 => "Gy·m²",
         }
     }
+
+    pub fn other(self) -> Self {
+        match self {
+            DapUnit::DGyCm2 => DapUnit::GyM2,
+            DapUnit::GyM2 => DapUnit::DGyCm2,
+        }
+    }
+
+    /// A value written in this unit, in Gy·m².
+    pub fn in_gym2(self, value: f64) -> f64 {
+        match self {
+            DapUnit::DGyCm2 => value * DOSE_CONVERSION,
+            DapUnit::GyM2 => value,
+        }
+    }
+}
+
+/// How many dose-area products each exam shows, counted from the first one
+/// taken. Each image has its own; they are never added up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DapValues {
+    #[default]
+    All,
+    /// Only this many; at least one.
+    First(u32),
+}
+
+impl DapValues {
+    /// How many of `found` values are shown.
+    pub fn shown(self, found: usize) -> usize {
+        match self {
+            DapValues::All => found,
+            DapValues::First(n) => found.min(n.max(1) as usize),
+        }
+    }
+
+    /// The limit, if it is a number.
+    pub fn limit(self) -> Option<u32> {
+        match self {
+            DapValues::All => None,
+            DapValues::First(n) => Some(n.max(1)),
+        }
+    }
+}
+
+/// `all`, or a number from 1.
+impl std::str::FromStr for DapValues {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if text.eq_ignore_ascii_case("all") {
+            return Ok(DapValues::All);
+        }
+        match text.parse() {
+            Ok(n) if n >= 1 => Ok(DapValues::First(n)),
+            _ => Err("expected a number from 1, or all"),
+        }
+    }
 }
 
 pub const AGE_LABELS: [&str; 4] = ["0 - 1", "1 - 16", "16 - 60", "> 60"];
@@ -392,14 +450,29 @@ pub fn parse_dose(raw: &str) -> Option<f64> {
 
 /// Raw dose-area product → `X.XXe-XX Gy.m2`, or empty when it is not a number.
 pub fn format_dose(raw: &str, unit: DapUnit) -> String {
-    let Some(value) = parse_dose(raw) else {
-        return String::new();
+    parse_dose(raw).map_or_else(String::new, |value| format_gym2(unit.in_gym2(value)))
+}
+
+/// A dose-area product in Gy·m² as the workbook writes it.
+pub fn format_gym2(value: f64) -> String {
+    format!("{} Gy.m2", python_exponential(value))
+}
+
+/// A dose report's value that an X-ray exam can hardly give. The report names
+/// its unit, so such a value is nonsense rather than in the wrong unit.
+pub fn report_dose_is_suspicious(gym2: f64) -> bool {
+    !(1e-8..10.0).contains(&gym2)
+}
+
+/// Completed years from one `YYYYMMDD` (or `YYYY.MM.DD`) date to another.
+pub fn years_between(birth: &str, date: &str) -> Option<u64> {
+    let number = |raw: &str| {
+        let digits: String = raw.chars().filter(char::is_ascii_digit).collect();
+        (digits.len() == 8)
+            .then(|| digits.parse::<u64>().ok())
+            .flatten()
     };
-    let gy_m2 = match unit {
-        DapUnit::DGyCm2 => value * DOSE_CONVERSION,
-        DapUnit::GyM2 => value,
-    };
-    format!("{} Gy.m2", python_exponential(gy_m2))
+    Some(number(date)?.checked_sub(number(birth)?)? / 10_000)
 }
 
 /// A value that an X-ray exam can hardly give in `unit`: the unit is probably
@@ -568,5 +641,20 @@ mod tests {
         assert!(dose_is_suspicious("0.000999", DGyCm2));
         assert!(!dose_is_suspicious("0.00999", GyM2));
         assert!(dose_is_suspicious("0.01", GyM2));
+    }
+
+    #[test]
+    fn a_dap_limit_is_all_or_a_number_from_one() {
+        assert_eq!("all".parse(), Ok(DapValues::All));
+        assert_eq!("All".parse(), Ok(DapValues::All));
+        assert_eq!("1".parse(), Ok(DapValues::First(1)));
+        assert_eq!("12".parse(), Ok(DapValues::First(12)));
+        for bad in ["", "0", "-1", "1.5", "one", "4294967296"] {
+            assert!(bad.parse::<DapValues>().is_err(), "{bad:?}");
+        }
+        assert_eq!(DapValues::All.shown(7), 7);
+        assert_eq!(DapValues::First(3).shown(7), 3);
+        assert_eq!(DapValues::First(9).shown(7), 7);
+        assert_eq!(DapValues::default(), DapValues::All);
     }
 }
