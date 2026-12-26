@@ -60,7 +60,7 @@ pub struct ExcelText {
     pub note_not_medical: &'static str,
     pub note_unit_dgycm2: &'static str,
     pub note_unit_gym2: &'static str,
-    pub note_first_image: &'static str,
+    pub note_values: &'static str,
     pub note_entrance: &'static str,
 }
 
@@ -81,7 +81,7 @@ const EXCEL_IT: ExcelText = ExcelText {
     note_not_medical: "Questo programma non è un dispositivo medico e non è approvato per diagnosi, trattamenti o decisioni cliniche. Prima di usare un valore, controllarlo sulla console dell'apparecchio.",
     note_unit_dgycm2: "Dose: il prodotto dose-area del tag DICOM (0018,115E) è stato letto in dGy·cm², come previsto dallo standard, e convertito in Gy·m² (× 0,00001). Se l'apparecchio scrive già in Gy·m², i valori di questo file sono 100 000 volte troppo bassi: esportare di nuovo scegliendo Gy·m².",
     note_unit_gym2: "Dose: il prodotto dose-area del tag DICOM (0018,115E) è stato letto come già espresso in Gy·m², senza conversione, per scelta di chi ha esportato. Lo standard DICOM prevede dGy·cm²: se l'apparecchio segue lo standard, i valori di questo file sono 100 000 volte troppo alti.",
-    note_first_image: "Per ogni studio è riportata la dose della prima immagine che la contiene, non la somma delle immagini.",
+    note_values: "Per ogni studio è riportato un DAP per ogni immagine che ne contiene uno, nell'ordine in cui le immagini sono state acquisite. I valori non vengono sommati. La stessa esposizione salvata due volte compare una sola volta. Un'esposizione presente solo nel report di dose dell'apparecchio, senza immagine salvata, non compare.",
     note_entrance: "La dose di ingresso (Entrance Dose) non è un prodotto dose-area e non è riportata.",
 };
 
@@ -102,7 +102,7 @@ const EXCEL_EN: ExcelText = ExcelText {
     note_not_medical: "This program is not a medical device and is not approved for diagnosis, treatment or clinical decisions. Check a value on the device console before using it.",
     note_unit_dgycm2: "Dose: the dose-area product in DICOM tag (0018,115E) was read as dGy·cm², as the standard defines it, and converted to Gy·m² (× 0.00001). If your device already writes Gy·m², the values in this file are 100,000 times too low: export again with Gy·m² selected.",
     note_unit_gym2: "Dose: the dose-area product in DICOM tag (0018,115E) was read as already being in Gy·m², with no conversion, as chosen by whoever exported. The DICOM standard defines dGy·cm²: if your device follows it, the values in this file are 100,000 times too high.",
-    note_first_image: "Each study shows the dose of its first image that has one, not the sum of its images.",
+    note_values: "Each study shows one DAP for every image that has one, in the order the images were taken. The values are not added up. One exposure stored twice is listed once. An exposure found only in the device's dose report, with no saved image, is not listed.",
     note_entrance: "An entrance dose is not a dose-area product and is not reported.",
 };
 
@@ -153,14 +153,21 @@ impl ExcelLang {
         }
     }
 
-    pub fn note_multiple_doses(self, n: usize) -> String {
-        match self.0 {
-            Lang::It => format!(
-                "Studi le cui immagini riportano dosi diverse (qui ne compare una sola): {n}."
+    /// Says that `studies` have more values than the `shown` in the sheet.
+    pub fn note_first_values(self, shown: usize, studies: usize) -> String {
+        match (self.0, shown) {
+            (Lang::It, 1) => format!(
+                "DOSI NON MOSTRATE: di ogni studio è riportato solo il primo valore DAP. Studi che ne hanno altri: {studies}."
             ),
-            Lang::En => {
-                format!("Studies whose images carry different doses (only one is shown here): {n}.")
-            }
+            (Lang::It, _) => format!(
+                "DOSI NON MOSTRATE: di ogni studio sono riportati solo i primi {shown} valori DAP. Studi che ne hanno altri: {studies}."
+            ),
+            (Lang::En, 1) => format!(
+                "DOSES LEFT OUT: only the first DAP value of each study is shown. Studies with more: {studies}."
+            ),
+            (Lang::En, _) => format!(
+                "DOSES LEFT OUT: only the first {shown} DAP values of each study are shown. Studies with more: {studies}."
+            ),
         }
     }
 
@@ -244,6 +251,12 @@ ui_strings! {
     dap_unit_hint:
         "Unità in cui l'apparecchio scrive il tag (0018,115E). Lo standard DICOM prevede dGy·cm²; alcuni apparecchi scrivono già in Gy·m². Il file Excel è sempre in Gy·m².",
         "Unit in which the device writes tag (0018,115E). The DICOM standard is dGy·cm²; some devices already write Gy·m². The workbook is always in Gy·m².";
+
+    dap_values_label: "Valori DAP per esame:", "DAP values per exam:";
+    dap_values_all: "Tutti i valori", "All values";
+    dap_values_hint:
+        "Quanti valori DAP scrivere per ogni esame, contando dal primo acquisito. Ogni valore ha la sua colonna; non vengono sommati.",
+        "How many DAP values to write for each exam, counting from the first one taken. Each value has its own column; they are not added up.";
 
     export_excel: "Esporta Excel", "Export Excel";
     cancel: "Annulla", "Cancel";
@@ -348,6 +361,9 @@ ui_strings! {
     cli_help_dap_unit:
         "Unità del DAP nei file DICOM: dgycm2 (standard, predefinita) o gym2",
         "Unit of the DAP in the DICOM files: dgycm2 (standard, default) or gym2";
+    cli_help_dap_values:
+        "Quanti valori DAP per studio, dal primo acquisito: un numero o all (tutti, predefinito)",
+        "How many DAP values per study, from the first taken: a number or all (default)";
     cli_help_from:
         "Solo gli studi da questa data, compresa (AAAA-MM o AAAA-MM-GG)",
         "Only studies from this date on, inclusive (YYYY-MM or YYYY-MM-DD)";
@@ -578,13 +594,20 @@ impl UiLang {
         }
     }
 
-    pub fn warn_multi_dose(self, n: usize) -> String {
-        match self.0 {
-            Lang::It => format!(
-                "Studi con dosi diverse tra le immagini: {n}. Viene esportata solo la prima (come lo script originale), non la somma."
+    /// `studies` have more values than the `limit` asked for.
+    pub fn warn_more_values(self, studies: usize, limit: u32) -> String {
+        match (self.0, limit) {
+            (Lang::It, 1) => {
+                format!("Studi con più di un valore DAP: {studies}. Viene esportato solo il primo.")
+            }
+            (Lang::It, _) => format!(
+                "Studi con più di {limit} valori DAP: {studies}. Vengono esportati solo i primi {limit}."
             ),
-            Lang::En => format!(
-                "Studies with different dose values across their images: {n}. Only the first is exported (as the original script does), not the sum."
+            (Lang::En, 1) => format!(
+                "Studies with more than one DAP value: {studies}. Only the first is exported."
+            ),
+            (Lang::En, _) => format!(
+                "Studies with more than {limit} DAP values: {studies}. Only the first {limit} are exported."
             ),
         }
     }

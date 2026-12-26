@@ -1,6 +1,6 @@
 //! Folder walk and study grouping: one record per `StudyInstanceUID`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -36,12 +36,10 @@ pub struct StudyRecord {
     /// Exam type as the original script computes it (Italian).
     pub exam_type: String,
     pub age: Option<AgeGroup>,
-    /// Raw Image and Fluoroscopy Area Dose Product (0018,115E) of the first
-    /// image that has one, in the device's own unit; empty if none does. An
-    /// entrance dose is a different quantity and is never put here.
-    pub dap: String,
-    /// Its images carry different dose-area products; only one is exported.
-    pub multiple_daps: bool,
+    /// Raw Image and Fluoroscopy Area Dose Product (0018,115E) of each image
+    /// that has one, in the device's own unit, in the order the images were
+    /// taken. An entrance dose is a different quantity and is never put here.
+    pub daps: Vec<String>,
     /// No image has a dose-area product, only an entrance dose.
     pub entrance_only: bool,
 }
@@ -65,7 +63,6 @@ pub struct ScanReport {
     pub studies_without_date: usize,
     pub studies_without_type: usize,
     pub files_without_uid: u64,
-    pub multi_dose_studies: usize,
     /// Studies with an entrance dose but no dose-area product.
     pub entrance_only_studies: usize,
     /// Studies whose dose looks wrong when read as dGy·cm².
@@ -92,7 +89,6 @@ impl ScanReport {
             self.studies_without_date > 0,
             self.studies_without_type > 0,
             self.files_without_uid > 0,
-            self.multi_dose_studies > 0,
             self.entrance_only_studies > 0,
             self.suspicious_doses(unit) > 0,
         ]
@@ -127,9 +123,6 @@ impl ScanReport {
         }
         if self.files_without_uid > 0 {
             out.push(ui.warn_no_uid(self.files_without_uid));
-        }
-        if self.multi_dose_studies > 0 {
-            out.push(ui.warn_multi_dose(self.multi_dose_studies));
         }
         if self.entrance_only_studies > 0 {
             out.push(ui.warn_entrance_only(self.entrance_only_studies));
@@ -224,9 +217,64 @@ struct Study {
     date_raw: String,
     age_raw: String,
     exam_type: String,
-    dap: Option<String>,
-    distinct_daps: BTreeSet<String>,
+    doses: Vec<Dose>,
     has_entrance_dose: bool,
+}
+
+/// One image's dose-area product, with what tells its exposure from others.
+struct Dose {
+    /// When it was taken: date, time and instance number. Images that say
+    /// nothing keep the order in which they were found.
+    taken: (String, String, u64),
+    /// Acquisition date and time; empty if the image has no acquisition time.
+    acquired: String,
+    raw: String,
+    value: f64,
+    /// Irradiation Event UID.
+    event: String,
+    /// SOP Instance UID.
+    instance: String,
+}
+
+/// What two images of one exposure have in common. All include the value, so
+/// images that disagree about the dose are always listed separately.
+#[derive(PartialEq, Eq, Hash)]
+enum Exposure {
+    /// The device says they are one irradiation.
+    Event(String, u64),
+    /// Acquired at the same instant: a second rendering of one shot.
+    Instant(String, u64),
+    /// The same image stored twice.
+    Image(String, u64),
+    Unknown(usize),
+}
+
+impl Dose {
+    fn exposure(&self, position: usize) -> Exposure {
+        let value = self.value.to_bits();
+        if !self.event.is_empty() {
+            Exposure::Event(self.event.clone(), value)
+        } else if !self.acquired.is_empty() {
+            Exposure::Instant(self.acquired.clone(), value)
+        } else if !self.instance.is_empty() {
+            Exposure::Image(self.instance.clone(), value)
+        } else {
+            Exposure::Unknown(position)
+        }
+    }
+}
+
+/// The values of a study's exposures, first taken first, each exposure once.
+fn exposure_values(mut doses: Vec<Dose>) -> Vec<String> {
+    // Stable: images that tie keep the order in which they were found.
+    doses.sort_by(|a, b| a.taken.cmp(&b.taken));
+    let mut seen = HashSet::new();
+    doses
+        .into_iter()
+        .enumerate()
+        .filter(|(position, dose)| seen.insert(dose.exposure(*position)))
+        .map(|(_, dose)| dose.raw)
+        .collect()
 }
 
 /// Scan a folder tree and group X-ray files into studies.
@@ -280,21 +328,19 @@ pub fn scan(
         if study.exam_type.is_empty() {
             report.studies_without_type += 1;
         }
-        let entrance_only = study.dap.is_none() && study.has_entrance_dose;
+        let entrance_only = study.doses.is_empty() && study.has_entrance_dose;
         report.entrance_only_studies += usize::from(entrance_only);
-        let dap = study.dap.unwrap_or_default();
-        let suspicious = |unit| usize::from(domain::dose_is_suspicious(&dap, unit));
+        let daps = exposure_values(study.doses);
+        let suspicious =
+            |unit| usize::from(daps.iter().any(|dap| domain::dose_is_suspicious(dap, unit)));
         report.suspicious_as_dgycm2 += suspicious(DapUnit::DGyCm2);
         report.suspicious_as_gym2 += suspicious(DapUnit::GyM2);
-        let multiple_daps = domain::parse_dose(&dap).is_some() && study.distinct_daps.len() > 1;
-        report.multi_dose_studies += usize::from(multiple_daps);
         records.push(StudyRecord {
             date: domain::format_date(&study.date_raw),
             age: domain::parse_age(&study.age_raw).map(AgeGroup::from_age),
             exam_type: study.exam_type,
             sort_date: study.date_raw,
-            dap,
-            multiple_daps,
+            daps,
             entrance_only,
         });
     }
@@ -347,13 +393,29 @@ fn add_file(
         );
     }
 
-    if let Some(dap) = header.value(tags::IMAGE_AND_FLUOROSCOPY_AREA_DOSE_PRODUCT) {
-        // Compared as printed (three digits), whatever the unit turns out to be.
-        let printed = domain::format_dose(dap, DapUnit::GyM2);
-        if !printed.is_empty() {
-            study.distinct_daps.insert(printed);
-        }
-        study.dap.get_or_insert_with(|| dap.to_string());
+    // Text that is not a number has nothing to export.
+    let raw = header.value(tags::IMAGE_AND_FLUOROSCOPY_AREA_DOSE_PRODUCT);
+    if let Some((raw, value)) = raw.and_then(|raw| Some((raw, domain::parse_dose(raw)?))) {
+        let text = |tags: &[dicom_core::Tag]| header.first(tags).unwrap_or("").to_string();
+        let time = text(&[tags::ACQUISITION_TIME]);
+        let acquired = if time.is_empty() {
+            String::new()
+        } else {
+            format!("{} {time}", text(&[tags::ACQUISITION_DATE]))
+        };
+        let number = header.value(tags::INSTANCE_NUMBER);
+        study.doses.push(Dose {
+            taken: (
+                text(&[tags::ACQUISITION_DATE, tags::CONTENT_DATE]),
+                text(&[tags::ACQUISITION_TIME, tags::CONTENT_TIME]),
+                number.and_then(|n| n.parse().ok()).unwrap_or(0),
+            ),
+            acquired,
+            raw: raw.to_string(),
+            value,
+            event: text(&[tags::IRRADIATION_EVENT_UID]),
+            instance: text(&[tags::SOP_INSTANCE_UID]),
+        });
     }
     study.has_entrance_dose |= header
         .first(&[tags::ENTRANCE_DOSE_INM_GY, tags::ENTRANCE_DOSE])

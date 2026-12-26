@@ -20,7 +20,7 @@ use super::theme::{self, ThemeChoice};
 use super::worker::{self, ExportError, Job, JobKind, Message, Picker, Picking};
 use crate::cli::{DEFAULT_OUTPUT, GuiOverrides};
 use crate::debug_dump::DebugDump;
-use crate::domain::{AGE_LABELS, DapUnit};
+use crate::domain::{AGE_LABELS, DapUnit, DapValues};
 use crate::excel::{SaveError, SaveOutcome};
 use crate::i18n::{ExcelLang, Lang, UiLang};
 use crate::platform;
@@ -267,6 +267,11 @@ pub struct App {
     /// How the dose-area products in the scanned files are to be read.
     dap_unit: DapUnit,
     group_by: Period,
+    /// How many DAP values each exam exports. Not remembered between sessions:
+    /// an old limit must never leave doses out unnoticed.
+    dap_values: DapValues,
+    /// The number in the field while every value is exported.
+    dap_first: u32,
     /// Smoke test only: close the window after drawing this many more frames.
     frames_left: Option<u32>,
 }
@@ -287,6 +292,8 @@ impl App {
             excel_lang: ExcelLang(overrides.excel_lang.unwrap_or(settings.excel_lang)),
             dap_unit: overrides.dap_unit.unwrap_or(settings.dap_unit),
             group_by: overrides.group_by.unwrap_or(settings.group_by),
+            dap_values: overrides.dap_values.unwrap_or_default(),
+            dap_first: overrides.dap_values.and_then(DapValues::limit).unwrap_or(1),
             settings,
             source: PathField::default(),
             output,
@@ -342,6 +349,10 @@ impl App {
 
     pub fn group_by(&self) -> Period {
         self.group_by
+    }
+
+    pub fn dap_values(&self) -> DapValues {
+        self.dap_values
     }
 
     pub fn theme_choice(&self) -> ThemeChoice {
@@ -496,9 +507,12 @@ impl App {
         self.job = Some(worker::spawn_export(
             records,
             selection,
-            self.excel_lang,
-            self.dap_unit,
-            self.group_by,
+            worker::ExportOptions {
+                excel: self.excel_lang,
+                unit: self.dap_unit,
+                values: self.dap_values,
+                period: self.group_by,
+            },
             target,
             ctx.clone(),
         ));
@@ -843,6 +857,7 @@ impl App {
                 if unit != self.dap_unit {
                     self.set_dap_unit(unit);
                 }
+                self.values_row(ui);
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.debug_enabled, t.debug())
                         .on_hover_text(t.debug_hint());
@@ -896,6 +911,43 @@ impl App {
         }
         if scanned.undated > 0 {
             let line = format!("⚠  {}", t.undated_left_out(scanned.undated));
+            ui.add(Label::new(RichText::new(line).color(color)).wrap());
+        }
+    }
+
+    /// How many of each exam's DAP values to export, and what that leaves out.
+    fn values_row(&mut self, ui: &mut Ui) {
+        let t = self.ui_lang;
+        let mut all = self.dap_values == DapValues::All;
+        ui.horizontal_wrapped(|ui| {
+            let label = ui
+                .label(t.dap_values_label())
+                .on_hover_text(t.dap_values_hint());
+            ui.checkbox(&mut all, t.dap_values_all())
+                .on_hover_text(t.dap_values_hint());
+            ui.add_enabled(!all, DragValue::new(&mut self.dap_first).range(1..=999))
+                .labelled_by(label.id)
+                .on_hover_text(t.dap_values_hint());
+        });
+        self.dap_values = if all {
+            DapValues::All
+        } else {
+            DapValues::First(self.dap_first)
+        };
+        let Some(limit) = self.dap_values.limit() else {
+            return;
+        };
+        let cut = self.scanned.as_ref().map_or(0, |scanned| {
+            let records = scanned.records();
+            let values = self.dap_values;
+            records
+                .iter()
+                .filter(|r| values.shown(r.daps.len()) < r.daps.len())
+                .count()
+        });
+        if cut > 0 {
+            let (color, _) = theme::palette(ui.ctx().theme()).warning;
+            let line = format!("⚠  {}", t.warn_more_values(cut, limit));
             ui.add(Label::new(RichText::new(line).color(color)).wrap());
         }
     }

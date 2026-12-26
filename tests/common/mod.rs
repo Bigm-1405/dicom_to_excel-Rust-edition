@@ -29,6 +29,12 @@ pub struct Image<'a> {
     /// Entrance Dose in mGy, which is not a dose-area product.
     pub entrance: &'a str,
     pub syntax: &'a str,
+    /// Acquisition Time, on the study date.
+    pub time: &'a str,
+    pub instance_number: &'a str,
+    pub sop_instance: &'a str,
+    /// Irradiation Event UID.
+    pub event: &'a str,
 }
 
 impl Default for Image<'_> {
@@ -42,6 +48,10 @@ impl Default for Image<'_> {
             dose: "1.5",
             entrance: "",
             syntax: EXPLICIT_LE,
+            time: "",
+            instance_number: "",
+            sop_instance: "",
+            event: "",
         }
     }
 }
@@ -57,6 +67,18 @@ pub fn write_image(path: &Path, image: &Image) {
     const SOP_CLASS: &str = "1.2.840.10008.5.1.4.1.1.1.1";
     let mut object = InMemDicomObject::new_empty();
     put(&mut object, Tag(0x0008, 0x0016), VR::UI, SOP_CLASS);
+    put(&mut object, Tag(0x0008, 0x0018), VR::UI, image.sop_instance);
+    if !image.time.is_empty() {
+        put(&mut object, Tag(0x0008, 0x0022), VR::DA, image.date);
+    }
+    put(&mut object, Tag(0x0008, 0x0032), VR::TM, image.time);
+    put(&mut object, Tag(0x0008, 0x3010), VR::UI, image.event);
+    put(
+        &mut object,
+        Tag(0x0020, 0x0013),
+        VR::IS,
+        image.instance_number,
+    );
     put(&mut object, Tag(0x0008, 0x0020), VR::DA, image.date);
     put(&mut object, Tag(0x0008, 0x0060), VR::CS, image.modality);
     put(&mut object, Tag(0x0008, 0x103E), VR::LO, image.description);
@@ -96,8 +118,8 @@ pub fn sample_tree(root: &Path) {
             description: "KNEE LAT",
             age: "008Y",
             dose: "0.5",
-            entrance: "",
             syntax: IMPLICIT_LE,
+            ..chest
         },
     );
     write_image(

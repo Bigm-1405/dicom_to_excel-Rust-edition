@@ -12,7 +12,7 @@ use crate::domain::{self, DapUnit, printable};
 use crate::i18n::UiLang;
 use crate::scan::{Cancelled, walk_files};
 
-const SHOWN_TAGS: [(Tag, &str); 16] = [
+const SHOWN_TAGS: [(Tag, &str); 18] = [
     (tags::SOP_CLASS_UID, "SOPClassUID"),
     (tags::MODALITY, "Modality"),
     (tags::STUDY_DATE, "StudyDate"),
@@ -37,6 +37,9 @@ const SHOWN_TAGS: [(Tag, &str); 16] = [
         tags::IMAGE_AND_FLUOROSCOPY_AREA_DOSE_PRODUCT,
         "ImageAreaDoseProduct (raw dGy·cm²)",
     ),
+    // What puts the dose columns in order.
+    (tags::ACQUISITION_TIME, "AcquisitionTime"),
+    (tags::INSTANCE_NUMBER, "InstanceNumber"),
     (tags::ENTRANCE_DOSE_INM_GY, "EntranceDoseInmGy"),
     (tags::ENTRANCE_DOSE, "EntranceDose"),
     (tags::STUDY_INSTANCE_UID, "StudyInstanceUID"),

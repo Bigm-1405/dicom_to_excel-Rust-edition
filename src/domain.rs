@@ -46,6 +46,49 @@ impl DapUnit {
     }
 }
 
+/// How many dose-area products each exam shows, counted from the first one
+/// taken. Each image has its own; they are never added up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DapValues {
+    #[default]
+    All,
+    /// Only this many; at least one.
+    First(u32),
+}
+
+impl DapValues {
+    /// How many of `found` values are shown.
+    pub fn shown(self, found: usize) -> usize {
+        match self {
+            DapValues::All => found,
+            DapValues::First(n) => found.min(n.max(1) as usize),
+        }
+    }
+
+    /// The limit, if it is a number.
+    pub fn limit(self) -> Option<u32> {
+        match self {
+            DapValues::All => None,
+            DapValues::First(n) => Some(n.max(1)),
+        }
+    }
+}
+
+/// `all`, or a number from 1.
+impl std::str::FromStr for DapValues {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if text.eq_ignore_ascii_case("all") {
+            return Ok(DapValues::All);
+        }
+        match text.parse() {
+            Ok(n) if n >= 1 => Ok(DapValues::First(n)),
+            _ => Err("expected a number from 1, or all"),
+        }
+    }
+}
+
 pub const AGE_LABELS: [&str; 4] = ["0 - 1", "1 - 16", "16 - 60", "> 60"];
 
 /// English → Italian body parts, in the original script's order.
@@ -568,5 +611,20 @@ mod tests {
         assert!(dose_is_suspicious("0.000999", DGyCm2));
         assert!(!dose_is_suspicious("0.00999", GyM2));
         assert!(dose_is_suspicious("0.01", GyM2));
+    }
+
+    #[test]
+    fn a_dap_limit_is_all_or_a_number_from_one() {
+        assert_eq!("all".parse(), Ok(DapValues::All));
+        assert_eq!("All".parse(), Ok(DapValues::All));
+        assert_eq!("1".parse(), Ok(DapValues::First(1)));
+        assert_eq!("12".parse(), Ok(DapValues::First(12)));
+        for bad in ["", "0", "-1", "1.5", "one", "4294967296"] {
+            assert!(bad.parse::<DapValues>().is_err(), "{bad:?}");
+        }
+        assert_eq!(DapValues::All.shown(7), 7);
+        assert_eq!(DapValues::First(3).shown(7), 3);
+        assert_eq!(DapValues::First(9).shown(7), 7);
+        assert_eq!(DapValues::default(), DapValues::All);
     }
 }

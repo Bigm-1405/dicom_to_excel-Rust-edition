@@ -226,6 +226,268 @@ fn dose_column(sheets: &[(String, Vec<Vec<String>>)]) -> Vec<String> {
     sheets[0].1[2..].iter().map(|row| row[6].clone()).collect()
 }
 
+/// Every dose cell of each archive row, the empty ones at the end dropped.
+fn dose_rows(sheets: &[(String, Vec<Vec<String>>)]) -> Vec<Vec<String>> {
+    sheets[0].1[2..]
+        .iter()
+        .map(|row| {
+            let mut doses = row[6..].to_vec();
+            while doses.last().is_some_and(String::is_empty) {
+                doses.pop();
+            }
+            doses
+        })
+        .collect()
+}
+
+/// `n` as the sheet writes a dose of `n` dGy·cm².
+fn gy(n: u32) -> String {
+    format!("{n}.00e-05 Gy.m2")
+}
+
+/// One study per list; each image is (file name, acquisition time, dose).
+fn studies(root: &Path, studies: &[&[(&str, &str, &str)]]) {
+    for (study, images) in studies.iter().enumerate() {
+        for (name, time, dose) in *images {
+            common::write_image(
+                &root.join(format!("{study}/{name}")),
+                &common::Image {
+                    study_uid: &format!("1.2.826.0.7.{study}"),
+                    date: &format!("2024030{}", study + 1),
+                    time,
+                    dose,
+                    ..common::Image::default()
+                },
+            );
+        }
+    }
+}
+
+#[test]
+fn every_value_has_its_own_column_in_the_order_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    studies(
+        &dir.path().join("in"),
+        &[
+            // The file names say the opposite order to the times.
+            &[
+                ("a", "100300", "3"),
+                ("b", "100100", "1"),
+                ("c", "100200", "2"),
+            ],
+            &[("a", "090000", "4")],
+            &[("a", "090000", "")],
+        ],
+    );
+    let output = run_in(dir.path(), &[&"in", &"-o", &"out.xlsx"]);
+    assert_ok(&output);
+    let sheets = workbook(&dir.path().join("out.xlsx"));
+    assert_eq!(
+        dose_rows(&sheets),
+        [vec![gy(1), gy(2), gy(3)], vec![gy(4)], vec![]]
+    );
+    let archive = &sheets[0].1;
+    assert_eq!(archive[0][6], "DOSE DAP (vedi Note)");
+    assert_eq!(&archive[1][6..], ["Gy·m² 1", "Gy·m² 2", "Gy·m² 3"]);
+    // Nothing was left out, so nothing says so.
+    assert!(!notes(&sheets).contains("NON MOSTRATE"), "{sheets:?}");
+}
+
+/// The instance number orders images that carry no time.
+#[test]
+fn without_times_the_instance_number_gives_the_order() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, number, dose) in [("a", "10", "3"), ("b", "9", "2"), ("c", "1", "1")] {
+        common::write_image(
+            &dir.path().join("in").join(name),
+            &common::Image {
+                instance_number: number,
+                dose,
+                ..common::Image::default()
+            },
+        );
+    }
+    let output = run_in(dir.path(), &[&"in", &"-o", &"out.xlsx"]);
+    assert_ok(&output);
+    let sheets = workbook(&dir.path().join("out.xlsx"));
+    assert_eq!(dose_rows(&sheets), [[gy(1), gy(2), gy(3)]]);
+}
+
+#[test]
+fn one_exposure_is_listed_once() {
+    // (file, time, dose, SOP instance, irradiation event); each case is a study.
+    type Case = [(
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+    )];
+    let cases: [(&Case, Vec<String>); 7] = [
+        // The same image copied to two places.
+        (
+            &[("a", "", "1", "1.9.1", ""), ("b/a", "", "1", "1.9.1", "")],
+            vec![gy(1)],
+        ),
+        // A second rendering of one shot.
+        (
+            &[
+                ("a", "101500", "2", "1.9.2", ""),
+                ("b", "101500", "2", "1.9.3", ""),
+            ],
+            vec![gy(2)],
+        ),
+        // One shot the device marks as one irradiation, however it is timed.
+        (
+            &[
+                ("a", "101500", "3", "", "1.8.1"),
+                ("b", "101900", "3", "", "1.8.1"),
+            ],
+            vec![gy(3)],
+        ),
+        // Equal doses of different shots are each listed.
+        (
+            &[
+                ("a", "101500", "4", "1.9.4", ""),
+                ("b", "101600", "4", "1.9.5", ""),
+            ],
+            vec![gy(4), gy(4)],
+        ),
+        // Different doses are never merged, whatever else they share.
+        (
+            &[("a", "101500", "5", "", ""), ("b", "101500", "6", "", "")],
+            vec![gy(5), gy(6)],
+        ),
+        (
+            &[
+                ("a", "101500", "7", "", "1.8.2"),
+                ("b", "101500", "8", "", "1.8.2"),
+            ],
+            vec![gy(7), gy(8)],
+        ),
+        // Nothing tells these two apart, so both are kept.
+        (
+            &[("a", "", "9", "", ""), ("b", "", "9", "", "")],
+            vec![gy(9), gy(9)],
+        ),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    for (study, (images, _)) in cases.iter().enumerate() {
+        for (name, time, dose, sop_instance, event) in *images {
+            common::write_image(
+                &dir.path().join(format!("in/{study}/{name}")),
+                &common::Image {
+                    study_uid: &format!("1.2.826.0.8.{study}"),
+                    date: &format!("2024030{}", study + 1),
+                    time,
+                    dose,
+                    sop_instance,
+                    event,
+                    ..common::Image::default()
+                },
+            );
+        }
+    }
+    let output = run_in(dir.path(), &[&"in", &"-o", &"out.xlsx"]);
+    assert_ok(&output);
+    let sheets = workbook(&dir.path().join("out.xlsx"));
+    let expected: Vec<_> = cases.iter().map(|(_, doses)| doses.clone()).collect();
+    assert_eq!(dose_rows(&sheets), expected);
+}
+
+#[test]
+fn a_limit_keeps_the_first_values_and_says_what_it_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    studies(
+        &dir.path().join("in"),
+        &[
+            &[
+                ("a", "100100", "1"),
+                ("b", "100200", "2"),
+                ("c", "100300", "3"),
+            ],
+            &[("a", "090000", "4")],
+        ],
+    );
+    let target = dir.path().join("out.xlsx");
+    let export = |limit: &str| {
+        let output = run_in(
+            dir.path(),
+            &[
+                &"in",
+                &"-o",
+                &target,
+                &"--dap-values",
+                &limit,
+                &"--ui-lang=en",
+                &"--excel-lang=en",
+            ],
+        );
+        assert_ok(&output);
+        (workbook(&target), text(&output.stderr))
+    };
+
+    for everything in ["all", "ALL", "3", "50"] {
+        let (sheets, stderr) = export(everything);
+        assert_eq!(
+            dose_rows(&sheets),
+            [vec![gy(1), gy(2), gy(3)], vec![gy(4)]],
+            "{everything}"
+        );
+        assert_eq!(sheets[0].1[1].len(), 9, "{everything}: no empty columns");
+        assert!(!notes(&sheets).contains("LEFT OUT"), "{everything}");
+        assert!(!stderr.contains("more than"), "{everything}: {stderr}");
+    }
+
+    let (sheets, stderr) = export("2");
+    assert_eq!(dose_rows(&sheets), [vec![gy(1), gy(2)], vec![gy(4)]]);
+    assert_eq!(&sheets[0].1[1][6..], ["Gy·m² 1", "Gy·m² 2"]);
+    assert_eq!(
+        sheets[2].1[1][0],
+        "DOSES LEFT OUT: only the first 2 DAP values of each study are shown. Studies with more: 1."
+    );
+    assert_eq!(fill_in(&target, 3, "A2").as_deref(), Some("FFFFE699"));
+    assert!(
+        stderr.contains("more than 2 DAP values: 1. Only the first 2"),
+        "{stderr}"
+    );
+
+    let (sheets, stderr) = export("1");
+    assert_eq!(dose_rows(&sheets), [vec![gy(1)], vec![gy(4)]]);
+    // One value per study looks like the original sheet.
+    assert_eq!(sheets[0].1[0][6], "DAP DOSE (see Notes)");
+    assert_eq!(&sheets[0].1[1][6..], ["Gy·m²"]);
+    assert!(sheets[2].1[1][0].contains("only the first DAP value of each study"));
+    assert!(stderr.contains("more than one DAP value: 1."), "{stderr}");
+
+    for bad in ["0", "-1", "two", ""] {
+        let output = run_in(dir.path(), &[&"in", &"--dap-values", &bad]);
+        assert_eq!(output.status.code(), Some(2), "{bad:?}");
+    }
+    let help = run_in(dir.path(), &[&"--help"]);
+    assert!(text(&help.stdout).contains("--dap-values <N|all>"));
+}
+
+/// Each value is judged on its own.
+#[test]
+fn only_the_implausible_values_are_highlighted() {
+    let dir = tempfile::tempdir().unwrap();
+    studies(
+        &dir.path().join("in"),
+        &[&[
+            ("a", "100100", "1"),
+            ("b", "100200", "0"),
+            ("c", "100300", "3"),
+        ]],
+    );
+    let output = run_in(dir.path(), &[&"in", &"-o", &"out.xlsx", &"--excel-lang=en"]);
+    assert_ok(&output);
+    let target = dir.path().join("out.xlsx");
+    let fills = ["G3", "H3", "I3"].map(|cell| fill_of(&target, cell));
+    assert_eq!(fills, [None, Some("FFFFE699".to_string()), None]);
+    assert!(notes(&workbook(&target)).contains("to be checked: 1."));
+}
+
 /// The unit is what the user says, never a guess from the size of the number.
 #[test]
 fn the_dap_unit_decides_the_dose() {
@@ -325,6 +587,7 @@ fn an_entrance_dose_is_never_put_in_the_dap_column() {
     assert_ok(&output);
     let sheets = workbook(&dir.path().join("Archivio_Esami_RX.xlsx"));
     assert_eq!(dose_column(&sheets), ["", "2.00e-05 Gy.m2"]);
+    assert_eq!(dose_rows(&sheets)[1], ["2.00e-05 Gy.m2", "3.00e-05 Gy.m2"]);
     let stderr = text(&output.stderr);
     assert!(
         stderr.contains("Studies with only an entrance dose: 1."),
@@ -332,7 +595,6 @@ fn an_entrance_dose_is_never_put_in_the_dap_column() {
     );
     let notes = notes(&sheets);
     assert!(notes.contains("left without a dose: 1."), "{notes}");
-    assert!(notes.contains("only one is shown here): 1."), "{notes}");
     assert!(!notes.contains("highlighted"), "{notes}");
 }
 

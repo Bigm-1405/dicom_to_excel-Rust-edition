@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 use clap::{ArgAction, CommandFactory, FromArgMatches, Parser};
 
 use crate::debug_dump::debug_dump;
-use crate::domain::{AGE_LABELS, DapUnit, printable};
+use crate::domain::{AGE_LABELS, DapUnit, DapValues, printable};
 use crate::excel::{SaveError, SaveOutcome, build_workbook, save_workbook};
 use crate::i18n::{ExcelLang, Lang, UiLang};
 use crate::licenses;
@@ -74,6 +74,9 @@ pub struct Cli {
     #[arg(long, value_name = "dgycm2|gym2", value_enum, ignore_case = true)]
     pub dap_unit: Option<DapUnit>,
 
+    #[arg(long, value_name = "N|all", value_parser = <DapValues as std::str::FromStr>::from_str)]
+    pub dap_values: Option<DapValues>,
+
     #[arg(long, value_name = "day|month", value_enum, ignore_case = true)]
     pub group_by: Option<Period>,
 
@@ -102,6 +105,7 @@ pub struct GuiOverrides {
     pub ui_lang: Option<Lang>,
     pub excel_lang: Option<Lang>,
     pub dap_unit: Option<DapUnit>,
+    pub dap_values: Option<DapValues>,
     pub group_by: Option<Period>,
     pub folder: Option<PathBuf>,
 }
@@ -160,6 +164,7 @@ pub fn command(ui: UiLang) -> clap::Command {
         .mut_arg("dap_unit", |a| {
             a.help(ui.cli_help_dap_unit()).hide_possible_values(true)
         })
+        .mut_arg("dap_values", |a| a.help(ui.cli_help_dap_values()))
         .mut_arg("group_by", |a| {
             a.help(ui.cli_help_group_by()).hide_possible_values(true)
         })
@@ -205,6 +210,7 @@ pub fn parse(args: Vec<OsString>) -> Launch {
             ui_lang: cli.ui_lang,
             excel_lang: cli.excel_lang,
             dap_unit: cli.dap_unit,
+            dap_values: cli.dap_values,
             group_by: cli.group_by,
             folder: cli.folder,
         }),
@@ -490,6 +496,7 @@ pub fn run(cli: Cli) -> ExitCode {
     let ui = UiLang(cli.ui_lang.unwrap_or_default());
     let excel = ExcelLang(cli.excel_lang.unwrap_or_default());
     let unit = cli.dap_unit.unwrap_or_default();
+    let values = cli.dap_values.unwrap_or_default();
     let period = cli.group_by.unwrap_or_default();
 
     let Some(folder) = cli.folder else {
@@ -571,9 +578,18 @@ pub fn run(cli: Cli) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    if let Some(limit) = values.limit() {
+        let cut = records
+            .iter()
+            .filter(|r| values.shown(r.daps.len()) < r.daps.len())
+            .count();
+        if cut > 0 {
+            complain!("⚠️  {}", ui.warn_more_values(cut, limit));
+        }
+    }
     say!("    {}", ui.cli_dap_unit(unit));
     say!("📊  {}", ui.cli_building());
-    let bytes = match build_workbook(&records, excel, unit, period, &selection) {
+    let bytes = match build_workbook(&records, excel, unit, values, period, &selection) {
         Ok(bytes) => bytes,
         Err(e) => {
             complain!("❌  {}", ui.error(&e.to_string()));

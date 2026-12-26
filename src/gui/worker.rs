@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::Context;
 
 use crate::debug_dump::{DebugDump, debug_dump};
-use crate::domain::DapUnit;
+use crate::domain::{DapUnit, DapValues};
 use crate::excel::{SaveError, SaveOutcome, build_workbook, save_workbook};
 use crate::i18n::ExcelLang;
 use crate::scan::{Cancelled, ScanProgress, ScanResult, StudyRecord, scan};
@@ -85,20 +85,33 @@ pub fn spawn_scan(root: PathBuf, debug_count: Option<u32>, ctx: Context) -> Job 
     }
 }
 
+/// What the window's choices make of the workbook.
+#[derive(Debug, Clone, Copy)]
+pub struct ExportOptions {
+    pub excel: ExcelLang,
+    pub unit: DapUnit,
+    pub values: DapValues,
+    pub period: Period,
+}
+
 /// Build the workbook and write it, falling back to another name if locked.
 pub fn spawn_export(
     records: Vec<StudyRecord>,
     selection: Selection,
-    excel: ExcelLang,
-    unit: DapUnit,
-    period: Period,
+    options: ExportOptions,
     target: PathBuf,
     ctx: Context,
 ) -> Job {
     let (tx, rx) = channel();
     thread::spawn(move || {
         let refs: Vec<&StudyRecord> = records.iter().collect();
-        let outcome = build_workbook(&refs, excel, unit, period, &selection)
+        let ExportOptions {
+            excel,
+            unit,
+            values,
+            period,
+        } = options;
+        let outcome = build_workbook(&refs, excel, unit, values, period, &selection)
             .map_err(|e| ExportError::Build(e.to_string()))
             .and_then(|bytes| save_workbook(&bytes, &target).map_err(ExportError::Save));
         let rows = refs.len();

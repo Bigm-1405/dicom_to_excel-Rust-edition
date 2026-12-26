@@ -234,7 +234,7 @@ fn a_truncated_file_keeps_the_values_before_the_cut() {
     assert_eq!(result.report.truncated_files, 1);
     assert_eq!(result.records.len(), 1);
     assert_eq!(result.records[0].date, "15/01/2023");
-    assert_eq!(result.records[0].dap, "1.5");
+    assert_eq!(result.records[0].daps, ["1.5"]);
 }
 
 #[test]
