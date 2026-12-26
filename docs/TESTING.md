@@ -51,10 +51,12 @@ its graphics adapter, the run fails and says so.
 
 `tools/parity_check.py` generates random archives, runs the original Python
 script and this program on them, and compares the workbooks cell by cell, by
-month (the original has no other grouping). The dose column differs on purpose
-(chosen unit, no entrance dose, highlighting), and so does the month of a date
-written `YYYY.MM.DD`; the tool applies the same rules to the original before
-comparing. Every third archive is read with `--dap-unit gym2`.
+month (the original has no other grouping). The dose columns differ on purpose:
+one per exposure, plus values that only a dose report has. The tool works those
+out itself from the generated files (images that share times and exposure ids,
+files stored twice, reports written by pydicom) and puts them in the original's
+workbook before comparing. The month of a date written `YYYY.MM.DD` differs too.
+Every third archive is read with `--dap-unit gym2`.
 
 ```bash
 pip install "pydicom>=2.4,<3" "pandas>=2,<3" "openpyxl>=3.1,<4"

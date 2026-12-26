@@ -551,6 +551,11 @@ pub fn run(cli: Cli) -> ExitCode {
             report.elapsed.as_secs_f64()
         )
     );
+    if report.dose_reports > 0 {
+        let added = report.from_reports(unit);
+        let line = ui.dose_reports(report.dose_reports, added, report.report_only_studies);
+        say!("  {line}\n");
+    }
     print_warnings(&report.warnings(ui, unit));
 
     if result.records.is_empty() {
@@ -581,7 +586,7 @@ pub fn run(cli: Cli) -> ExitCode {
     if let Some(limit) = values.limit() {
         let cut = records
             .iter()
-            .filter(|r| values.shown(r.daps.len()) < r.daps.len())
+            .filter(|r| values.shown(r.daps(unit).len()) < r.daps(unit).len())
             .count();
         if cut > 0 {
             complain!("⚠️  {}", ui.warn_more_values(cut, limit));

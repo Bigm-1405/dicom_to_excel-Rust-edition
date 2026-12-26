@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::domain::DapUnit;
+use crate::scan::FromReports;
 
 /// A supported language. Italian is the default everywhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, clap::ValueEnum)]
@@ -81,7 +82,7 @@ const EXCEL_IT: ExcelText = ExcelText {
     note_not_medical: "Questo programma non è un dispositivo medico e non è approvato per diagnosi, trattamenti o decisioni cliniche. Prima di usare un valore, controllarlo sulla console dell'apparecchio.",
     note_unit_dgycm2: "Dose: il prodotto dose-area del tag DICOM (0018,115E) è stato letto in dGy·cm², come previsto dallo standard, e convertito in Gy·m² (× 0,00001). Se l'apparecchio scrive già in Gy·m², i valori di questo file sono 100 000 volte troppo bassi: esportare di nuovo scegliendo Gy·m².",
     note_unit_gym2: "Dose: il prodotto dose-area del tag DICOM (0018,115E) è stato letto come già espresso in Gy·m², senza conversione, per scelta di chi ha esportato. Lo standard DICOM prevede dGy·cm²: se l'apparecchio segue lo standard, i valori di questo file sono 100 000 volte troppo alti.",
-    note_values: "Per ogni studio è riportato un DAP per ogni immagine che ne contiene uno, nell'ordine in cui le immagini sono state acquisite. I valori non vengono sommati. La stessa esposizione salvata due volte compare una sola volta. Un'esposizione presente solo nel report di dose dell'apparecchio, senza immagine salvata, non compare.",
+    note_values: "Per ogni studio è riportato un DAP per ogni immagine che ne contiene uno, nell'ordine in cui le immagini sono state acquisite. I valori non vengono sommati. La stessa esposizione salvata due volte compare una sola volta. Compaiono anche i valori presenti solo nel report di dose dell'apparecchio, senza immagine salvata. I totali per esame indicati nel report non sono riportati.",
     note_entrance: "La dose di ingresso (Entrance Dose) non è un prodotto dose-area e non è riportata.",
 };
 
@@ -102,7 +103,7 @@ const EXCEL_EN: ExcelText = ExcelText {
     note_not_medical: "This program is not a medical device and is not approved for diagnosis, treatment or clinical decisions. Check a value on the device console before using it.",
     note_unit_dgycm2: "Dose: the dose-area product in DICOM tag (0018,115E) was read as dGy·cm², as the standard defines it, and converted to Gy·m² (× 0.00001). If your device already writes Gy·m², the values in this file are 100,000 times too low: export again with Gy·m² selected.",
     note_unit_gym2: "Dose: the dose-area product in DICOM tag (0018,115E) was read as already being in Gy·m², with no conversion, as chosen by whoever exported. The DICOM standard defines dGy·cm²: if your device follows it, the values in this file are 100,000 times too high.",
-    note_values: "Each study shows one DAP for every image that has one, in the order the images were taken. The values are not added up. One exposure stored twice is listed once. An exposure found only in the device's dose report, with no saved image, is not listed.",
+    note_values: "Each study shows one DAP for every image that has one, in the order the images were taken. The values are not added up. One exposure stored twice is listed once. Values that only the device's dose report has, with no saved image, are listed too. The exam totals a report states are not.",
     note_entrance: "An entrance dose is not a dose-area product and is not reported.",
 };
 
@@ -167,6 +168,28 @@ impl ExcelLang {
             ),
             (Lang::En, _) => format!(
                 "DOSES LEFT OUT: only the first {shown} DAP values of each study are shown. Studies with more: {studies}."
+            ),
+        }
+    }
+
+    pub fn note_from_reports(self, values: usize, studies: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Valori presi dai report di dose, senza immagine salvata: {values} (esami: {studies})."
+            ),
+            Lang::En => format!(
+                "Values taken from dose reports, with no saved image: {values} (exams: {studies})."
+            ),
+        }
+    }
+
+    pub fn note_report_only(self, n: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Esami senza alcuna immagine salvata, riportati dal solo report di dose: {n}."
+            ),
+            Lang::En => format!(
+                "Exams with no saved image at all, listed from their dose report alone: {n}."
             ),
         }
     }
@@ -445,6 +468,19 @@ impl UiLang {
             ),
             Lang::En => format!(
                 "Scan done: {files} files | {studies} studies | {skipped} non-X-ray files skipped | {secs:.1}s"
+            ),
+        }
+    }
+
+    /// What the dose reports of a scan added.
+    pub fn dose_reports(self, files: u64, added: FromReports, report_only: usize) -> String {
+        let FromReports { values, studies } = added;
+        match self.0 {
+            Lang::It => format!(
+                "Report di dose letti: {files} | valori senza immagine salvata: {values} (esami: {studies}) | esami senza alcuna immagine: {report_only}"
+            ),
+            Lang::En => format!(
+                "Dose reports read: {files} | values with no saved image: {values} (exams: {studies}) | exams with no image at all: {report_only}"
             ),
         }
     }

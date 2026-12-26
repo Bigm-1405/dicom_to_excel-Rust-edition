@@ -99,8 +99,28 @@ fn unreadable(error: impl std::fmt::Display) -> ReadError {
     ReadError::Unreadable(error.to_string())
 }
 
+/// What reads the elements of a data set.
+pub(crate) trait Visitor {
+    /// Take the next token; `false` ends the reading.
+    fn token(&mut self, token: DataToken) -> bool;
+    /// Whether anything is collected yet. A file that is cut short is then
+    /// still of use.
+    fn has_values(&self) -> bool;
+}
+
 /// Read the wanted header values of one file.
 pub fn read_header(path: &Path) -> Result<DicomHeader, ReadError> {
+    let mut collector = HeaderCollector::default();
+    let truncated = read_data_set(path, &mut collector)?;
+    Ok(DicomHeader {
+        truncated,
+        ..collector.header
+    })
+}
+
+/// Feed the data set of one DICOM file to `visitor`. Returns whether the file
+/// ends early.
+pub(crate) fn read_data_set(path: &Path, visitor: &mut dyn Visitor) -> Result<bool, ReadError> {
     let mut file = File::open(path).map_err(unreadable)?;
     let file_len = file.metadata().map_err(unreadable)?.len();
 
@@ -116,24 +136,37 @@ pub fn read_header(path: &Path) -> Result<DicomHeader, ReadError> {
 
     // A malformed file must never take the whole scan down.
     catch_unwind(AssertUnwindSafe(|| {
-        parse_after_magic(BufReader::new(file), file_len)
+        parse_after_magic(BufReader::new(file), file_len, visitor)
     }))
     .unwrap_or_else(|_| Err(ReadError::Unreadable("parser panicked".to_string())))
 }
 
-fn parse_after_magic(mut reader: BufReader<File>, file_len: u64) -> Result<DicomHeader, ReadError> {
+fn parse_after_magic(
+    mut reader: BufReader<File>,
+    file_len: u64,
+    visitor: &mut dyn Visitor,
+) -> Result<bool, ReadError> {
     let syntax = read_meta_group(&mut reader).map_err(unreadable)?;
     match syntax.as_deref() {
-        Some("1.2.840.10008.1.2.2") => {
-            collect(reader, &entries::EXPLICIT_VR_BIG_ENDIAN.erased(), file_len)
-        }
-        Some("1.2.840.10008.1.2.1.99") => collect_little_endian(
+        Some("1.2.840.10008.1.2.2") => walk(
+            reader,
+            &entries::EXPLICIT_VR_BIG_ENDIAN.erased(),
+            file_len,
+            visitor,
+        ),
+        Some("1.2.840.10008.1.2.1.99") => walk_little_endian(
             BufReader::new(DeflateDecoder::new(reader).take(MAX_INFLATED_STREAM)),
             false,
             MAX_INFLATED_VALUE,
+            visitor,
         ),
         // Compressed and private syntaxes encode the data set as explicit VR.
-        declared => collect_little_endian(reader, declared == Some("1.2.840.10008.1.2"), file_len),
+        declared => walk_little_endian(
+            reader,
+            declared == Some("1.2.840.10008.1.2"),
+            file_len,
+            visitor,
+        ),
     }
 }
 
@@ -141,11 +174,12 @@ fn parse_after_magic(mut reader: BufReader<File>, file_len: u64) -> Result<Dicom
 /// bytes after the first tag look like a VR code, whatever was declared. (The
 /// dictionary-based guess of dicom-rs misreads explicit files whose first
 /// element is written as `UN`.)
-fn collect_little_endian<R: Read>(
+fn walk_little_endian<R: Read>(
     mut source: R,
     declared_implicit: bool,
     max_value: u64,
-) -> Result<DicomHeader, ReadError> {
+    visitor: &mut dyn Visitor,
+) -> Result<bool, ReadError> {
     let mut head = Vec::with_capacity(6);
     source
         .by_ref()
@@ -161,7 +195,12 @@ fn collect_little_endian<R: Read>(
     } else {
         entries::EXPLICIT_VR_LITTLE_ENDIAN.erased()
     };
-    collect(io::Cursor::new(head).chain(source), &syntax, max_value)
+    walk(
+        io::Cursor::new(head).chain(source),
+        &syntax,
+        max_value,
+        visitor,
+    )
 }
 
 /// Walk group 0002 (always explicit VR little endian) and return the
@@ -237,63 +276,85 @@ fn is_truncation(error: &(dyn std::error::Error + 'static)) -> bool {
         .any(|e| e.kind() == io::ErrorKind::UnexpectedEof)
 }
 
-/// Pull root-level wanted values out of the data set token stream.
-fn collect<R: Read>(
+/// Give each token of the data set to `visitor`. Returns whether the data ends
+/// early.
+fn walk<R: Read>(
     source: R,
     syntax: &TransferSyntax,
     max_value: u64,
-) -> Result<DicomHeader, ReadError> {
+    visitor: &mut dyn Visitor,
+) -> Result<bool, ReadError> {
     let reader =
         DataSetReader::new_with_ts_options(source, syntax, DataSetReaderOptions::default())
             .map_err(unreadable)?;
-
-    let mut header = DicomHeader::default();
-    let mut depth = 0u32;
-    let mut pending: Option<Tag> = None;
 
     for token in reader {
         let token = match token {
             Ok(token) => token,
             // As pydicom does, keep what a truncated file still holds. The
             // half-read value is dropped, unlike pydicom: it would be wrong.
-            Err(error) if is_truncation(&error) && !header.values.is_empty() => {
-                header.truncated = true;
-                break;
-            }
+            Err(error) if is_truncation(&error) && visitor.has_values() => return Ok(true),
             Err(error) => return Err(unreadable(error)),
         };
+        let declared = match &token {
+            DataToken::ElementHeader(element) => Some((element.tag, element.len)),
+            _ => None,
+        };
+        if !visitor.token(token) {
+            break;
+        }
+        // Checked before the value is read, and so before it is allocated.
+        if let Some((tag, length)) = declared
+            && exceeds(length, max_value)
+        {
+            return Err(ReadError::Unreadable(format!(
+                "element {tag} declares more bytes than the file holds"
+            )));
+        }
+    }
+    Ok(false)
+}
+
+/// Pulls the root-level wanted values out of a data set.
+#[derive(Default)]
+struct HeaderCollector {
+    header: DicomHeader,
+    depth: u32,
+    pending: Option<Tag>,
+}
+
+impl Visitor for HeaderCollector {
+    fn token(&mut self, token: DataToken) -> bool {
         match token {
             DataToken::ElementHeader(element) => {
-                if depth == 0 && element.tag > LAST_WANTED {
-                    break;
+                if self.depth == 0 && element.tag > LAST_WANTED {
+                    return false;
                 }
-                // Checked before the value is read, and so before it is allocated.
-                if exceeds(element.len, max_value) {
-                    return Err(ReadError::Unreadable(format!(
-                        "element {} declares more bytes than the file holds",
-                        element.tag
-                    )));
-                }
-                pending = (depth == 0 && WANTED.contains(&element.tag)).then_some(element.tag);
+                self.pending =
+                    (self.depth == 0 && WANTED.contains(&element.tag)).then_some(element.tag);
             }
             DataToken::PrimitiveValue(value) => {
-                if let Some(tag) = pending.take() {
+                if let Some(tag) = self.pending.take() {
                     let text = value.to_str();
                     let text = text.trim_matches(|c: char| c.is_whitespace() || c == '\0');
-                    header.values.insert(tag, text.to_string());
+                    self.header.values.insert(tag, text.to_string());
                 }
             }
             DataToken::SequenceStart { tag, .. } => {
-                if depth == 0 && tag > LAST_WANTED {
-                    break;
+                if self.depth == 0 && tag > LAST_WANTED {
+                    return false;
                 }
-                depth += 1;
-                pending = None;
+                self.depth += 1;
+                self.pending = None;
             }
-            DataToken::PixelSequenceStart => break,
-            DataToken::SequenceEnd => depth = depth.saturating_sub(1),
+            DataToken::PixelSequenceStart => return false,
+            DataToken::SequenceEnd => self.depth = self.depth.saturating_sub(1),
             _ => {}
         }
+        true
     }
-    Ok(header)
+
+    fn has_values(&self) -> bool {
+        !self.header.values.is_empty()
+    }
 }

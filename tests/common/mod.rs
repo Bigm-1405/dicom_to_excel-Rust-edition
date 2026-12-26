@@ -5,6 +5,7 @@
 
 use std::path::Path;
 
+use dicom_core::value::DataSetSequence;
 use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
 use dicom_object::{FileMetaTableBuilder, InMemDicomObject};
 
@@ -146,4 +147,187 @@ pub fn sample_tree(root: &Path) {
         },
     );
     std::fs::write(root.join("notes.txt"), "not DICOM").expect("write the text file");
+}
+
+/// X-Ray Radiation Dose SR.
+const REPORT_CLASS: &str = "1.2.840.10008.5.1.4.1.1.88.67";
+
+/// How a report writes its figures.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    /// Measured values in the content tree, as the standard defines.
+    Numbers,
+    /// Text items.
+    Text,
+    /// Sentences in a comment, with no coded dose item at all.
+    Words,
+}
+
+#[derive(Clone, Copy)]
+pub struct Report<'a> {
+    pub study_uid: &'a str,
+    pub date: &'a str,
+    pub birth_date: &'a str,
+    pub age: &'a str,
+    pub study_description: &'a str,
+    /// Acquisition Protocol of every exposure.
+    pub protocol: &'a str,
+    /// One exposure each: the number and, if told, when it started.
+    pub doses: &'a [(&'a str, &'a str)],
+    /// Exam totals.
+    pub totals: &'a [&'a str],
+    pub unit: &'a str,
+    pub form: Form,
+    pub syntax: &'a str,
+}
+
+impl Default for Report<'_> {
+    fn default() -> Self {
+        Report {
+            study_uid: "1.2.826.0.1.1",
+            date: "20230115",
+            birth_date: "",
+            age: "045Y",
+            study_description: "",
+            protocol: "",
+            doses: &[],
+            totals: &[],
+            unit: "Gy.m2",
+            form: Form::Numbers,
+            syntax: EXPLICIT_LE,
+        }
+    }
+}
+
+fn sequence(object: &mut InMemDicomObject, tag: Tag, items: Vec<InMemDicomObject>) {
+    object.put(DataElement::new(
+        tag,
+        VR::SQ,
+        DataSetSequence::<InMemDicomObject>::from(items),
+    ));
+}
+
+fn code(value: &str, meaning: &str) -> InMemDicomObject {
+    let mut item = InMemDicomObject::new_empty();
+    put(&mut item, Tag(0x0008, 0x0100), VR::SH, value);
+    put(&mut item, Tag(0x0008, 0x0104), VR::LO, meaning);
+    item
+}
+
+fn content(value_type: &str, concept: (&str, &str)) -> InMemDicomObject {
+    let mut item = InMemDicomObject::new_empty();
+    put(&mut item, Tag(0x0040, 0xA040), VR::CS, value_type);
+    sequence(
+        &mut item,
+        Tag(0x0040, 0xA043),
+        vec![code(concept.0, concept.1)],
+    );
+    item
+}
+
+fn figure(report: &Report, concept: (&str, &str), number: &str) -> InMemDicomObject {
+    if report.form == Form::Text {
+        let mut item = content("TEXT", concept);
+        let text = format!("{number} {}", report.unit);
+        put(&mut item, Tag(0x0040, 0xA160), VR::UT, &text);
+        return item;
+    }
+    let mut item = content("NUM", concept);
+    let mut measured = InMemDicomObject::new_empty();
+    sequence(
+        &mut measured,
+        Tag(0x0040, 0x08EA),
+        vec![code(report.unit, "unit")],
+    );
+    put(&mut measured, Tag(0x0040, 0xA30A), VR::DS, number);
+    sequence(&mut item, Tag(0x0040, 0xA300), vec![measured]);
+    item
+}
+
+/// Write a dose report; empty fields are left out of the file.
+pub fn write_report(path: &Path, report: &Report) {
+    let mut items = Vec::new();
+    let mut words = String::new();
+    for (number, started) in report.doses {
+        if report.form == Form::Words {
+            words.push_str(&format!("Dose Area Product: {number} {}\r\n", report.unit));
+            continue;
+        }
+        let mut parts = Vec::new();
+        if !report.protocol.is_empty() {
+            let mut name = content("TEXT", ("125203", "Acquisition Protocol"));
+            put(&mut name, Tag(0x0040, 0xA160), VR::UT, report.protocol);
+            parts.push(name);
+        }
+        // The dose before the time: neither order may matter.
+        parts.push(figure(report, ("122130", "Dose Area Product"), number));
+        if !started.is_empty() {
+            let mut when = content("DATETIME", ("111526", "DateTime Started"));
+            let value = format!("{}{started}", report.date);
+            put(&mut when, Tag(0x0040, 0xA120), VR::DT, &value);
+            parts.push(when);
+        }
+        let mut event = content("CONTAINER", ("113706", "Irradiation Event X-Ray Data"));
+        sequence(&mut event, Tag(0x0040, 0xA730), parts);
+        items.push(event);
+    }
+    for number in report.totals {
+        if report.form == Form::Words {
+            words.push_str(&format!(
+                "Dose Area Product Total: {number} {}\r\n",
+                report.unit
+            ));
+            continue;
+        }
+        let total = figure(report, ("113722", "Dose Area Product Total"), number);
+        let mut all = content("CONTAINER", ("113702", "Accumulated X-Ray Dose Data"));
+        sequence(&mut all, Tag(0x0040, 0xA730), vec![total]);
+        items.push(all);
+    }
+    if !words.is_empty() {
+        let mut comment = content("TEXT", ("121106", "Comment"));
+        put(&mut comment, Tag(0x0040, 0xA160), VR::UT, &words);
+        items.push(comment);
+    }
+
+    let mut object = InMemDicomObject::new_empty();
+    put(&mut object, Tag(0x0008, 0x0016), VR::UI, REPORT_CLASS);
+    put(&mut object, Tag(0x0008, 0x0020), VR::DA, report.date);
+    put(&mut object, Tag(0x0008, 0x0060), VR::CS, "SR");
+    put(
+        &mut object,
+        Tag(0x0008, 0x1030),
+        VR::LO,
+        report.study_description,
+    );
+    put(
+        &mut object,
+        Tag(0x0008, 0x103E),
+        VR::LO,
+        "X-Ray Radiation Dose Report",
+    );
+    put(&mut object, Tag(0x0010, 0x0010), VR::PN, PATIENT_NAME);
+    put(&mut object, Tag(0x0010, 0x0020), VR::LO, PATIENT_ID);
+    put(&mut object, Tag(0x0010, 0x0030), VR::DA, report.birth_date);
+    put(&mut object, Tag(0x0010, 0x1010), VR::AS, report.age);
+    put(&mut object, Tag(0x0020, 0x000D), VR::UI, report.study_uid);
+    sequence(
+        &mut object,
+        Tag(0x0040, 0xA043),
+        vec![code("113701", "X-Ray Radiation Dose Report")],
+    );
+    sequence(&mut object, Tag(0x0040, 0xA730), items);
+
+    let meta = FileMetaTableBuilder::new()
+        .media_storage_sop_class_uid(REPORT_CLASS)
+        .media_storage_sop_instance_uid("1.2.826.0.1.3")
+        .transfer_syntax(report.syntax);
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder).expect("create the fixture folder");
+    }
+    object
+        .with_meta(meta)
+        .expect("valid file meta")
+        .write_to_file(path)
+        .expect("write the fixture");
 }

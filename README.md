@@ -77,7 +77,8 @@ Run it with no arguments.
    Day / Month** sets what the summary counts and what **From / To** offer;
    leave those on *Any* to export everything in the ticked years. Check **DAP in
    the DICOM files**: the unit in which your device writes the dose (see
-   [below](#verify-these-before-you-trust-the-numbers)). **Debug** also prints
+   [below](#verify-these-before-you-trust-the-numbers)). **DAP values per exam**
+   is *All values* unless you untick it and give a number. **Debug** also prints
    the raw tag values of the first *N* files.
 3. **Export Excel.** If the workbook is open in another program, it is saved
    next to it as `name_<timestamp>.xlsx` and a banner says so.
@@ -87,7 +88,8 @@ them: they tell you which numbers to distrust.
 
 The top bar holds two independent language selectors, the light/dark switch
 and **About / Disclaimer**. Theme, languages, the Day / Month choice and the
-dose unit are remembered; folder paths and the From / To dates are not.
+dose unit are remembered; folder paths, the From / To dates and the number of
+DAP values are not.
 
 ## Command line
 
@@ -101,6 +103,7 @@ dicom_to_excel [OPTIONS] [FOLDER]
       --ui-lang <it|en>         language of the program (default it)
       --excel-lang <it|en>      language of the workbook (default it)
       --dap-unit <dgycm2|gym2>  unit of the dose in the files (default dgycm2)
+      --dap-values <N|all>      DAP values per exam, from the first (default all)
       --group-by <day|month>    count exams by month (default) or by day
       --from <DATE>             only studies from this date on (inclusive)
       --to <DATE>               only studies up to this date (inclusive)
@@ -140,9 +143,11 @@ Italian result, so switching language never changes which studies are counted.
 ## What is exported
 
 - One row per `StudyInstanceUID`, for modalities DX, CR, RF, XA, MG, DR, PX,
-  IO, OP and images with no modality. Studies without a date are left out.
+  IO, OP and images with no modality, and one for each exam that only a dose
+  report knows of. Studies without a date are left out.
 - Columns: exam date, exam type, age group (`0 - 1`, `1 - 16`, `16 - 60`,
-  `> 60`), dose-area product in Gy·m².
+  `> 60`), then the dose-area product in Gy·m², one column for each value of
+  the exam (`Gy·m² 1`, `Gy·m² 2`, …).
 - A second sheet counts exams per type and month.
 - With **Day** (`--group-by day`), a *Riepilogo Giornaliero* / *Daily Summary*
   sheet follows it: one row per day, one column per exam type. The other sheets
@@ -158,6 +163,26 @@ Italian result, so switching language never changes which studies are counted.
   `PerformedProcedureStepDescription`, `ProtocolName`, `BodyPartExamined`,
   then a folder name.
 
+### The DAP values of an exam
+
+- **Every image's value** (`0018,115E`), in the order the images were taken
+  (acquisition date and time, then instance number). They are never added up.
+- **One exposure is listed once**: images that share an irradiation event, or
+  the same acquisition time and value, or are one image stored twice.
+- **Values that only the device's dose report has** are listed too. The report
+  is a DICOM structured report (SR) in the same folder, matched to the images by
+  `StudyInstanceUID`. A report value that an image already holds is not listed
+  again: the two agree to half a percent, or to the digits the report writes.
+  A value with no image is placed by its start time, or after the others if the
+  report gives none.
+- **An exam with no saved image at all** gets a row from its report, named from
+  `Acquisition Protocol` or the study description.
+- **Exam totals in a report are not listed**: each column is a single exposure.
+- **`--dap-values N`**, or the field in the window, keeps the first N of each
+  exam. A workbook with values left out says so at the top of the notes sheet.
+- After a scan the program says how many reports it read, how many values no
+  image has and how many exams have no image at all.
+
 ### Verify these before you trust the numbers
 
 The application flags the affected studies where it can.
@@ -170,8 +195,11 @@ The application flags the affected studies where it can.
   under 0.001 read as dGy·cm², 0.01 or more read as Gy·m², and zero or negative
   values. The highlight catches most wrong choices, not all, so compare a few
   studies with the device console.
-- **One image's dose per study.** Doses of a study's images are not summed: an
-  exam with two views shows the dose of one of them.
+- **Check a few exams against the device.** Dose reports are read as the DICOM
+  standard describes them and tested with generated files, not with yours. Look
+  first at exams with a value that no image has, and at exams with no image at
+  all: a report filed under another study identifier than its images appears as
+  a second row.
 
 These behaviours of the original program are kept:
 
@@ -181,6 +209,9 @@ These behaviours of the original program are kept:
 
 ### Deliberate differences from the original
 
+- Every exposure of a study has its own column. The original showed the first
+  one it found.
+- Dose reports are read. The original skips them.
 - A date written `YYYY.MM.DD` is counted in its month; the original makes a
   column such as `.0/2024`. A date with no readable year and month is counted
   under `??/????`.
@@ -196,8 +227,6 @@ These behaviours of the original program are kept:
 - A file cut short keeps the values that are complete; a half-read value is
   dropped and the file is reported.
 - Files are processed in name order, so results do not depend on the disk.
-  When the images of one study disagree, the chosen value can differ from the
-  original's, which followed filesystem order.
 
 ## Privacy
 

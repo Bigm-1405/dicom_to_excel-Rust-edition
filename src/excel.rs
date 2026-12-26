@@ -15,7 +15,7 @@ use rust_xlsxwriter::{
 
 use crate::domain::{self, AGE_LABELS, DapUnit, DapValues};
 use crate::i18n::ExcelLang;
-use crate::scan::StudyRecord;
+use crate::scan::{FromReports, StudyRecord};
 use crate::summary::{Period, Selection, SummaryTable, bound_label, summary_table};
 
 const BLUE: Color = Color::RGB(0xBDD7EE);
@@ -107,7 +107,7 @@ pub fn build_workbook(
     // As many dose columns as the study that shows the most values needs.
     let dose_columns = records
         .iter()
-        .map(|record| values.shown(record.daps.len()))
+        .map(|record| values.shown(record.daps(unit).len()))
         .max()
         .unwrap_or(0)
         .clamp(1, MAX_DOSE_COLUMNS);
@@ -166,6 +166,8 @@ pub fn build_workbook(
     let mut suspicious = 0;
     // Studies that have more values than there are columns for.
     let mut cut_short = 0;
+    // Values in the sheet that no saved image has.
+    let mut from_reports = FromReports::default();
 
     for (index, record) in records.iter().enumerate() {
         let row = index as u32 + 2;
@@ -177,19 +179,20 @@ pub fn build_workbook(
             let mark = if marked == Some(offset) { "X" } else { "" };
             write_text(sheet, row, COL_AGE + offset, mark, &center)?;
         }
-        let shown = values.shown(record.daps.len()).min(dose_columns);
-        cut_short += usize::from(shown < record.daps.len());
-        let mut doses = record.daps[..shown].iter();
+        let daps = record.daps(unit);
+        let shown = values.shown(daps.len()).min(dose_columns);
+        cut_short += usize::from(shown < daps.len());
+        from_reports.add(&daps[..shown]);
+        let mut doses = daps[..shown].iter();
         for col in COL_DOSE..=last_col {
-            let raw = doses.next();
-            let format = if raw.is_some_and(|raw| domain::dose_is_suspicious(raw, unit)) {
+            let dap = doses.next();
+            let format = if dap.is_some_and(|dap| dap.suspicious) {
                 suspicious += 1;
                 &flagged
             } else {
                 &wrapped
             };
-            let dose = raw.map(|raw| domain::format_dose(raw, unit));
-            write_text(sheet, row, col, &dose.unwrap_or_default(), format)?;
+            write_text(sheet, row, col, dap.map_or("", |dap| &dap.cell), format)?;
         }
         sheet.set_row_height(row, 15)?;
     }
@@ -210,7 +213,7 @@ pub fn build_workbook(
         .into_iter()
         .chain((cut_short > 0).then(|| lang.note_first_values(dose_columns, cut_short)))
         .collect();
-    let notes = notes(records, lang, unit, suspicious);
+    let notes = notes(records, lang, unit, suspicious, from_reports);
     write_notes_sheet(workbook.add_worksheet(), &left_out, &notes, lang)?;
 
     workbook.save_to_buffer()
@@ -243,6 +246,7 @@ fn notes(
     lang: ExcelLang,
     unit: DapUnit,
     suspicious: usize,
+    from_reports: FromReports,
 ) -> Vec<String> {
     let text = lang.text();
     let entrance_only = records.iter().filter(|r| r.entrance_only).count();
@@ -256,6 +260,13 @@ fn notes(
         notes.push(lang.note_suspicious_doses(suspicious));
     }
     notes.push(text.note_values.to_string());
+    if from_reports.values > 0 {
+        notes.push(lang.note_from_reports(from_reports.values, from_reports.studies));
+    }
+    let report_only = records.iter().filter(|r| r.report_only).count();
+    if report_only > 0 {
+        notes.push(lang.note_report_only(report_only));
+    }
     notes.push(text.note_entrance.to_string());
     if entrance_only > 0 {
         notes.push(lang.note_entrance_only(entrance_only));

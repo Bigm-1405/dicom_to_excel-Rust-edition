@@ -11,6 +11,7 @@ use dicom_dictionary_std::tags;
 
 use crate::dicom_read::{DicomHeader, ReadError, read_header};
 use crate::domain::{self, AgeGroup, DapUnit, XRAY_MODALITIES};
+use crate::dose_report::{self, DoseReport, ReportDose, Source, read_dose_report};
 use crate::i18n::UiLang;
 
 /// Exam description tags, highest priority first.
@@ -36,17 +37,57 @@ pub struct StudyRecord {
     /// Exam type as the original script computes it (Italian).
     pub exam_type: String,
     pub age: Option<AgeGroup>,
-    /// Raw Image and Fluoroscopy Area Dose Product (0018,115E) of each image
-    /// that has one, in the device's own unit, in the order the images were
-    /// taken. An entrance dose is a different quantity and is never put here.
-    pub daps: Vec<String>,
-    /// No image has a dose-area product, only an entrance dose.
+    /// The study's dose-area products with the images' values (0018,115E) read
+    /// as dGy·cm²: every image's, first taken first, and those that only the
+    /// device's dose report has. An entrance dose is a different quantity and
+    /// is never put here.
+    pub daps_dgycm2: Vec<Dap>,
+    /// The same with the images' values read as Gy·m².
+    pub daps_gym2: Vec<Dap>,
+    /// No value is listed, only an entrance dose is known.
     pub entrance_only: bool,
+    /// No image was saved: only a dose report knows of this exam.
+    pub report_only: bool,
+}
+
+/// One dose-area product of a study, as the workbook lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dap {
+    /// In Gy·m², with the unit.
+    pub cell: String,
+    /// It can hardly be right, so it is highlighted for checking.
+    pub suspicious: bool,
+    /// Only the device's dose report has it, no saved image.
+    pub from_report: bool,
 }
 
 impl StudyRecord {
     pub fn year(&self) -> String {
         self.sort_date.chars().take(4).collect()
+    }
+
+    /// The values to list when the images' are read in `unit`.
+    pub fn daps(&self, unit: DapUnit) -> &[Dap] {
+        match unit {
+            DapUnit::DGyCm2 => &self.daps_dgycm2,
+            DapUnit::GyM2 => &self.daps_gym2,
+        }
+    }
+}
+
+/// The values that only dose reports have.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FromReports {
+    pub values: usize,
+    /// Studies with at least one of them.
+    pub studies: usize,
+}
+
+impl FromReports {
+    pub(crate) fn add(&mut self, daps: &[Dap]) {
+        let values = daps.iter().filter(|dap| dap.from_report).count();
+        self.values += values;
+        self.studies += usize::from(values > 0);
     }
 }
 
@@ -69,6 +110,14 @@ pub struct ScanReport {
     pub suspicious_as_dgycm2: usize,
     /// Studies whose dose looks wrong when read as Gy·m².
     pub suspicious_as_gym2: usize,
+    /// Dose reports that state a dose-area product.
+    pub dose_reports: u64,
+    /// What they add when the images' values are read as dGy·cm².
+    pub from_reports_dgycm2: FromReports,
+    /// And when they are read as Gy·m².
+    pub from_reports_gym2: FromReports,
+    /// Studies with no saved image, listed from their dose report.
+    pub report_only_studies: usize,
     pub elapsed: Duration,
 }
 
@@ -77,6 +126,13 @@ impl ScanReport {
         match unit {
             DapUnit::DGyCm2 => self.suspicious_as_dgycm2,
             DapUnit::GyM2 => self.suspicious_as_gym2,
+        }
+    }
+
+    pub fn from_reports(&self, unit: DapUnit) -> FromReports {
+        match unit {
+            DapUnit::DGyCm2 => self.from_reports_dgycm2,
+            DapUnit::GyM2 => self.from_reports_gym2,
         }
     }
 
@@ -219,6 +275,9 @@ struct Study {
     exam_type: String,
     doses: Vec<Dose>,
     has_entrance_dose: bool,
+    /// What the dose reports state, each exposure once.
+    reported: Vec<ReportDose>,
+    report_only: bool,
 }
 
 /// One image's dose-area product, with what tells its exposure from others.
@@ -264,8 +323,8 @@ impl Dose {
     }
 }
 
-/// The values of a study's exposures, first taken first, each exposure once.
-fn exposure_values(mut doses: Vec<Dose>) -> Vec<String> {
+/// The images of a study's exposures, first taken first, each exposure once.
+fn exposures(mut doses: Vec<Dose>) -> Vec<Dose> {
     // Stable: images that tie keep the order in which they were found.
     doses.sort_by(|a, b| a.taken.cmp(&b.taken));
     let mut seen = HashSet::new();
@@ -273,7 +332,33 @@ fn exposure_values(mut doses: Vec<Dose>) -> Vec<String> {
         .into_iter()
         .enumerate()
         .filter(|(position, dose)| seen.insert(dose.exposure(*position)))
-        .map(|(_, dose)| dose.raw)
+        .map(|(_, dose)| dose)
+        .collect()
+}
+
+/// A study's values as the workbook lists them, the images' read in `unit`.
+fn list(images: &[Dose], reported: &[ReportDose], unit: DapUnit) -> Vec<Dap> {
+    let values: Vec<_> = images
+        .iter()
+        .map(|dose| {
+            let taken = (dose.taken.0.as_str(), dose.taken.1.as_str());
+            (unit.in_gym2(dose.value), taken)
+        })
+        .collect();
+    dose_report::listing(&values, reported)
+        .into_iter()
+        .map(|source| match source {
+            Source::Image(i) => Dap {
+                cell: domain::format_dose(&images[i].raw, unit),
+                suspicious: domain::dose_is_suspicious(&images[i].raw, unit),
+                from_report: false,
+            },
+            Source::Report(r) => Dap {
+                cell: domain::format_gym2(reported[r].value),
+                suspicious: domain::report_dose_is_suspicious(reported[r].value),
+                from_report: true,
+            },
+        })
         .collect()
 }
 
@@ -293,14 +378,33 @@ pub fn scan(
 
     let mut order: Vec<Study> = Vec::new();
     let mut by_key: HashMap<String, usize> = HashMap::new();
+    // Kept apart until every image is seen, so that a report found first does
+    // not change the order of the studies.
+    let mut reports: Vec<(String, Study)> = Vec::new();
+    let mut report_keys: HashMap<String, usize> = HashMap::new();
 
     for path in &walk.files {
         check(cancel)?;
         report.files_scanned += 1;
-        match read_header(path) {
-            Ok(header) => {
-                report.truncated_files += u64::from(header.truncated);
-                add_file(path, &header, &mut order, &mut by_key, &mut report);
+        let read = read_header(path).and_then(|header| {
+            let found = if dose_report::is_structured_report(&header) {
+                Some(read_dose_report(path)?)
+            } else {
+                None
+            };
+            Ok((header, found))
+        });
+        match read {
+            Ok((header, found)) => {
+                let cut = header.truncated || found.as_ref().is_some_and(|f| f.truncated);
+                report.truncated_files += u64::from(cut);
+                match found {
+                    Some(found) if found.has_dose() && header_uid(&header).is_some() => {
+                        report.dose_reports += 1;
+                        add_report(path, &header, found, &mut reports, &mut report_keys);
+                    }
+                    _ => add_file(path, &header, &mut order, &mut by_key, &mut report),
+                }
             }
             Err(ReadError::NotDicom) => {}
             Err(ReadError::Unreadable(reason)) => {
@@ -318,6 +422,17 @@ pub fn scan(
         });
     }
 
+    // A report describes the images of its study; with none, it is all there
+    // is of the exam.
+    for (uid, mut study) in reports {
+        match by_key.get(&uid) {
+            Some(&index) => order[index].reported = study.reported,
+            None => {
+                study.report_only = true;
+                order.push(study);
+            }
+        }
+    }
     report.studies_found = order.len();
     let mut records = Vec::with_capacity(order.len());
     for study in order {
@@ -328,20 +443,26 @@ pub fn scan(
         if study.exam_type.is_empty() {
             report.studies_without_type += 1;
         }
-        let entrance_only = study.doses.is_empty() && study.has_entrance_dose;
+        let images = exposures(study.doses);
+        let daps_dgycm2 = list(&images, &study.reported, DapUnit::DGyCm2);
+        let daps_gym2 = list(&images, &study.reported, DapUnit::GyM2);
+        let entrance_only = daps_dgycm2.is_empty() && study.has_entrance_dose;
         report.entrance_only_studies += usize::from(entrance_only);
-        let daps = exposure_values(study.doses);
-        let suspicious =
-            |unit| usize::from(daps.iter().any(|dap| domain::dose_is_suspicious(dap, unit)));
-        report.suspicious_as_dgycm2 += suspicious(DapUnit::DGyCm2);
-        report.suspicious_as_gym2 += suspicious(DapUnit::GyM2);
+        report.report_only_studies += usize::from(study.report_only);
+        report.from_reports_dgycm2.add(&daps_dgycm2);
+        report.from_reports_gym2.add(&daps_gym2);
+        let suspicious = |daps: &[Dap]| usize::from(daps.iter().any(|dap| dap.suspicious));
+        report.suspicious_as_dgycm2 += suspicious(&daps_dgycm2);
+        report.suspicious_as_gym2 += suspicious(&daps_gym2);
         records.push(StudyRecord {
             date: domain::format_date(&study.date_raw),
             age: domain::parse_age(&study.age_raw).map(AgeGroup::from_age),
             exam_type: study.exam_type,
             sort_date: study.date_raw,
-            daps,
+            daps_dgycm2,
+            daps_gym2,
             entrance_only,
+            report_only: study.report_only,
         });
     }
     // Stable: studies from the same day keep the order in which they were found.
@@ -349,6 +470,53 @@ pub fn scan(
 
     report.elapsed = started.elapsed();
     Ok(ScanResult { records, report })
+}
+
+fn header_uid(header: &DicomHeader) -> Option<&str> {
+    header.value(tags::STUDY_INSTANCE_UID)
+}
+
+/// Keep what a dose report says, with what its header tells of the exam in
+/// case no image of it was saved.
+fn add_report(
+    path: &Path,
+    header: &DicomHeader,
+    found: DoseReport,
+    reports: &mut Vec<(String, Study)>,
+    by_key: &mut HashMap<String, usize>,
+) {
+    let uid = header_uid(header).unwrap_or_default().to_string();
+    let index = *by_key.entry(uid.clone()).or_insert_with(|| {
+        let date_raw = header.value(tags::STUDY_DATE).unwrap_or("").to_string();
+        let age_raw = match header.value(tags::PATIENT_AGE) {
+            Some(age) => age.to_string(),
+            None => domain::years_between(&found.birth_date, &date_raw)
+                .map(|years| format!("{years}Y"))
+                .unwrap_or_default(),
+        };
+        reports.push((
+            uid,
+            Study {
+                date_raw,
+                age_raw,
+                ..Study::default()
+            },
+        ));
+        reports.len() - 1
+    });
+    let study = &mut reports[index].1;
+
+    if study.exam_type.is_empty() {
+        // A report's series is the report itself, so it does not name the exam.
+        let protocol = Some(found.protocol.as_str()).filter(|name| !name.is_empty());
+        let described = DESCRIPTION_TAGS
+            .iter()
+            .filter(|tag| **tag != tags::SERIES_DESCRIPTION)
+            .map(|tag| header.value(*tag));
+        study.exam_type =
+            domain::build_exam_type("", std::iter::once(protocol).chain(described), path);
+    }
+    dose_report::add_report(&mut study.reported, found.doses);
 }
 
 fn add_file(

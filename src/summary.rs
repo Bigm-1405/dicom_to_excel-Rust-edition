@@ -329,8 +329,10 @@ mod tests {
             date: domain::format_date(date),
             exam_type: exam_type.to_string(),
             age,
-            daps: Vec::new(),
+            daps_dgycm2: Vec::new(),
+            daps_gym2: Vec::new(),
             entrance_only: false,
+            report_only: false,
         }
     }
 

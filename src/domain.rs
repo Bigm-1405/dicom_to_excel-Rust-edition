@@ -44,6 +44,14 @@ impl DapUnit {
             DapUnit::GyM2 => "Gy·m²",
         }
     }
+
+    /// A value written in this unit, in Gy·m².
+    pub fn in_gym2(self, value: f64) -> f64 {
+        match self {
+            DapUnit::DGyCm2 => value * DOSE_CONVERSION,
+            DapUnit::GyM2 => value,
+        }
+    }
 }
 
 /// How many dose-area products each exam shows, counted from the first one
@@ -435,14 +443,29 @@ pub fn parse_dose(raw: &str) -> Option<f64> {
 
 /// Raw dose-area product → `X.XXe-XX Gy.m2`, or empty when it is not a number.
 pub fn format_dose(raw: &str, unit: DapUnit) -> String {
-    let Some(value) = parse_dose(raw) else {
-        return String::new();
+    parse_dose(raw).map_or_else(String::new, |value| format_gym2(unit.in_gym2(value)))
+}
+
+/// A dose-area product in Gy·m² as the workbook writes it.
+pub fn format_gym2(value: f64) -> String {
+    format!("{} Gy.m2", python_exponential(value))
+}
+
+/// A dose report's value that an X-ray exam can hardly give. The report names
+/// its unit, so such a value is nonsense rather than in the wrong unit.
+pub fn report_dose_is_suspicious(gym2: f64) -> bool {
+    !(1e-8..10.0).contains(&gym2)
+}
+
+/// Completed years from one `YYYYMMDD` (or `YYYY.MM.DD`) date to another.
+pub fn years_between(birth: &str, date: &str) -> Option<u64> {
+    let number = |raw: &str| {
+        let digits: String = raw.chars().filter(char::is_ascii_digit).collect();
+        (digits.len() == 8)
+            .then(|| digits.parse::<u64>().ok())
+            .flatten()
     };
-    let gy_m2 = match unit {
-        DapUnit::DGyCm2 => value * DOSE_CONVERSION,
-        DapUnit::GyM2 => value,
-    };
-    format!("{} Gy.m2", python_exponential(gy_m2))
+    Some(number(date)?.checked_sub(number(birth)?)? / 10_000)
 }
 
 /// A value that an X-ray exam can hardly give in `unit`: the unit is probably

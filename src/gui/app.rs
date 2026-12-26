@@ -24,7 +24,7 @@ use crate::domain::{AGE_LABELS, DapUnit, DapValues};
 use crate::excel::{SaveError, SaveOutcome};
 use crate::i18n::{ExcelLang, Lang, UiLang};
 use crate::platform;
-use crate::scan::{Cancelled, ScanProgress, ScanReport, ScanResult, StudyRecord};
+use crate::scan::{Cancelled, FromReports, ScanProgress, ScanReport, ScanResult, StudyRecord};
 use crate::summary::{self, AgeCounts, DateRange, Period, SummaryTable};
 
 /// Remembered between sessions. Paths are deliberately left out: folder and
@@ -59,6 +59,11 @@ enum LogEvent {
         secs: f64,
     },
     Warnings(Box<ScanReport>, DapUnit),
+    DoseReports {
+        files: u64,
+        added: FromReports,
+        report_only: usize,
+    },
     ChecksToReview(usize),
     NoStudies,
     ScanCancelled,
@@ -94,6 +99,11 @@ impl LogEvent {
                 secs,
             } => ui.scan_done(*files, *studies, *skipped, *secs),
             LogEvent::Warnings(report, unit) => report.warnings(ui, *unit).join("\n"),
+            LogEvent::DoseReports {
+                files,
+                added,
+                report_only,
+            } => ui.dose_reports(*files, *added, *report_only),
             LogEvent::ChecksToReview(n) => ui.checks_to_review(*n),
             LogEvent::NoStudies => format!("{} {}", ui.no_studies(), ui.no_studies_tip()),
             LogEvent::ScanCancelled => ui.scan_cancelled().to_string(),
@@ -428,6 +438,11 @@ impl App {
             skipped: report.skipped_non_xray,
             secs: report.elapsed.as_secs_f64(),
         };
+        let dose_reports = (report.dose_reports > 0).then(|| LogEvent::DoseReports {
+            files: report.dose_reports,
+            added: report.from_reports(self.dap_unit),
+            report_only: report.report_only_studies,
+        });
         let checks = report.warning_count(self.dap_unit);
         if checks > 0 {
             let warnings = LogEvent::Warnings(Box::new(report.clone()), self.dap_unit);
@@ -445,6 +460,8 @@ impl App {
         } else {
             Severity::Success
         };
+        // Said last: what the reports added is news, not a problem.
+        events.extend(dose_reports);
         self.report(severity, events, None);
         let years = summary::years(&result.records);
         let selected = years.iter().map(|(year, _)| year.clone()).collect();
@@ -940,9 +957,10 @@ impl App {
         let cut = self.scanned.as_ref().map_or(0, |scanned| {
             let records = scanned.records();
             let values = self.dap_values;
+            let unit = self.dap_unit;
             records
                 .iter()
-                .filter(|r| values.shown(r.daps.len()) < r.daps.len())
+                .filter(|r| values.shown(r.daps(unit).len()) < r.daps(unit).len())
                 .count()
         });
         if cut > 0 {
