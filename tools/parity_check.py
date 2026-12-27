@@ -35,12 +35,15 @@ that everything else must still match:
   * a date written YYYY.MM.DD (or with - or /) counts in its month, and any
     other date without a year and month counts under ??/????;
   * a file that lost its preamble, but not its meta group, is read. The
-    original is made to read those same files, which the generator lists.
+    original is made to read those same files, which the generator lists;
+  * the monthly sheet has a second table, under the first, that counts images.
+    Its expected counts are worked out here, from the generated files.
 """
 
 from __future__ import annotations
 
 import argparse
+import collections
 import contextlib
 import copy
 import importlib.util
@@ -75,6 +78,9 @@ EXPLICIT_BE = "1.2.840.10008.1.2.2"
 DEFLATED = "1.2.840.10008.1.2.1.99"
 JPEG = "1.2.840.10008.1.2.4.50"
 PRIVATE_SYNTAX = "1.3.6.1.4.1.99999.1"
+SECONDARY_CAPTURE = "1.2.840.10008.5.1.4.1.1.7"
+# Screenshots and written reports: files that are not a picture of the patient.
+NOT_PICTURES = (SECONDARY_CAPTURE, "1.2.840.10008.5.1.4.1.1.88")
 
 PATIENT_NAME = "Segretissimo^Mario"
 PATIENT_ID = "ID-TOPSECRET-42"
@@ -128,6 +134,9 @@ def make_dataset(rng, body_parts, study, syntax):
     if charset:
         ds.SpecificCharacterSet = charset
     ds.SOPClassUID = study["sop"]
+    # A screenshot among the radiographs.
+    if rng.random() < 0.06:
+        ds.SOPClassUID = SECONDARY_CAPTURE
     ds.SOPInstanceUID = f"1.2.826.0.1.{rng.getrandbits(60)}"
     ds.PatientName = PATIENT_NAME
     ds.PatientID = PATIENT_ID
@@ -342,12 +351,27 @@ def read_studies(root: Path, reference) -> list[dict]:
                 continue
             uid, date = text("StudyInstanceUID"), text("StudyDate")
             key = uid or f"{date}|{text('Manufacturer')}|{name}"
-            study = studies.setdefault(key, {"uid": uid, "date": date, "images": []})
+            study = studies.setdefault(
+                key, {"uid": uid, "date": date, "images": [], "others": []})
             raw = reference._tag(ds, (0x0018, 0x115E))
+            # What tells this picture's shot from others: the irradiation, the
+            # second it was taken in, the file.
+            acquired = text("AcquisitionTime")
+            to_the_second = len(acquired) >= 6 and any(c in "123456789" for c in acquired)
+            identity = (text("IrradiationEventUID"),
+                        (text("AcquisitionDate"), acquired) if to_the_second else None,
+                        text("SOPInstanceUID"))
             try:
                 value = float(raw)
             except ValueError:
+                sop_class = text("SOPClassUID")
+                screenshot = any(sop_class == c or sop_class.startswith(f"{c}.")
+                                 for c in NOT_PICTURES)
+                study["others"].append((identity, screenshot))
                 continue
+            study.setdefault("valued", []).append(identity)
+            # The machine of an exam is that of its first picture with a value.
+            study.setdefault("maker", text("Manufacturer"))
             number = text("InstanceNumber")
             taken = (text("AcquisitionDate") or text("ContentDate"),
                      text("AcquisitionTime") or text("ContentTime"),
@@ -369,7 +393,31 @@ def read_studies(root: Path, reference) -> list[dict]:
                 seen.add(exposure)
                 doses.append((raw, value))
         study["doses"] = doses
+        study["silent"] = silent_shots(study.get("valued", []), study["others"])
     return sorted((s for s in studies.values() if s["date"]), key=lambda s: s["date"])
+
+
+def silent_shots(valued: list, others: list) -> int:
+    """How many shots only pictures without a value show."""
+    events, instants, anonymous, files = set(), set(), set(), set()
+
+    def add(event, instant, file):
+        events.update([event] if event else [])
+        instants.update([instant] if instant else [])
+        anonymous.update([instant] if instant and not event else [])
+        files.update([file] if file else [])
+
+    for identity in valued:
+        add(*identity)
+    radiographs = bool(valued) or not all(screenshot for _, screenshot in others)
+    pictures = [i for i, screenshot in others if not (screenshot and radiographs)]
+    count = 0
+    for event, instant, file in sorted(pictures, key=lambda identity: not identity[0]):
+        known = file in files or (
+            event in events or instant in anonymous if event else instant in instants)
+        count += not known
+        add(event, instant, file)
+    return count
 
 
 def code(value: str, meaning: str) -> Dataset:
@@ -409,16 +457,24 @@ def add_reports(root: Path, rng: random.Random, studies: list[dict], unit: str) 
         if not study["uid"] or rng.random() > 0.35:
             continue
         shots = [value * size for _, value in study["doses"]]
+        # What a picture's number would be in either unit: a line that is to be
+        # a shot of its own must be none of them.
+        readings = [value * scale for _, value in study["doses"] for scale in (1.0, 1e-5)]
         lines = [(f"{shot:.2e}", False) for shot in shots
                  if shot >= 0 and rng.random() < 0.7]
         for _ in range(rng.choice([0, 1, 1, 3])):
             extra = 10 ** rng.uniform(-6, -2)
-            if all(abs(extra - shot) > 0.02 * max(extra, abs(shot)) for shot in shots):
+            if all(abs(extra - shot) > 0.02 * max(extra, abs(shot)) for shot in readings):
                 lines.append((f"{extra:.2e}", True))
         rng.shuffle(lines)
         if not lines:
             continue
         study["added"] = [f"{float(line):.2e} Gy.m2" for line, extra in lines if extra]
+        # Whether the report states a dose, and one a picture has; and whether
+        # that one says in which unit the machine writes.
+        study["states"] = any(float(line) for line, _ in lines)
+        study["repeats"] = any(float(line) for line, extra in lines if not extra)
+        study["proves"] = any(1e-8 <= float(line) < 1e-2 for line, extra in lines if not extra)
         items = [report_item(("113706", "Irradiation Event X-Ray Data"), rng, children=[
                      report_item(("122130", "Dose Area Product"), rng, number=line)])
                  for line, _ in lines]
@@ -491,16 +547,18 @@ def drop_entrance_dose(reference) -> None:
     reference._tag = tag
 
 
+def readable(date: str) -> str:
+    """A study date as the Rust version reads it for the monthly sheet."""
+    old_style = re.fullmatch(r"([0-9]{4})([./-])([0-9]{2})\2([0-9]{2})", date)
+    if old_style:
+        return old_style[1] + old_style[3] + old_style[4]
+    # Too short for the reference, which then says ??/????.
+    return date if re.match(r"[0-9]{6}", date) else ""
+
+
 def same_month_rule(reference) -> None:
     """Give the reference's monthly sheet the Rust reading of odd dates."""
     original = reference._add_summary_sheet
-
-    def readable(date: str) -> str:
-        old_style = re.fullmatch(r"([0-9]{4})([./-])([0-9]{2})\2([0-9]{2})", date)
-        if old_style:
-            return old_style[1] + old_style[3] + old_style[4]
-        # Too short for the reference, which then says ??/????.
-        return date if re.match(r"[0-9]{6}", date) else ""
 
     def add_summary_sheet(workbook, frame):
         if "_sort_date" in frame.columns:
@@ -525,6 +583,59 @@ def dose_formatter(unit: str, suspicious: dict[str, set[bool]]):
         return text
 
     return format_dose
+
+
+def expect_image_table(path: Path, studies: list[dict]) -> int:
+    """Put the expected image counts under the reference's monthly exam table.
+    Returns how many images that is."""
+    book = openpyxl.load_workbook(path)
+    if len(book.sheetnames) < 2:
+        return 0
+    archive, sheet = book[book.sheetnames[0]], book[book.sheetnames[1]]
+    last_row, last_column = sheet.max_row, sheet.max_column
+    months = {sheet.cell(2, c).value: c for c in range(2, last_column)}
+    types = {sheet.cell(r, 1).value: r for r in range(3, last_row)}
+    counts: collections.Counter = collections.Counter()
+    agreeing = {s.get("maker") for s in studies if s.get("proves")}
+    for row, study in enumerate(studies, start=3):
+        exam = archive.cell(row, 2).value
+        if not exam:
+            continue
+        date = readable(study["date"])
+        month = f"{date[4:6]}/{date[:4]}" if date else "??/????"
+        values, silent, only_reported = (
+            len(study["doses"]), study["silent"], len(study["added"]))
+        # A report that matches no picture, from a machine whose reports never
+        # have, is not added up with the pictures.
+        unrelated = (values and study.get("states") and not study.get("repeats")
+                     and study["maker"] not in agreeing)
+        taken = (max(values + silent, only_reported) if unrelated
+                 else values + max(silent, only_reported))
+        counts[types[exam], months[month]] += taken
+    top = last_row + 2
+    for offset in range(last_row):
+        source_row, row = offset + 1, top + offset
+        for column in range(1, last_column + 1):
+            source = sheet.cell(source_row, column)
+            cell = sheet.cell(row, column)
+            cell._style = copy.copy(source._style)
+            if source_row == 1:
+                value = "RIEPILOGO MENSILE IMMAGINI" if column == 1 else None
+            elif source_row == 2 or column == 1:
+                value = source.value
+            else:
+                value = sum(
+                    n for (r, c), n in counts.items()
+                    if (source_row == last_row or r == source_row)
+                    and (column == last_column or c == column))
+                # A total is written even when it is nothing.
+                if source_row != last_row:
+                    value = value or None
+            cell.value = value
+        sheet.row_dimensions[row].height = sheet.row_dimensions[source_row].height
+    sheet.merge_cells(f"A{top}:{get_column_letter(last_column)}{top}")
+    book.save(path)
+    return sum(counts.values())
 
 
 def rgb(color) -> str | None:
@@ -643,6 +754,7 @@ def run_one(seed: int, args, reference) -> tuple[list[str], int, int]:
             frame = reference.scan_folder(str(tree))
             reference.build_excel(frame, str(expected))
         expect_dose_columns(expected, studies, reference.format_dose)
+        args.images += expect_image_table(expected, studies)
         chosen = [] if automatic else ["--dap-unit", unit]
         done = subprocess.run(
             [str(args.binary), str(tree), "--output", str(actual), *chosen],
@@ -673,7 +785,7 @@ def main() -> int:
     parser.add_argument("--keep", help="directory to keep failing cases in")
     args = parser.parse_args()
     args.binary = args.binary.resolve()
-    args.values = args.added = args.headless = 0
+    args.values = args.added = args.headless = args.images = 0
     reference = load_reference(args.reference.resolve())
     drop_entrance_dose(reference)
     same_month_rule(reference)
@@ -691,7 +803,7 @@ def main() -> int:
     print(f"{args.seeds - failed}/{args.seeds} seeds match "
           f"({total_files} DICOM files, {total_rows} exported rows, "
           f"{args.values} dose values of which {args.added} only in a report; "
-          f"{args.headless} files without a preamble)")
+          f"{args.headless} files without a preamble; {args.images} images counted)")
     return 1 if failed else 0
 
 

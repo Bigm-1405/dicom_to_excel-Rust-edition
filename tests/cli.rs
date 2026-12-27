@@ -95,6 +95,8 @@ struct Book {
     title: &'static str,
     headers: [&'static str; 2],
     summary_title: &'static str,
+    images_title: &'static str,
+    daily_images_title: &'static str,
     total: &'static str,
     types: [&'static str; 3],
 }
@@ -108,6 +110,8 @@ const BOOKS: [Book; 2] = [
         title: "ARCHIVIO ESAMI RX",
         headers: ["DATA ESAME", "TIPO ESAME"],
         summary_title: "RIEPILOGO MENSILE ESAMI",
+        images_title: "RIEPILOGO MENSILE IMMAGINI",
+        daily_images_title: "RIEPILOGO GIORNALIERO IMMAGINI",
         total: "TOTALE",
         types: ["RX TORACE PA", "RX GINOCCHIO LL", "RX PIEDE AP"],
     },
@@ -119,6 +123,8 @@ const BOOKS: [Book; 2] = [
         title: "X-RAY EXAM ARCHIVE",
         headers: ["EXAM DATE", "EXAM TYPE"],
         summary_title: "MONTHLY EXAM SUMMARY",
+        images_title: "MONTHLY IMAGE SUMMARY",
+        daily_images_title: "DAILY IMAGE SUMMARY",
         total: "TOTAL",
         types: ["XR CHEST PA", "XR KNEE LAT", "XR FOOT AP"],
     },
@@ -171,10 +177,23 @@ fn language_matrix() {
             assert_eq!(archive[0][6], book.dose_group, "{case}");
             assert_eq!(archive[2][6], "1.50e-05 Gy.m2", "{case}");
             assert_eq!(sheets[2].1[0][0], book.notes_title, "{case}");
+            // Exams, an empty row, then the images: the same types in the
+            // same order. The chest study has two pictures.
             let summary = &sheets[1].1;
+            assert_eq!(summary.len(), 13, "{case}");
             assert_eq!(summary[0][0], book.summary_title, "{case}");
-            assert_eq!(summary.last().unwrap()[0], book.total, "{case}");
-            assert_eq!(summary.last().unwrap().last().unwrap(), "3", "{case}");
+            assert_eq!(summary[5][0], book.total, "{case}");
+            assert_eq!(summary[5].last().unwrap(), "3", "{case}");
+            assert!(summary[6].iter().all(String::is_empty), "{case}");
+            assert_eq!(summary[7][0], book.images_title, "{case}");
+            assert_eq!(summary[8], summary[1], "{case}: the same columns");
+            for (exams, images) in summary[2..5].iter().zip(&summary[9..12]) {
+                assert_eq!(images[0], exams[0], "{case}: the same order");
+                let pictures = if exams[0] == book.types[0] { "2" } else { "1" };
+                assert_eq!(images.last().unwrap(), pictures, "{case}: {}", exams[0]);
+            }
+            assert_eq!(summary[12][0], book.total, "{case}");
+            assert_eq!(summary[12].last().unwrap(), "4", "{case}");
 
             // Patient identity never leaves the source files.
             let everything = format!("{sheets:?}{stdout}{}", text(&output.stderr));
@@ -997,7 +1016,30 @@ fn daily_grouping_language_matrix() {
                 );
             }
             assert_eq!(daily[5], [book.total, "1", "1", "1", "3"], "{case}");
-            assert_eq!(daily.len(), 6, "{case}");
+            // The images of the same days, under the exams.
+            assert_eq!(daily.len(), 13, "{case}");
+            assert!(daily[6].iter().all(String::is_empty), "{case}");
+            assert_eq!(daily[7][0], book.daily_images_title, "{case}");
+            assert_eq!(daily[8], daily[1], "{case}: the same columns");
+            for (i, (serial, exam)) in DAYS.iter().zip(book.types).enumerate() {
+                let pictures = if i == 0 { "2" } else { "1" };
+                let mut expected = vec![*serial];
+                expected.extend(
+                    columns
+                        .iter()
+                        .map(|c| if *c == exam { pictures } else { "" }),
+                );
+                expected.push(pictures);
+                assert_eq!(daily[9 + i], expected, "{case}");
+            }
+            let mut totals = vec![book.total];
+            totals.extend(
+                columns
+                    .iter()
+                    .map(|c| if *c == book.types[0] { "2" } else { "1" }),
+            );
+            totals.push("4");
+            assert_eq!(daily[12], totals, "{case}");
 
             // The console follows the interface language.
             let by_day =
@@ -1012,7 +1054,11 @@ fn daily_grouping_language_matrix() {
             {
                 let line = day_out.lines().find(|l| l.trim_start().starts_with(day));
                 let line = line.unwrap_or_else(|| panic!("{case}: no line for {day}\n{day_out}"));
-                assert!(line.ends_with(&format!("1  {exam} 1")), "{case}: {line}");
+                // Its exams, its images, then what the exams were.
+                let pictures = if day == "15/01/2023" { "2" } else { "1" };
+                let numbers: Vec<&str> = line.split_whitespace().skip(1).take(2).collect();
+                assert_eq!(numbers, ["1", pictures], "{case}: {line}");
+                assert!(line.ends_with(&format!("  {exam} 1")), "{case}: {line}");
             }
         }
     }
@@ -1122,8 +1168,13 @@ fn from_and_to_limit_the_export_by_month_or_day() {
     // The summaries follow the filter.
     assert_ok(&export(&["--from", "2024-03", "--group-by", "day"]));
     let daily = &workbook(&target)[2].1;
-    assert_eq!(daily.len(), 4, "title, header, one day, total");
+    assert_eq!(
+        daily.len(),
+        9,
+        "two tables of title, header, one day, total"
+    );
     assert_eq!(daily[2][0], DAYS[2]);
+    assert_eq!(daily[7][0], DAYS[2]);
 
     // Nothing in the dates: said, and no empty workbook written.
     for flags in [
@@ -1337,4 +1388,121 @@ fn old_style_and_unreadable_dates_in_the_monthly_sheet() {
     let out = text(&output.stdout);
     assert!(out.contains("01/2024") && out.contains("??/????"), "{out}");
     assert!(!out.contains(".0/2024"), "{out}");
+}
+
+/// `--exam` keeps only the types named, in either language and any case; the
+/// workbook says so, and a name that matches nothing writes nothing.
+#[test]
+fn exam_types_can_be_chosen_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    common::sample_tree(&dir.path().join("in"));
+    let target = dir.path().join("out.xlsx");
+    let export = |extra: &[&str]| {
+        let _ = std::fs::remove_file(&target);
+        let mut args: Vec<&dyn AsRef<OsStr>> = vec![&"in", &"-o", &target];
+        args.extend(extra.iter().map(|a| a as &dyn AsRef<OsStr>));
+        run_in(dir.path(), &args)
+    };
+    let types = || archive_types(&workbook(&target));
+    // The image table's grand total.
+    let images = || {
+        workbook(&target)[1]
+            .1
+            .last()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone()
+    };
+
+    // Italian, in any case, with spaces around it.
+    let output = export(&["--exam", " rx ginocchio ll "]);
+    assert_ok(&output);
+    assert_eq!(types(), ["RX GINOCCHIO LL"]);
+    assert_eq!(images(), "1");
+    let note = &notes_of(&target)[0];
+    assert!(note.contains("1 dei 3 studi"), "{note}");
+    assert!(
+        note.ends_with("Solo questi tipi di esame: RX GINOCCHIO LL."),
+        "{note}"
+    );
+    let out = text(&output.stdout);
+    assert!(
+        out.contains("→ 1 studio dei tipi: RX GINOCCHIO LL."),
+        "{out}"
+    );
+
+    // The English name picks the same exam from an Italian workbook, and the
+    // other way round; several names add up.
+    let output = export(&["--exam", "XR FOOT AP", "--exam", "RX TORACE PA"]);
+    assert_ok(&output);
+    assert_eq!(types(), ["RX TORACE PA", "RX PIEDE AP"]);
+    assert_eq!(images(), "3");
+    let output = export(&[
+        "--exam",
+        "RX PIEDE AP",
+        "--excel-lang",
+        "en",
+        "--ui-lang",
+        "en",
+    ]);
+    assert_ok(&output);
+    assert_eq!(types(), ["XR FOOT AP"]);
+    let note = &notes_of(&target)[0];
+    assert!(
+        note.ends_with("Only these exam types: XR FOOT AP."),
+        "{note}"
+    );
+
+    // Every type named: nothing is left out, so nothing is said.
+    let all = [
+        "--exam",
+        "RX TORACE PA",
+        "--exam",
+        "RX GINOCCHIO LL",
+        "--exam",
+        "RX PIEDE AP",
+    ];
+    assert_ok(&export(&all));
+    assert!(!notes_of(&target)[0].contains("FILTRATA"));
+
+    // Together with the years: both are said.
+    assert_ok(&export(&["--year", "2024", "--exam", "RX PIEDE AP"]));
+    let note = &notes_of(&target)[0];
+    assert!(
+        note.ends_with("Anni: 2024. Solo questi tipi di esame: RX PIEDE AP."),
+        "{note}"
+    );
+
+    // Nothing left: said, and no empty workbook.
+    let output = export(&["--year", "2024", "--exam", "RX TORACE PA"]);
+    assert_ok(&output);
+    assert!(!target.exists());
+
+    // A name that is not there stops the export, and lists those that are.
+    std::fs::write(&target, "keep me").unwrap();
+    let args: [&dyn AsRef<OsStr>; 7] = [
+        &"in",
+        &"-o",
+        &target,
+        &"--exam",
+        &"RX TORACE PA",
+        &"--exam",
+        &"RX TORACE",
+    ];
+    let output = run_in(dir.path(), &args);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep me");
+    let err = text(&output.stderr);
+    assert!(
+        err.contains("Tipo di esame non trovato: RX TORACE."),
+        "{err}"
+    );
+    assert!(
+        err.contains("RX PIEDE AP (1)") && err.contains("RX TORACE PA (1)"),
+        "{err}"
+    );
+
+    let help = text(&run_in(dir.path(), &[&"--help", &"--ui-lang", &"en"]).stdout);
+    assert!(help.contains("--exam <NAME>"), "{help}");
 }

@@ -8,7 +8,7 @@
 //! and years of days, far too many to lay out on every frame.
 
 use eframe::egui::{
-    Align, Color32, Label, Layout, Rect, RichText, ScrollArea, Sense, Stroke, TextStyle, Ui,
+    Align, Color32, Id, Label, Layout, Rect, RichText, ScrollArea, Sense, Stroke, TextStyle, Ui,
     UiBuilder, pos2, vec2,
 };
 
@@ -23,8 +23,11 @@ const MAX_NAME: f32 = 320.0;
 const MAX_COLUMN: f32 = 200.0;
 const VISIBLE_ROWS: usize = 14;
 
-pub fn show(ui: &mut Ui, t: UiLang, table: &SummaryTable, period: Period) {
+/// `what` tells apart two tables on the same page.
+pub fn show(ui: &mut Ui, t: UiLang, table: &SummaryTable, period: Period, what: &str) {
     let card = theme::palette(ui.ctx().theme()).card;
+    // Both tables have the same cells: their widgets need ids of their own.
+    let ids = ui.scope_id().with(("summary_cells", what));
     let stripe = ui.visuals().faint_bg_color;
     let line = Stroke::new(1.0, theme::palette(ui.ctx().theme()).border);
 
@@ -114,7 +117,7 @@ pub fn show(ui: &mut Ui, t: UiLang, table: &SummaryTable, period: Period) {
     let height = ROW * (rows.min(VISIBLE_ROWS) + 1) as f32 + ui.spacing().scroll.bar_width + 4.0;
 
     ScrollArea::both()
-        .id_salt(("summary_table", by_day))
+        .id_salt(("summary_table", by_day, what))
         .max_height(height)
         // Without this the table shrinks to two rows whenever it starts near
         // the bottom of the window, because the page around it also scrolls.
@@ -155,7 +158,7 @@ pub fn show(ui: &mut Ui, t: UiLang, table: &SummaryTable, period: Period) {
                     };
                     let text = number(value, is_total(j));
                     let key = (j + 1, i + 2);
-                    cell(ui, key, column_x(i), row_y(j), column_width(i), text);
+                    cell(ui, ids, key, column_x(i), row_y(j), column_width(i), text);
                 }
             }
 
@@ -170,9 +173,17 @@ pub fn show(ui: &mut Ui, t: UiLang, table: &SummaryTable, period: Period) {
                     let name = if by_day { name.monospace() } else { name };
                     (name, row_total(j))
                 };
-                cell(ui, (j + 1, 0), left, row_y(j), name_width, name);
+                cell(ui, ids, (j + 1, 0), left, row_y(j), name_width, name);
                 let total = number(total, true);
-                cell(ui, (j + 1, 1), left + name_width, row_y(j), NUMBER, total);
+                cell(
+                    ui,
+                    ids,
+                    (j + 1, 1),
+                    left + name_width,
+                    row_y(j),
+                    NUMBER,
+                    total,
+                );
             }
 
             // Frozen header.
@@ -180,14 +191,14 @@ pub fn show(ui: &mut Ui, t: UiLang, table: &SummaryTable, period: Period) {
             ui.painter().rect_filled(header, 0.0, card);
             for i in first_column..last_column {
                 let text = RichText::new(column_name(i)).monospace().strong();
-                cell(ui, (0, i + 2), column_x(i), top, column_width(i), text);
+                cell(ui, ids, (0, i + 2), column_x(i), top, column_width(i), text);
             }
             let corner = Rect::from_min_size(pos2(left, top), vec2(frozen, ROW));
             ui.painter().rect_filled(corner, 0.0, card);
             let title = RichText::new(corner_name).strong();
-            cell(ui, (0, 0), left, top, name_width, title);
+            cell(ui, ids, (0, 0), left, top, name_width, title);
             let title = RichText::new(t.col_total()).strong();
-            cell(ui, (0, 1), left + name_width, top, NUMBER, title);
+            cell(ui, ids, (0, 1), left + name_width, top, NUMBER, title);
 
             ui.painter().hline(left..=right, top + ROW, line);
             ui.painter().vline(
@@ -203,9 +214,9 @@ pub fn show(ui: &mut Ui, t: UiLang, table: &SummaryTable, period: Period) {
 /// `key` is the cell's (row, column) in the table. Widgets come and go while
 /// scrolling, so their ids must not depend on the order they are built in.
 /// Names (column 0) are aligned left, numbers and column headers right.
-fn cell(ui: &mut Ui, key: (usize, usize), x: f32, y: f32, width: f32, text: RichText) {
+fn cell(ui: &mut Ui, ids: Id, key: (usize, usize), x: f32, y: f32, width: f32, text: RichText) {
     let rect = Rect::from_min_size(pos2(x + 4.0, y), vec2(width - 8.0, ROW));
-    let id = ui.scope_id().with(("cell", key));
+    let id = ids.with(("cell", key));
     let layout = if key.1 == 0 {
         Layout::left_to_right(Align::Center)
     } else {

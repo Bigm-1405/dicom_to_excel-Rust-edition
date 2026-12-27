@@ -24,6 +24,8 @@ pub struct Image<'a> {
     pub study_uid: &'a str,
     pub date: &'a str,
     pub modality: &'a str,
+    /// SOP Class UID.
+    pub class: &'a str,
     pub description: &'a str,
     pub age: &'a str,
     /// Image and Fluoroscopy Area Dose Product.
@@ -50,6 +52,7 @@ impl Default for Image<'_> {
             study_uid: "1.2.826.0.1.1",
             date: "20230115",
             modality: "DX",
+            class: IMAGE_CLASS,
             description: "CHEST PA",
             age: "045Y",
             dose: "1.5",
@@ -72,11 +75,13 @@ fn put(object: &mut InMemDicomObject, tag: Tag, vr: VR, value: &str) {
 }
 
 const IMAGE_CLASS: &str = "1.2.840.10008.5.1.4.1.1.1.1";
+/// A screenshot, or a scan of film.
+pub const SECONDARY_CAPTURE: &str = "1.2.840.10008.5.1.4.1.1.7";
 
 /// The data set of one image; empty fields are left out.
 fn image_object(image: &Image) -> InMemDicomObject {
     let mut object = InMemDicomObject::new_empty();
-    put(&mut object, Tag(0x0008, 0x0016), VR::UI, IMAGE_CLASS);
+    put(&mut object, Tag(0x0008, 0x0016), VR::UI, image.class);
     put(&mut object, Tag(0x0008, 0x0018), VR::UI, image.sop_instance);
     if !image.time.is_empty() {
         put(&mut object, Tag(0x0008, 0x0022), VR::DA, image.date);
@@ -130,7 +135,7 @@ fn make_folder(path: &Path) {
 /// Write one image as a DICOM file.
 pub fn write_image(path: &Path, image: &Image) {
     let meta = FileMetaTableBuilder::new()
-        .media_storage_sop_class_uid(IMAGE_CLASS)
+        .media_storage_sop_class_uid(image.class)
         .media_storage_sop_instance_uid("1.2.826.0.1.2")
         .transfer_syntax(image.syntax);
     make_folder(path);

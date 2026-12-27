@@ -10,15 +10,15 @@ use std::sync::atomic::AtomicBool;
 use clap::{ArgAction, CommandFactory, FromArgMatches, Parser};
 
 use crate::debug_dump::debug_dump;
-use crate::domain::{AGE_LABELS, DapChoice, DapValues, printable};
+use crate::domain::{AGE_LABELS, DapChoice, DapValues, exam_type_for, printable};
 use crate::excel::{SaveError, SaveOutcome, build_workbook, save_workbook};
 use crate::i18n::{ExcelLang, Lang, UiLang};
 use crate::licenses;
 use crate::platform;
 use crate::scan::{AutoUnits, StudyRecord, scan};
 use crate::summary::{
-    DateRange, Period, Selection, SummaryTable, age_counts, bound_label, filter_years, narrow,
-    parse_bound, summary_table, years,
+    DateRange, Period, Selection, SummaryTable, age_counts, bound_label, exam_types, filter_years,
+    image_table, narrow, parse_bound, summary_table, years,
 };
 
 // `println!` panics once the reader has gone away (`… | head`), which would
@@ -53,6 +53,9 @@ pub struct Cli {
 
     #[arg(short, long, value_name = "YYYY[,YYYY]")]
     pub year: Option<String>,
+
+    #[arg(long, value_name = "NAME")]
+    pub exam: Vec<String>,
 
     #[arg(long)]
     pub debug: bool,
@@ -153,6 +156,7 @@ pub fn command(ui: UiLang) -> clap::Command {
         .mut_arg("folder", |a| a.help(ui.cli_help_folder()))
         .mut_arg("output", |a| a.help(ui.cli_help_output()))
         .mut_arg("year", |a| a.help(ui.cli_help_year()))
+        .mut_arg("exam", |a| a.help(ui.cli_help_exam()))
         .mut_arg("debug", |a| a.help(ui.cli_help_debug()))
         .mut_arg("debug_count", |a| a.help(ui.cli_help_debug_count()))
         .mut_arg("ui_lang", |a| {
@@ -364,8 +368,55 @@ fn choose_records<'a>(
     Ok(Some(filtered))
 }
 
+/// The exam types `--exam` asks for, named as the scan names them, or `None`
+/// for all. A name may be written as a workbook of either language writes it,
+/// in any case. `Err` holds the names that match nothing.
+fn chosen_types(
+    records: &[StudyRecord],
+    wanted: &[String],
+) -> Result<Option<BTreeSet<String>>, Vec<String>> {
+    if wanted.is_empty() {
+        return Ok(None);
+    }
+    let found = exam_types(records);
+    let mut chosen = BTreeSet::new();
+    let mut unknown = Vec::new();
+    for wanted in wanted {
+        let asked = wanted.trim().to_uppercase();
+        let mut matched = false;
+        for (name, _) in found.iter().filter(|(name, _)| !name.is_empty()) {
+            let written = |lang| exam_type_for(name, ExcelLang(lang)).to_uppercase();
+            if [Lang::It, Lang::En]
+                .into_iter()
+                .any(|l| written(l) == asked)
+            {
+                chosen.insert(name.clone());
+                matched = true;
+            }
+        }
+        if !matched {
+            unknown.push(wanted.clone());
+        }
+    }
+    if unknown.is_empty() {
+        Ok(Some(chosen))
+    } else {
+        Err(unknown)
+    }
+}
+
+/// Exam type names with their counts, as a workbook in `lang` writes them.
+fn named_types(records: &[StudyRecord], lang: ExcelLang) -> String {
+    let names: Vec<String> = exam_types(records)
+        .into_iter()
+        .filter(|(name, _)| !name.is_empty())
+        .map(|(name, count)| format!("{} ({count})", printable(&exam_type_for(&name, lang))))
+        .collect();
+    names.join(", ")
+}
+
 /// Exam types down, months across.
-fn print_months(ui: UiLang, table: &SummaryTable) {
+fn print_months(ui: UiLang, title: &str, table: &SummaryTable) {
     let total_label = ui.col_total();
     let type_width = table
         .rows
@@ -398,7 +449,7 @@ fn print_months(ui: UiLang, table: &SummaryTable) {
         line
     };
 
-    say!("\n  {}\n", ui.cli_exam_count_by_month());
+    say!("\n  {title}\n");
     let mut header = format!("    {:<type_width$}", ui.col_exam_type());
     for column in &columns {
         header.push_str(&format!(" {column:>width$}"));
@@ -419,9 +470,9 @@ fn print_months(ui: UiLang, table: &SummaryTable) {
     say!();
 }
 
-/// One line per day: its total, then what it was made of. Days are far too
-/// many to put across a terminal.
-fn print_days(ui: UiLang, table: &SummaryTable) {
+/// One line per day: its exams and images, then what the exams were. Days are
+/// far too many to put across a terminal.
+fn print_days(ui: UiLang, table: &SummaryTable, images: &SummaryTable) {
     let total_label = ui.col_total();
     let date_width = table
         .periods
@@ -432,10 +483,12 @@ fn print_days(ui: UiLang, table: &SummaryTable) {
         .max()
         .unwrap_or(0);
     let total_width = total_label.chars().count().max(5);
+    let images_label = ui.col_images();
+    let images_width = images_label.chars().count().max(5);
 
     say!("\n  {}\n", ui.cli_exam_count_by_day());
     say!(
-        "    {:<date_width$}  {total_label:>total_width$}",
+        "    {:<date_width$}  {total_label:>total_width$}  {images_label:>images_width$}",
         ui.col_exam_date()
     );
     for (day, label) in table.periods.iter().enumerate() {
@@ -446,15 +499,17 @@ fn print_days(ui: UiLang, table: &SummaryTable) {
             .map(|row| format!("{} {}", printable(&row.exam_type), row.counts[day]))
             .collect();
         say!(
-            "    {:<date_width$}  {:>total_width$}  {}",
+            "    {:<date_width$}  {:>total_width$}  {:>images_width$}  {}",
             printable(label),
             table.period_totals[day],
+            images.period_totals[day],
             types.join(", ")
         );
     }
     say!(
-        "    {total_label:<date_width$}  {:>total_width$}",
-        table.grand_total
+        "    {total_label:<date_width$}  {:>total_width$}  {:>images_width$}",
+        table.grand_total,
+        images.grand_total
     );
     say!();
 }
@@ -466,9 +521,13 @@ fn print_summary(ui: UiLang, excel: ExcelLang, records: &[&StudyRecord], period:
     say!("{rule}");
 
     if let Some(table) = summary_table(records, excel, period) {
+        let images = image_table(&table, records, excel, period);
         match period {
-            Period::Month => print_months(ui, &table),
-            Period::Day => print_days(ui, &table),
+            Period::Month => {
+                print_months(ui, ui.cli_exam_count_by_month(), &table);
+                print_months(ui, ui.cli_image_count_by_month(), &images);
+            }
+            Period::Day => print_days(ui, &table, &images),
         }
     }
 
@@ -564,6 +623,19 @@ pub fn run(cli: Cli) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    // Checked before the years are asked for.
+    let types = match chosen_types(&result.records, &cli.exam) {
+        Ok(types) => types,
+        Err(unknown) => {
+            let found = named_types(&result.records, excel);
+            complain!(
+                "❌  {}",
+                ui.cli_unknown_exam(&printable(&unknown.join(", ")), &found)
+            );
+            return ExitCode::from(2);
+        }
+    };
+
     let ranged = !range.is_open();
     let mut records = match choose_records(ui, &result.records, cli.year.as_deref(), ranged) {
         Ok(Some(records)) => records,
@@ -576,7 +648,17 @@ pub fn run(cli: Cli) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let selection = narrow(&result.records, &mut records, &range);
+    let selection = narrow(&result.records, &mut records, types.as_ref(), &range);
+    if let Some(kept) = &selection.types {
+        let names: Vec<String> = kept
+            .iter()
+            .map(|name| printable(&exam_type_for(name, excel)))
+            .collect();
+        say!(
+            "  → {}",
+            ui.cli_selected_types(records.len(), &names.join(", "))
+        );
+    }
     report_date_range(ui, records.len(), &selection);
     if records.is_empty() {
         say!("⚠️  {}", ui.cli_no_studies_after_filter());

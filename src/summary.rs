@@ -129,34 +129,65 @@ pub fn limit_dates(records: &mut Vec<&StudyRecord>, range: &DateRange) -> usize 
     undated
 }
 
+/// Keep the records of the exam types in `types`, named as the scan has them
+/// (`StudyRecord::exam_type`, so Italian, and empty for exams with no name).
+pub fn keep_types(records: &mut Vec<&StudyRecord>, types: &BTreeSet<String>) {
+    records.retain(|record| types.contains(&record.exam_type));
+}
+
+/// The exam types of the records with the number of each, by name.
+pub fn exam_types<'a>(records: impl IntoIterator<Item = &'a StudyRecord>) -> Vec<(String, usize)> {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for record in records {
+        *counts.entry(&record.exam_type).or_default() += 1;
+    }
+    counts
+        .into_iter()
+        .map(|(name, count)| (name.to_string(), count))
+        .collect()
+}
+
 /// How the exported studies were picked from those the scan found, so that a
 /// workbook holding only some of them can say so.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Selection {
-    /// Studies before the years and dates narrowed them.
+    /// Studies before the years, exam types and dates narrowed them.
     pub found: usize,
     /// The years kept, if the year choice left some out.
     pub years: Option<Vec<String>>,
+    /// The exam types kept, if the choice of types left studies out.
+    pub types: Option<Vec<String>>,
     pub range: DateRange,
     /// Left out by the range for want of a usable date.
     pub undated: usize,
 }
 
-/// Apply the date range to what the year choice left of `found`, and describe
-/// how the two narrowed it.
+/// Apply the choice of exam types and the date range to what the year choice
+/// left of `found`, and describe how the three narrowed it.
 pub fn narrow(
     found: &[StudyRecord],
     records: &mut Vec<&StudyRecord>,
+    types: Option<&BTreeSet<String>>,
     range: &DateRange,
 ) -> Selection {
     let years = (records.len() < found.len()).then(|| {
         let kept: BTreeSet<String> = records.iter().map(|r| r.year()).collect();
         kept.into_iter().collect()
     });
+    let before = records.len();
+    if let Some(types) = types {
+        keep_types(records, types);
+    }
+    let by_type = records.len() < before;
     let undated = limit_dates(records, range);
+    let types = by_type.then(|| {
+        let kept = exam_types(records.iter().copied());
+        kept.into_iter().map(|(name, _)| name).collect()
+    });
     Selection {
         found: found.len(),
         years,
+        types,
         range: range.clone(),
         undated,
     }
@@ -280,6 +311,52 @@ pub fn summary_table(
     })
 }
 
+/// `table` counting the images taken instead of the exams: the same types in
+/// the same order, and the same periods, so that the two line up.
+pub fn image_table(
+    table: &SummaryTable,
+    records: &[&StudyRecord],
+    lang: ExcelLang,
+    period: Period,
+) -> SummaryTable {
+    let mut cells: BTreeMap<(String, String), usize> = BTreeMap::new();
+    for record in records.iter().filter(|r| !r.exam_type.is_empty()) {
+        let (key, _) = period_of(&record.sort_date, period);
+        let exam_type = domain::exam_type_for(&record.exam_type, lang);
+        *cells.entry((exam_type, key)).or_default() += record.images_taken;
+    }
+    let rows: Vec<TypeRow> = table
+        .rows
+        .iter()
+        .map(|row| {
+            let counts: Vec<usize> = table
+                .period_keys
+                .iter()
+                .map(|key| {
+                    let cell = (row.exam_type.clone(), key.clone());
+                    cells.get(&cell).copied().unwrap_or(0)
+                })
+                .collect();
+            let total = counts.iter().sum();
+            TypeRow {
+                exam_type: row.exam_type.clone(),
+                counts,
+                total,
+            }
+        })
+        .collect();
+    let period_totals: Vec<usize> = (0..table.periods.len())
+        .map(|i| rows.iter().map(|r| r.counts[i]).sum())
+        .collect();
+    SummaryTable {
+        periods: table.periods.clone(),
+        period_keys: table.period_keys.clone(),
+        grand_total: period_totals.iter().sum(),
+        rows,
+        period_totals,
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AgeCounts {
     /// In the order of [`domain::AGE_LABELS`].
@@ -341,6 +418,7 @@ mod tests {
             no_dose: false,
             nested_dose: false,
             shots: Vec::new(),
+            images_taken: 0,
         }
     }
 
@@ -605,7 +683,7 @@ mod tests {
             record("2024-soon", "RX", None),
         ];
         let all: Vec<&StudyRecord> = records.iter().collect();
-        let open = narrow(&records, &mut all.clone(), &DateRange::default());
+        let open = narrow(&records, &mut all.clone(), None, &DateRange::default());
         assert_eq!(
             open,
             Selection {
@@ -618,7 +696,7 @@ mod tests {
             to: None,
         };
         let mut kept: Vec<&StudyRecord> = all[1..].to_vec();
-        let selection = narrow(&records, &mut kept, &range);
+        let selection = narrow(&records, &mut kept, None, &range);
         assert_eq!(kept.len(), 1);
         assert_eq!(selection.years, Some(vec!["2024".to_string()]));
         assert_eq!((selection.found, selection.undated), (4, 1));

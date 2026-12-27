@@ -22,6 +22,7 @@ checked at three levels.
 | Level | Where | What it drives |
 |---|---|---|
 | Command line | `tests/cli.rs`, `language_matrix`, `daily_grouping_language_matrix` | the program, then reads the workbook |
+| Workbook | `tests/images.rs` | the image counts, on files with shots saved twice, without a value or only in a report |
 | Window | `tests/gui.rs`, `language_matrix` | the real window, headless, by its labels |
 | Packaged download | `tools/smoke_test.py` | the AppImage, `.exe` and app bundles |
 
@@ -51,7 +52,8 @@ its graphics adapter, the run fails and says so.
 
 `tools/parity_check.py` generates random archives, runs the original Python
 script and this program on them, and compares the workbooks cell by cell, by
-month (the original has no other grouping). The dose columns differ on purpose:
+month (the original has no other grouping). The original counts no images: the
+tool works out the second monthly table itself from the generated files. The dose columns differ on purpose:
 one per exposure, plus values that only a dose report has. The tool works those
 out itself from the generated files (images that share times and exposure ids,
 files stored twice, reports written by pydicom) and puts them in the original's
@@ -90,6 +92,8 @@ with a **copy** of real data.
 - [ ] Exam totals agree with the original program on the same folder (doses
       differ on purpose).
 - [ ] With the right unit chosen, a few doses match the device console.
+- [ ] The image counts of a few exams match the console, including a stitched
+      (long-leg or full-spine) one.
 - [ ] A large archive: the window stays responsive while scanning and after.
 - [ ] Text is sharp on a high-DPI screen; both themes are readable.
 - [ ] Linux: the AppImage starts on the oldest distribution you care about.
