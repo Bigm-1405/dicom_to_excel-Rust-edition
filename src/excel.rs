@@ -239,7 +239,7 @@ pub fn build_workbook(
     let unread = records.iter().filter(|r| r.unread_report).count();
     let describe =
         |r: &StudyRecord| format!("{} {}", r.date, domain::exam_type_for(&r.exam_type, lang));
-    // Each group as "85+89 (date type)", by the numbers of the sheet's rows.
+    // Each group as "3+4 (date type)", by the numbers of the sheet's rows.
     let shared: Vec<String> = same_shots(records)
         .iter()
         .map(|group| {
