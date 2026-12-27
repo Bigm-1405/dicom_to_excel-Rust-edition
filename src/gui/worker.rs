@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::Context;
 
 use crate::debug_dump::{DebugDump, debug_dump};
-use crate::domain::{DapUnit, DapValues};
+use crate::domain::{DapChoice, DapValues};
 use crate::excel::{SaveError, SaveOutcome, build_workbook, save_workbook};
 use crate::i18n::ExcelLang;
 use crate::scan::{Cancelled, ScanProgress, ScanResult, StudyRecord, scan};
@@ -90,7 +90,7 @@ pub fn spawn_scan(root: PathBuf, debug_count: Option<u32>, ctx: Context) -> Job 
 #[derive(Debug, Clone, Copy)]
 pub struct ExportOptions {
     pub excel: ExcelLang,
-    pub unit: DapUnit,
+    pub unit: DapChoice,
     pub values: DapValues,
     pub period: Period,
 }

@@ -6,7 +6,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::DapUnit;
+use crate::domain::{DapChoice, DapUnit};
+use crate::scan::AutoUnits;
 use crate::scan::FromReports;
 
 /// A supported language. Italian is the default everywhere.
@@ -183,6 +184,98 @@ impl ExcelLang {
         }
     }
 
+    /// Which unit automatic mode read the images' values in, and on what
+    /// grounds.
+    pub fn note_unit_auto(self, units: &AutoUnits) -> String {
+        if units.dgycm2 + units.gym2 == 0 {
+            return match self.0 {
+                Lang::It => {
+                    "Dose: nessuna immagine di questi esami riporta un DAP diverso da zero (tag 0018,115E)."
+                }
+                Lang::En => {
+                    "Dose: no image of these exams holds a DAP other than zero (tag 0018,115E)."
+                }
+            }
+            .to_string();
+        }
+        let listed = |parts: &[(usize, &str, &str)]| {
+            parts
+                .iter()
+                .filter(|(n, _, _)| *n > 0)
+                .map(|(n, it, en)| match self.0 {
+                    Lang::It => format!("{it}: {n}"),
+                    Lang::En => format!("{en}: {n}"),
+                })
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
+        let read = listed(&[
+            (
+                units.dgycm2,
+                "letti in dGy·cm² (standard DICOM)",
+                "read as dGy·cm² (the DICOM standard)",
+            ),
+            (
+                units.gym2,
+                "letti come già in Gy·m²",
+                "read as already in Gy·m²",
+            ),
+        ]);
+        let why = listed(&[
+            (
+                units.by_report,
+                "dal report di dose dell'esame",
+                "by the exam's own dose report",
+            ),
+            (
+                units.by_device,
+                "dai report di altri esami dello stesso apparecchio",
+                "by the reports of other exams from the same device",
+            ),
+            (
+                units.by_size,
+                "dalla sola grandezza dei numeri",
+                "by the size of the numbers alone",
+            ),
+            (
+                units.by_standard,
+                "senza alcuna conferma, dallo standard DICOM",
+                "with nothing to confirm it, by the DICOM standard",
+            ),
+        ]);
+        match self.0 {
+            Lang::It => format!(
+                "Dose: l'unità del tag DICOM (0018,115E) è stata scelta automaticamente, esame per esame; tutti i valori sono scritti in Gy·m². Esami {read}. Come è stata scelta: {why}."
+            ),
+            Lang::En => format!(
+                "Dose: the unit of DICOM tag (0018,115E) was chosen automatically, exam by exam; every value is written in Gy·m². Exams {read}. How it was chosen: {why}."
+            ),
+        }
+    }
+
+    pub fn note_size_guess(self, studies: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: per alcuni esami l'unità Gy·m² è stata dedotta solo dalla grandezza dei numeri, troppo piccoli per essere dGy·cm², senza alcun report di dose che la confermi. Controllarne almeno uno sulla console. Esami: {studies}."
+            ),
+            Lang::En => format!(
+                "ATTENTION: for some exams the unit Gy·m² was inferred from the size of the numbers alone, too small to be dGy·cm², with no dose report to confirm it. Check at least one on the console. Exams: {studies}."
+            ),
+        }
+    }
+
+    /// `named` tells which exams they are.
+    pub fn note_report_disagrees(self, studies: usize, named: &str) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: il report di dose di alcuni esami non corrisponde a nessuna delle loro immagini salvate. Controllarli sulla console. Esami: {studies} ({named})."
+            ),
+            Lang::En => format!(
+                "ATTENTION: the dose report of some exams matches none of their saved images. Check them on the console. Exams: {studies} ({named})."
+            ),
+        }
+    }
+
     /// The dose reports say the images of `doubted` studies are not in the
     /// `unit` chosen, and those of `confirmed` studies are.
     pub fn note_unit_doubt(self, doubted: usize, confirmed: usize, unit: DapUnit) -> String {
@@ -302,9 +395,10 @@ ui_strings! {
         "Durante la scansione mostra i tag dei primi N file DICOM",
         "While scanning, list the tags of the first N DICOM files";
     dap_unit_label: "DAP nei file DICOM:", "DAP in the DICOM files:";
+    dap_auto: "Automatico", "Automatic";
     dap_unit_hint:
-        "Unità in cui l'apparecchio scrive il tag (0018,115E). Lo standard DICOM prevede dGy·cm²; alcuni apparecchi scrivono già in Gy·m². Il file Excel è sempre in Gy·m².",
-        "Unit in which the device writes tag (0018,115E). The DICOM standard is dGy·cm²; some devices already write Gy·m². The workbook is always in Gy·m².";
+        "Unità in cui l'apparecchio scrive il tag (0018,115E). «Automatico» la ricava esame per esame dal report di dose; senza, usa quella dello stesso apparecchio o lo standard DICOM (dGy·cm²). Il file Excel è sempre in Gy·m².",
+        "Unit in which the device writes tag (0018,115E). “Automatic” works it out exam by exam from the dose report; without one it uses that of the same device, or the DICOM standard (dGy·cm²). The workbook is always in Gy·m².";
 
     dap_values_label: "Valori DAP per esame:", "DAP values per exam:";
     dap_values_all: "Tutti i valori", "All values";
@@ -413,8 +507,8 @@ ui_strings! {
     cli_help_ui_lang: "Lingua dell'interfaccia", "Interface language";
     cli_help_excel_lang: "Lingua del file Excel", "Excel workbook language";
     cli_help_dap_unit:
-        "Unità del DAP nei file DICOM: dgycm2 (standard, predefinita) o gym2",
-        "Unit of the DAP in the DICOM files: dgycm2 (standard, default) or gym2";
+        "Unità del DAP nei file DICOM: auto (predefinita, ricavata dai report di dose), dgycm2 o gym2",
+        "Unit of the DAP in the DICOM files: auto (default, worked out from the dose reports), dgycm2 or gym2";
     cli_help_dap_values:
         "Quanti valori DAP per studio, dal primo acquisito: un numero o all (tutti, predefinito)",
         "How many DAP values per study, from the first taken: a number or all (default)";
@@ -679,6 +773,63 @@ impl UiLang {
         }
     }
 
+    /// "dGy·cm² per 134 esami (confermati dal report di dose: 129)".
+    fn auto_units(self, units: &AutoUnits) -> String {
+        let read: Vec<String> = [(DapUnit::DGyCm2, units.dgycm2), (DapUnit::GyM2, units.gym2)]
+            .into_iter()
+            .filter(|(_, n)| *n > 0)
+            .map(|(unit, n)| {
+                let unit = unit.symbol();
+                match (self.0, n) {
+                    (Lang::It, 1) => format!("{unit} per 1 esame"),
+                    (Lang::It, _) => format!("{unit} per {n} esami"),
+                    (Lang::En, 1) => format!("{unit} for 1 exam"),
+                    (Lang::En, _) => format!("{unit} for {n} exams"),
+                }
+            })
+            .collect();
+        if read.is_empty() {
+            return match self.0 {
+                Lang::It => "nessuna immagine riporta un DAP diverso da zero",
+                Lang::En => "no image holds a DAP other than zero",
+            }
+            .to_string();
+        }
+        let read = read.join(", ");
+        let proven = units.by_report;
+        match self.0 {
+            Lang::It => format!("{read} (confermati dal report di dose: {proven})"),
+            Lang::En => format!("{read} (confirmed by the dose report: {proven})"),
+        }
+    }
+
+    /// Said next to the unit choice once a folder is scanned.
+    pub fn window_auto_units(self, units: &AutoUnits) -> String {
+        format!("{}: {}.", self.dap_auto(), self.auto_units(units))
+    }
+
+    pub fn warn_size_guess(self, studies: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Esami letti in Gy·m² solo perché i numeri sono troppo piccoli per essere dGy·cm²: {studies}. Controllarne almeno uno sulla console."
+            ),
+            Lang::En => format!(
+                "Exams read as Gy·m² only because their numbers are too small to be dGy·cm²: {studies}. Check at least one on the console."
+            ),
+        }
+    }
+
+    pub fn warn_report_disagrees(self, studies: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Esami il cui report di dose non corrisponde a nessuna immagine: {studies}. Controllarli sulla console (elenco nelle note del file Excel)."
+            ),
+            Lang::En => format!(
+                "Exams whose dose report matches none of their images: {studies}. Check them on the console (listed in the workbook's notes)."
+            ),
+        }
+    }
+
     pub fn warn_unit_doubt(self, doubted: usize, confirmed: usize, unit: DapUnit) -> String {
         let (chosen, other) = (unit.symbol(), unit.other().symbol());
         match (self.0, confirmed) {
@@ -719,7 +870,17 @@ impl UiLang {
         }
     }
 
-    pub fn warn_suspicious_dose(self, n: usize, unit: DapUnit) -> String {
+    pub fn warn_suspicious_dose(self, n: usize, choice: impl Into<DapChoice>) -> String {
+        let Some(unit) = choice.into().fixed() else {
+            return match self.0 {
+                Lang::It => {
+                    format!("Studi con un DAP implausibile: {n}. Controllare sulla console.")
+                }
+                Lang::En => {
+                    format!("Studies with an implausible DAP: {n}. Check them on the console.")
+                }
+            };
+        };
         let read_as = unit.symbol();
         match (self.0, unit) {
             (Lang::It, DapUnit::DGyCm2) => format!(
@@ -739,15 +900,27 @@ impl UiLang {
 
     // ── CLI-only ─────────────────────────────────────────────────────
 
-    pub fn cli_dap_unit(self, unit: DapUnit) -> String {
+    /// `units` says what automatic mode did with the exams being exported.
+    pub fn cli_dap_unit(self, choice: impl Into<DapChoice>, units: &AutoUnits) -> String {
+        let Some(unit) = choice.into().fixed() else {
+            let read = self.auto_units(units);
+            return match self.0 {
+                Lang::It => format!(
+                    "Unità DAP scelta automaticamente: {read}. Si forza con --dap-unit dgycm2|gym2."
+                ),
+                Lang::En => format!(
+                    "DAP unit chosen automatically: {read}. Force one with --dap-unit dgycm2|gym2."
+                ),
+            };
+        };
         let read_as = unit.symbol();
         match self.0 {
-            Lang::It => {
-                format!("DAP nei file letto in {read_as}. Si cambia con --dap-unit dgycm2|gym2.")
-            }
-            Lang::En => {
-                format!("DAP in the files read as {read_as}. Change with --dap-unit dgycm2|gym2.")
-            }
+            Lang::It => format!(
+                "DAP nei file letto in {read_as}. Si cambia con --dap-unit auto|dgycm2|gym2."
+            ),
+            Lang::En => format!(
+                "DAP in the files read as {read_as}. Change with --dap-unit auto|dgycm2|gym2."
+            ),
         }
     }
 

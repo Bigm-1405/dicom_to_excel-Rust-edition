@@ -22,8 +22,9 @@ The Rust version also differs on purpose in the dose column and in how the
 monthly sheet reads odd dates, and the reference is adjusted to the same rules so
 that everything else must still match:
 
-  * the dose-area product is read in one chosen unit (--dap-unit), never
-    guessed from its size;
+  * the dose-area product is read in one unit, forced with --dap-unit or, for
+    a third of the archives, worked out by the program; never guessed value
+    by value;
   * every exposure of a study has its own dose column, in the order the images
     were taken, and values only a dose report has follow them. The expected
     values are worked out here, from the generated files, and written into the
@@ -598,6 +599,9 @@ def check_no_patient_identity(path: Path) -> list[str]:
 def run_one(seed: int, args, reference) -> tuple[list[str], int, int]:
     rng = random.Random(seed)
     unit = "gym2" if seed % 3 == 0 else "dgycm2"
+    # A third of the archives leave the unit to the program: these follow the
+    # standard, which it has to find out for itself.
+    automatic = seed % 3 == 2
     suspicious: dict[str, set[bool]] = {}
     reference.format_dose = dose_formatter(unit, suspicious)
     work = Path(tempfile.mkdtemp(prefix=f"parity-{seed}-"))
@@ -614,8 +618,7 @@ def run_one(seed: int, args, reference) -> tuple[list[str], int, int]:
             frame = reference.scan_folder(str(tree))
             reference.build_excel(frame, str(expected))
         expect_dose_columns(expected, studies, reference.format_dose)
-        # The default unit is left unsaid, so that the default is what is tested.
-        chosen = ["--dap-unit", unit] if unit != "dgycm2" else []
+        chosen = [] if automatic else ["--dap-unit", unit]
         done = subprocess.run(
             [str(args.binary), str(tree), "--output", str(actual), *chosen],
             capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=600,

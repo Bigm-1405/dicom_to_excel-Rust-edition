@@ -10,12 +10,12 @@ use std::sync::atomic::AtomicBool;
 use clap::{ArgAction, CommandFactory, FromArgMatches, Parser};
 
 use crate::debug_dump::debug_dump;
-use crate::domain::{AGE_LABELS, DapUnit, DapValues, printable};
+use crate::domain::{AGE_LABELS, DapChoice, DapValues, printable};
 use crate::excel::{SaveError, SaveOutcome, build_workbook, save_workbook};
 use crate::i18n::{ExcelLang, Lang, UiLang};
 use crate::licenses;
 use crate::platform;
-use crate::scan::{StudyRecord, scan};
+use crate::scan::{AutoUnits, StudyRecord, scan};
 use crate::summary::{
     DateRange, Period, Selection, SummaryTable, age_counts, bound_label, filter_years, narrow,
     parse_bound, summary_table, years,
@@ -71,8 +71,8 @@ pub struct Cli {
     #[arg(long, value_name = "it|en", value_enum, ignore_case = true)]
     pub excel_lang: Option<Lang>,
 
-    #[arg(long, value_name = "dgycm2|gym2", value_enum, ignore_case = true)]
-    pub dap_unit: Option<DapUnit>,
+    #[arg(long, value_name = "auto|dgycm2|gym2", value_enum, ignore_case = true)]
+    pub dap_unit: Option<DapChoice>,
 
     #[arg(long, value_name = "N|all", value_parser = <DapValues as std::str::FromStr>::from_str)]
     pub dap_values: Option<DapValues>,
@@ -104,7 +104,7 @@ pub struct Cli {
 pub struct GuiOverrides {
     pub ui_lang: Option<Lang>,
     pub excel_lang: Option<Lang>,
-    pub dap_unit: Option<DapUnit>,
+    pub dap_unit: Option<DapChoice>,
     pub dap_values: Option<DapValues>,
     pub group_by: Option<Period>,
     pub folder: Option<PathBuf>,
@@ -495,7 +495,7 @@ fn save_error_message(ui: UiLang, error: SaveError) -> String {
 pub fn run(cli: Cli) -> ExitCode {
     let ui = UiLang(cli.ui_lang.unwrap_or_default());
     let excel = ExcelLang(cli.excel_lang.unwrap_or_default());
-    let unit = cli.dap_unit.unwrap_or_default();
+    let choice = cli.dap_unit.unwrap_or_default();
     let values = cli.dap_values.unwrap_or_default();
     let period = cli.group_by.unwrap_or_default();
 
@@ -524,7 +524,7 @@ pub fn run(cli: Cli) -> ExitCode {
     if cli.debug {
         match debug_dump(&folder, cli.debug_count, &cancel) {
             Ok(dump) => {
-                let _ = write!(io::stdout(), "\n{}", dump.render(ui, unit));
+                let _ = write!(io::stdout(), "\n{}", dump.render(ui, choice));
             }
             Err(_) => return ExitCode::FAILURE,
         }
@@ -552,11 +552,11 @@ pub fn run(cli: Cli) -> ExitCode {
         )
     );
     if report.dose_reports > 0 {
-        let added = report.from_reports(unit);
+        let added = report.from_reports(choice);
         let line = ui.dose_reports(report.dose_reports, added, report.report_only_studies);
         say!("  {line}\n");
     }
-    print_warnings(&report.warnings(ui, unit));
+    print_warnings(&report.warnings(ui, choice));
 
     if result.records.is_empty() {
         say!("⚠️  {}", ui.no_studies());
@@ -586,15 +586,19 @@ pub fn run(cli: Cli) -> ExitCode {
     if let Some(limit) = values.limit() {
         let cut = records
             .iter()
-            .filter(|r| values.shown(r.daps(unit).len()) < r.daps(unit).len())
+            .filter(|r| {
+                let daps = r.daps(r.unit_for(choice)).len();
+                values.shown(daps) < daps
+            })
             .count();
         if cut > 0 {
             complain!("⚠️  {}", ui.warn_more_values(cut, limit));
         }
     }
-    say!("    {}", ui.cli_dap_unit(unit));
+    let units = AutoUnits::of(records.iter().copied());
+    say!("    {}", ui.cli_dap_unit(choice, &units));
     say!("📊  {}", ui.cli_building());
-    let bytes = match build_workbook(&records, excel, unit, values, period, &selection) {
+    let bytes = match build_workbook(&records, excel, choice, values, period, &selection) {
         Ok(bytes) => bytes,
         Err(e) => {
             complain!("❌  {}", ui.error(&e.to_string()));

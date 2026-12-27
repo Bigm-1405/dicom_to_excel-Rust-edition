@@ -13,10 +13,13 @@ use rust_xlsxwriter::{
     Color, ExcelDateTime, Format, FormatAlign, FormatBorder, Workbook, Worksheet, XlsxError,
 };
 
-use crate::domain::{self, AGE_LABELS, DapUnit, DapValues};
+use crate::domain::{self, AGE_LABELS, DapChoice, DapValues};
 use crate::i18n::ExcelLang;
-use crate::scan::{FromReports, StudyRecord};
+use crate::scan::{AutoUnits, FromReports, StudyRecord};
 use crate::summary::{Period, Selection, SummaryTable, bound_label, summary_table};
+
+/// How many exams a note names before it only counts the rest.
+const MAX_NAMED: usize = 20;
 
 const BLUE: Color = Color::RGB(0xBDD7EE);
 const GREY: Color = Color::RGB(0xD9D9D9);
@@ -94,11 +97,12 @@ fn set_width(sheet: &mut Worksheet, col: u16, chars: u32) -> Result<(), XlsxErro
 pub fn build_workbook(
     records: &[&StudyRecord],
     lang: ExcelLang,
-    unit: DapUnit,
+    choice: impl Into<DapChoice>,
     values: DapValues,
     period: Period,
     selection: &Selection,
 ) -> Result<Vec<u8>, XlsxError> {
+    let choice = choice.into();
     let text = lang.text();
     let mut workbook = Workbook::new();
     let sheet = workbook.add_worksheet();
@@ -107,7 +111,7 @@ pub fn build_workbook(
     // As many dose columns as the study that shows the most values needs.
     let dose_columns = records
         .iter()
-        .map(|record| values.shown(record.daps(unit).len()))
+        .map(|record| values.shown(record.daps(record.unit_for(choice)).len()))
         .max()
         .unwrap_or(0)
         .clamp(1, MAX_DOSE_COLUMNS);
@@ -179,7 +183,7 @@ pub fn build_workbook(
             let mark = if marked == Some(offset) { "X" } else { "" };
             write_text(sheet, row, COL_AGE + offset, mark, &center)?;
         }
-        let daps = record.daps(unit);
+        let daps = record.daps(record.unit_for(choice));
         let shown = values.shown(daps.len()).min(dose_columns);
         cut_short += usize::from(shown < daps.len());
         from_reports.add(&daps[..shown]);
@@ -209,19 +213,38 @@ pub fn build_workbook(
         write_daily_sheet(workbook.add_worksheet(), &table, lang)?;
     }
     // What has been left out, or may be wrong, comes first.
-    let doubted = records.iter().filter(|r| r.unit_doubted(unit)).count();
-    let confirmed = records
+    // Automatic mode follows the reports, so only a forced unit can be doubted.
+    let doubt = choice.fixed().and_then(|unit| {
+        let doubted = records.iter().filter(|r| r.unit_doubted(unit)).count();
+        let confirmed = records
+            .iter()
+            .filter(|r| r.unit_doubted(unit.other()))
+            .count();
+        (doubted > 0).then(|| lang.note_unit_doubt(doubted, confirmed, unit))
+    });
+    let guessed = match choice {
+        DapChoice::Auto => AutoUnits::of(records.iter().copied()).by_size,
+        _ => 0,
+    };
+    let odd: Vec<String> = records
         .iter()
-        .filter(|r| r.unit_doubted(unit.other()))
-        .count();
+        .filter(|r| r.report_disagrees)
+        .map(|r| format!("{} {}", r.date, domain::exam_type_for(&r.exam_type, lang)))
+        .collect();
+    let mut named = odd[..odd.len().min(MAX_NAMED)].join("; ");
+    if odd.len() > MAX_NAMED {
+        named.push_str(&format!("; +{}", odd.len() - MAX_NAMED));
+    }
     let unread = records.iter().filter(|r| r.unread_report).count();
     let left_out: Vec<String> = filtered_note(records.len(), lang, selection)
         .into_iter()
         .chain((cut_short > 0).then(|| lang.note_first_values(dose_columns, cut_short)))
-        .chain((doubted > 0).then(|| lang.note_unit_doubt(doubted, confirmed, unit)))
+        .chain(doubt)
+        .chain((guessed > 0).then(|| lang.note_size_guess(guessed)))
+        .chain((!odd.is_empty()).then(|| lang.note_report_disagrees(odd.len(), &named)))
         .chain((unread > 0).then(|| lang.note_unread_reports(unread)))
         .collect();
-    let notes = notes(records, lang, unit, suspicious, from_reports);
+    let notes = notes(records, lang, choice, suspicious, from_reports);
     write_notes_sheet(workbook.add_worksheet(), &left_out, &notes, lang)?;
 
     workbook.save_to_buffer()
@@ -252,18 +275,19 @@ fn filtered_note(kept: usize, lang: ExcelLang, selection: &Selection) -> Option<
 fn notes(
     records: &[&StudyRecord],
     lang: ExcelLang,
-    unit: DapUnit,
+    choice: DapChoice,
     suspicious: usize,
     from_reports: FromReports,
 ) -> Vec<String> {
     let text = lang.text();
     let entrance_only = records.iter().filter(|r| r.entrance_only).count();
 
-    let unit_note = match unit {
-        DapUnit::DGyCm2 => text.note_unit_dgycm2,
-        DapUnit::GyM2 => text.note_unit_gym2,
+    let unit_note = match choice {
+        DapChoice::DGyCm2 => text.note_unit_dgycm2.to_string(),
+        DapChoice::GyM2 => text.note_unit_gym2.to_string(),
+        DapChoice::Auto => lang.note_unit_auto(&AutoUnits::of(records.iter().copied())),
     };
-    let mut notes = vec![text.note_not_medical.to_string(), unit_note.to_string()];
+    let mut notes = vec![text.note_not_medical.to_string(), unit_note];
     if suspicious > 0 {
         notes.push(lang.note_suspicious_doses(suspicious));
     }

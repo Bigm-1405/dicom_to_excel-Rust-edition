@@ -5,13 +5,14 @@
 > 100,000.** It takes a raw value under 0.1 as already being in Gy·m², and puts
 > the entrance dose in the DAP column when there is no dose-area product. Use
 > [v0.1.0-rc.2](https://github.com/Bigm-1405/dicom_to_excel-Rust-edition/releases/tag/v0.1.0-rc.2) or later and export again.
-> If your device writes Gy·m², select that unit.
+> Up to rc.4 the dose unit had to be chosen by hand; from rc.5 the program
+> [works it out](#the-dose-unit).
 >
 > **Non affidarsi alle dosi di v0.1.0-rc.1: possono essere sbagliate di 100 000
 > volte.** Un valore grezzo sotto 0,1 è considerato già in Gy·m² e, senza un
 > prodotto dose-area, nella colonna DAP finisce la dose di ingresso. Usare la
-> v0.1.0-rc.2 o successiva e rifare le esportazioni. Se l'apparecchio scrive in
-> Gy·m², scegliere quell'unità.
+> v0.1.0-rc.2 o successiva e rifare le esportazioni. Fino alla rc.4 l'unità
+> della dose andava scelta a mano; dalla rc.5 la ricava il programma.
 
 Reads the DICOM headers in an OsiriX MD study folder and writes a formatted
 Excel archive of X-ray exams: one row per study, plus a summary by month or
@@ -75,11 +76,11 @@ Run it with no arguments.
    press **Scan**, choose the `.xlsx` file.
 2. **Years & filters** — tick the years to export. **Count and filter by:
    Day / Month** sets what the summary counts and what **From / To** offer;
-   leave those on *Any* to export everything in the ticked years. Check **DAP in
-   the DICOM files**: the unit in which your device writes the dose (see
-   [below](#verify-these-before-you-trust-the-numbers)). **DAP values per exam**
-   is *All values* unless you untick it and give a number. **Debug** also prints
-   the raw tag values of the first *N* files.
+   leave those on *Any* to export everything in the ticked years. Leave **DAP in
+   the DICOM files** on *Automatic* (see [the dose unit](#the-dose-unit)); the
+   line below it says what was decided. **DAP values per exam** is *All values*
+   unless you untick it and give a number. **Debug** also prints the raw tag
+   values of the first *N* files.
 3. **Export Excel.** If the workbook is open in another program, it is saved
    next to it as `name_<timestamp>.xlsx` and a banner says so.
 
@@ -87,9 +88,9 @@ The **Summary** tab lists data-quality checks above the summary table. Read
 them: they tell you which numbers to distrust.
 
 The top bar holds two independent language selectors, the light/dark switch
-and **About / Disclaimer**. Theme, languages, the Day / Month choice and the
-dose unit are remembered; folder paths, the From / To dates and the number of
-DAP values are not.
+and **About / Disclaimer**. Theme, languages and the Day / Month choice are
+remembered; folder paths, the From / To dates, the number of DAP values and a
+forced dose unit are not.
 
 ## Command line
 
@@ -102,7 +103,8 @@ dicom_to_excel [OPTIONS] [FOLDER]
       --debug-count <N>         number of files for --debug (default 10)
       --ui-lang <it|en>         language of the program (default it)
       --excel-lang <it|en>      language of the workbook (default it)
-      --dap-unit <dgycm2|gym2>  unit of the dose in the files (default dgycm2)
+      --dap-unit <auto|dgycm2|gym2>
+                                unit of the dose in the files (default auto)
       --dap-values <N|all>      DAP values per exam, from the first (default all)
       --group-by <day|month>    count exams by month (default) or by day
       --from <DATE>             only studies from this date on (inclusive)
@@ -186,20 +188,34 @@ Italian result, so switching language never changes which studies are counted.
 - After a scan the program says how many reports it read, how many values no
   image has and how many exams have no image at all.
 
+### The dose unit
+
+DICOM defines `0018,115E` in dGy·cm², but some devices write Gy·m² there (the
+original script names Fujifilm CALNEO), and reading one as the other is wrong by
+a factor of **100,000**. A dose report names its own unit, so by default
+(*Automatic*) the program decides exam by exam, in this order:
+
+1. **The exam's own dose report**: the unit in which the images agree with it.
+2. **The same device's other reports**, for an exam without one, if they all
+   agree. A device is its manufacturer, model, station name and serial number.
+3. **The size of the numbers**, only for a device that no report speaks for, and
+   only if every one of at least three values is impossibly small as dGy·cm²:
+   it is then read as Gy·m². The program says so: check one on the console.
+4. **The DICOM standard**, dGy·cm².
+
+The notes sheet counts how many exams were decided each way. A unit can be
+forced on every exam in the window or with `--dap-unit dgycm2|gym2`; the choice
+is not remembered. The workbook is always in Gy·m².
+
 ### Verify these before you trust the numbers
 
 The application flags the affected studies where it can.
 
-- **Check the dose unit.** `0018,115E` is read as dGy·cm², as DICOM defines it,
-  and written in Gy·m². Some devices already write Gy·m² (the original script
-  names Fujifilm CALNEO): then choose `Gy·m²` in the window or pass
-  `--dap-unit gym2`, or every value is **100,000 times too low**. Values that
-  an X-ray exam can hardly give in the chosen unit are highlighted in yellow:
-  under 0.001 read as dGy·cm², 0.01 or more read as Gy·m², and zero or negative
-  values. The highlight catches most wrong choices, not all, so compare a few
-  studies with the device console. Where there are dose reports, which name
-  their own unit, the program also says when they agree with the images only in
-  the other unit.
+- **Exams whose report matches none of their images** are counted by the
+  program and named on the notes sheet (date and exam type).
+- **Values an X-ray exam can hardly give** are highlighted in yellow: under
+  0.001 read as dGy·cm², 0.01 or more read as Gy·m², and zero or negative
+  values. The highlight does not catch every mistake.
 - **Check a few exams against the device.** Dose reports are read as the DICOM
   standard describes them and tested with generated files, not with yours. Look
   first at exams with a value that no image has, and at exams with no image at
@@ -220,9 +236,10 @@ These behaviours of the original program are kept:
 - A date written `YYYY.MM.DD` is counted in its month; the original makes a
   column such as `.0/2024`. A date with no readable year and month is counted
   under `??/????`.
-- The dose unit is chosen, not guessed from the size of the number. The
-  original takes values under 0.1 as already being in Gy·m², which turns a
-  small dGy·cm² exposure into one 100,000 times too large.
+- The dose unit is not guessed number by number (see [the dose
+  unit](#the-dose-unit)). The original takes each value under 0.1 as already
+  being in Gy·m², which turns a small dGy·cm² exposure into one 100,000 times
+  too large.
 - An entrance dose (`0040,8302`, `0040,0302`) is never put in the DAP column.
   The original used it when there was no dose-area product.
 - Doubtful dose cells are highlighted, and a sheet of notes is added.

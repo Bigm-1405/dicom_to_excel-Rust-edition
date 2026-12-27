@@ -334,8 +334,10 @@ mod tests {
             entrance_only: false,
             report_only: false,
             unread_report: false,
-            doubt_dgycm2: false,
-            doubt_gym2: false,
+            proven_unit: None,
+            auto_unit: Default::default(),
+            auto_basis: None,
+            report_disagrees: false,
         }
     }
 

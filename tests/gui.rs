@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use calamine::{Reader, Xlsx, open_workbook};
 use dicom_to_excel::cli::GuiOverrides;
-use dicom_to_excel::domain::{DapUnit, DapValues};
+use dicom_to_excel::domain::{DapChoice, DapValues};
 use dicom_to_excel::gui::{App, ThemeChoice};
 use dicom_to_excel::i18n::{ExcelLang, Lang, UiLang};
 use dicom_to_excel::summary::Period;
@@ -185,12 +185,14 @@ fn the_two_language_selectors_are_independent() {
 #[test]
 fn the_dap_unit_selector_changes_what_is_exported() {
     let (_dir, mut window, target) = scanned(Lang::En, Lang::En);
-    assert_eq!(window.state().dap_unit(), DapUnit::DGyCm2, "default");
+    assert_eq!(window.state().dap_unit(), DapChoice::Auto, "default");
     // The sample doses are 1.5 and 0.5: ordinary for dGy·cm², not for Gy·m².
-    assert!(!shows(&window, "implausible read as"));
+    assert!(!shows(&window, "implausible"));
+    assert!(shows(&window, "Automatic: dGy·cm² for 2 exams"));
 
     click(&mut window, "Gy·m²");
-    assert_eq!(window.state().dap_unit(), DapUnit::GyM2);
+    assert_eq!(window.state().dap_unit(), DapChoice::GyM2);
+    assert!(!shows(&window, "Automatic:"));
     assert!(shows(&window, "implausible read as Gy·m²: 2."));
     click(&mut window, "Export Excel");
     let doses = |path: &Path| {
@@ -206,8 +208,12 @@ fn the_dap_unit_selector_changes_what_is_exported() {
     assert_eq!(doses(&target), ["1.50e+00 Gy.m2", "5.00e-01 Gy.m2", ""]);
 
     click(&mut window, "dGy·cm² (standard)");
-    assert_eq!(window.state().dap_unit(), DapUnit::DGyCm2);
+    assert_eq!(window.state().dap_unit(), DapChoice::DGyCm2);
     assert!(!shows(&window, "implausible read as"));
+
+    click(&mut window, "Automatic");
+    assert_eq!(window.state().dap_unit(), DapChoice::Auto);
+    assert!(shows(&window, "Automatic: dGy·cm² for 2 exams"));
 }
 
 #[test]
