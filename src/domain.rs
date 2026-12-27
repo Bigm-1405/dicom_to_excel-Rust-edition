@@ -8,7 +8,6 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::Regex;
-use serde::{Deserialize, Serialize};
 
 use crate::i18n::{ExcelLang, Lang};
 
@@ -23,18 +22,50 @@ pub const DOSE_CONVERSION: f64 = 1e-5;
 ///
 /// DICOM defines dGy·cm². The original script guessed per value (0.1 and above:
 /// dGy·cm², below: Gy·m²), which turns a small dGy·cm² exposure into one
-/// 100 000 times too large. The unit is now chosen, never guessed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, clap::ValueEnum)]
+/// 100 000 times too large. One value's size never decides its unit here: see
+/// [`DapChoice::Auto`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DapUnit {
     /// What the DICOM standard defines.
     #[default]
-    #[serde(rename = "dgycm2")]
-    #[value(name = "dgycm2")]
     DGyCm2,
     /// Some devices write the converted value.
-    #[serde(rename = "gym2")]
+    GyM2,
+}
+
+/// Who decides the unit. Never remembered between sessions: a unit forced once
+/// must not stay in force unnoticed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+pub enum DapChoice {
+    /// The program, exam by exam: from the exam's own dose report, else from
+    /// those of the same device, else the DICOM standard.
+    #[default]
+    #[value(name = "auto")]
+    Auto,
+    #[value(name = "dgycm2")]
+    DGyCm2,
     #[value(name = "gym2")]
     GyM2,
+}
+
+impl DapChoice {
+    /// The unit forced on every exam, if one is.
+    pub fn fixed(self) -> Option<DapUnit> {
+        match self {
+            DapChoice::Auto => None,
+            DapChoice::DGyCm2 => Some(DapUnit::DGyCm2),
+            DapChoice::GyM2 => Some(DapUnit::GyM2),
+        }
+    }
+}
+
+impl From<DapUnit> for DapChoice {
+    fn from(unit: DapUnit) -> Self {
+        match unit {
+            DapUnit::DGyCm2 => DapChoice::DGyCm2,
+            DapUnit::GyM2 => DapChoice::GyM2,
+        }
+    }
 }
 
 impl DapUnit {
@@ -462,6 +493,32 @@ pub fn format_gym2(value: f64) -> String {
 /// its unit, so such a value is nonsense rather than in the wrong unit.
 pub fn report_dose_is_suspicious(gym2: f64) -> bool {
     !(1e-8..10.0).contains(&gym2)
+}
+
+/// Whether a dose report's value can show which unit the images are written
+/// in. Stricter than [`report_dose_is_suspicious`]: a report that put dGy·cm²
+/// numbers under "Gy·m²" must not decide it.
+pub fn report_dose_proves_unit(gym2: f64) -> bool {
+    (1e-8..1e-2).contains(&gym2)
+}
+
+/// Whether the values of one device, with no dose report to go by, can only be
+/// Gy·m²: read as dGy·cm² every one would be impossibly small. At least three
+/// are wanted, so that a stray exposure decides nothing. Zero and nonsense tell
+/// neither way.
+pub fn only_gym2_fits<'a>(raws: impl IntoIterator<Item = &'a str>) -> bool {
+    let mut telling = 0;
+    for raw in raws {
+        let odd_dgycm2 = dose_is_suspicious(raw, DapUnit::DGyCm2);
+        if odd_dgycm2 && dose_is_suspicious(raw, DapUnit::GyM2) {
+            continue;
+        }
+        if !odd_dgycm2 {
+            return false;
+        }
+        telling += 1;
+    }
+    telling >= 3
 }
 
 /// Completed years from one `YYYYMMDD` (or `YYYY.MM.DD`) date to another.

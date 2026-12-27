@@ -169,8 +169,9 @@ pub fn card(theme: Theme) -> Frame {
 mod tests {
     use eframe::egui::{Context, FontFamily, FontId, RawInput};
 
-    use crate::domain::DapUnit;
-    use crate::i18n::{Lang, UiLang, all_fixed_ui_strings};
+    use crate::domain::{DapChoice, DapUnit};
+    use crate::i18n::{ExcelLang, Lang, UiLang, all_fixed_ui_strings};
+    use crate::scan::AutoUnits;
 
     /// A missing glyph renders as an empty box.
     #[test]
@@ -187,6 +188,14 @@ mod tests {
             .map(str::to_string)
             .collect();
         texts.push("✔ ⚠ ✖ àèéìòù".to_string());
+        let units = AutoUnits {
+            dgycm2: 2,
+            gym2: 1,
+            by_report: 1,
+            by_device: 1,
+            by_size: 1,
+            by_standard: 0,
+        };
         for lang in [Lang::It, Lang::En] {
             let ui = UiLang(lang);
             texts.extend([
@@ -200,7 +209,15 @@ mod tests {
                 ui.warn_entrance_only(2),
                 ui.warn_suspicious_dose(2, DapUnit::DGyCm2),
                 ui.warn_suspicious_dose(2, DapUnit::GyM2),
-                ui.cli_dap_unit(DapUnit::GyM2),
+                ui.warn_suspicious_dose(2, DapChoice::Auto),
+                ui.cli_dap_unit(DapUnit::GyM2, &AutoUnits::default()),
+                ui.cli_dap_unit(DapChoice::Auto, &units),
+                ui.cli_dap_unit(DapChoice::Auto, &AutoUnits::default()),
+                ui.window_auto_units(&units),
+                ui.warn_size_guess(2),
+                ui.warn_report_disagrees(2),
+                // Not an interface string, but easy to check here.
+                ExcelLang(lang).note_unit_auto(&units),
                 ui.warn_no_type(2),
                 ui.refuse_dicom_overwrite("/a"),
                 ui.output_is_folder("/a"),

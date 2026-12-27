@@ -1,10 +1,14 @@
 ## Dose DAP: leggere prima di usare i dati
 
-- Il tag DICOM `(0018,115E)` viene letto in **dGy·cm²**, come previsto dallo
-  standard, e non più indovinato dalla grandezza del numero.
-- Se l'apparecchio scrive già in **Gy·m²**, sceglierlo (scheda «Anni e filtri»,
-  oppure `--dap-unit gym2`), altrimenti i valori risultano 100 000 volte troppo
-  bassi. I valori implausibili sono evidenziati in giallo.
+- Il tag DICOM `(0018,115E)` è in **dGy·cm²** per lo standard, ma alcuni
+  apparecchi scrivono già in **Gy·m²**: scambiare le due unità sbaglia di
+  100 000 volte. Ora **l'unità la sceglie il programma**, esame per esame: dal
+  report di dose dell'esame; se manca, da quelli dello stesso apparecchio;
+  altrimenti lo standard. Solo per un apparecchio senza alcun report, con
+  numeri tutti impossibili in dGy·cm², assume Gy·m², e lo scrive.
+- Il foglio *Note* dice quale unità è stata usata e su che base. Si può forzare
+  l'unità (scheda «Anni e filtri», oppure `--dap-unit dgycm2|gym2`); la scelta
+  non viene ricordata. I valori implausibili sono evidenziati in giallo.
 - La dose di ingresso (Entrance Dose) non è più riportata nella colonna DAP.
 - Per ogni studio sono riportati tutti i valori DAP, uno per colonna, non la
   somma.
@@ -15,11 +19,15 @@
 
 ## DAP dose: read this before using the data
 
-- DICOM tag `(0018,115E)` is read as **dGy·cm²**, as the standard defines it,
-  instead of being guessed from the size of the number.
-- If your device already writes **Gy·m²**, select it (Years & Filters card, or
-  `--dap-unit gym2`), or every value will be 100,000 times too low. Implausible
-  values are highlighted in yellow.
+- DICOM tag `(0018,115E)` is in **dGy·cm²** by the standard, but some devices
+  already write **Gy·m²**: reading one as the other is wrong by a factor of
+  100,000. **The program now chooses the unit**, exam by exam: from the exam's
+  dose report; without one, from those of the same device; otherwise the
+  standard. Only for a device with no report at all, whose numbers are all
+  impossible in dGy·cm², does it assume Gy·m², and it says so.
+- The *Notes* sheet says which unit was used and why. A unit can be forced
+  (Years & Filters card, or `--dap-unit dgycm2|gym2`); the choice is not
+  remembered. Implausible values are highlighted in yellow.
 - An entrance dose is no longer put in the DAP column.
 - Each study shows all its DAP values, one per column, not their sum.
 - **Redo exports made with v0.1.0-rc.1**: values can differ. If your device
@@ -29,30 +37,21 @@
 
 ## Novità di questa versione
 
-- **Ogni valore DAP ha la sua colonna**, nell'ordine di acquisizione. Prima ne
-  compariva uno solo per studio.
-- **Letti i report di dose** (DICOM SR): compaiono anche i valori che nessuna
-  immagine salvata contiene e gli esami che hanno solo il report. I totali per
-  esame non sono riportati.
-- Si può limitare il numero di valori per esame (campo «Valori DAP per esame»,
-  oppure `--dap-values N`); in tal caso il foglio *Note* lo dichiara.
-- Il programma avvisa se un report contiene un valore che non sa leggere, o se
-  i report indicano che l'unità DAP scelta è sbagliata.
-- La lettura dei report è stata provata con file di prova, non con quelli del
-  vostro apparecchio: controllare qualche esame sulla console.
+- **Unità DAP automatica** (vedi sopra): è la nuova impostazione iniziale, anche
+  per chi in precedenza aveva scelto un'unità.
+- Gli esami il cui report di dose non corrisponde a nessuna immagine sono
+  contati ed elencati (data e tipo di esame) nel foglio *Note*.
+- La scelta automatica è stata provata con file di prova: controllare qualche
+  esame sulla console.
 
 ## New in this version
 
-- **Every DAP value has its own column**, in the order acquired. Before, each
-  study showed only one.
-- **Dose reports are read** (DICOM SR): values that no saved image holds are
-  listed too, and so are exams that have only a report. Exam totals are not.
-- The number of values per exam can be limited (the *DAP values per exam*
-  field, or `--dap-values N`); the *Notes* sheet then says so.
-- The program says when a report holds a value it cannot read, or when the
-  reports show that the chosen DAP unit is wrong.
-- Report reading has been tested with generated files, not with your device's:
-  check a few exams on the console.
+- **Automatic DAP unit** (see above): the new starting setting, also for anyone
+  who had chosen a unit before.
+- Exams whose dose report matches none of their images are counted and listed
+  (date and exam type) on the *Notes* sheet.
+- The automatic choice has been tested with generated files: check a few exams
+  on the console.
 
 ## Download
 

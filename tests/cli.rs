@@ -488,7 +488,8 @@ fn only_the_implausible_values_are_highlighted() {
     assert!(notes(&workbook(&target)).contains("to be checked: 1."));
 }
 
-/// The unit is what the user says, never a guess from the size of the number.
+/// A unit given on the command line is used for every value, whatever its size.
+/// Left out, it is worked out: see also `units.rs`.
 #[test]
 fn the_dap_unit_decides_the_dose() {
     let dir = tempfile::tempdir().unwrap();
@@ -507,12 +508,33 @@ fn the_dap_unit_decides_the_dose() {
     let amber = Some("FFFFE699".to_string());
     let base = ["in", "--ui-lang=en", "--excel-lang=en", "-o"];
 
-    let target = dir.path().join("standard.xlsx");
+    // One ordinary value among them shows that the standard is followed.
+    let target = dir.path().join("automatic.xlsx");
     let output = run_in(
         dir.path(),
         &[&base[0], &base[1], &base[2], &base[3], &target],
     );
     assert_ok(&output);
+    let automatic = workbook(&target);
+    assert!(notes(&automatic).contains("chosen automatically"));
+    assert!(text(&output.stdout).contains("chosen automatically: dGy·cm² for 3 exams"));
+    assert!(text(&output.stderr).contains("with an implausible DAP: 1."));
+
+    let target = dir.path().join("standard.xlsx");
+    let output = run_in(
+        dir.path(),
+        &[
+            &base[0],
+            &base[1],
+            &base[2],
+            &base[3],
+            &target,
+            &"--dap-unit",
+            &"dgycm2",
+        ],
+    );
+    assert_ok(&output);
+    assert_eq!(dose_column(&automatic), dose_column(&workbook(&target)));
     let sheets = workbook(&target);
     assert_eq!(
         dose_column(&sheets),
@@ -679,7 +701,7 @@ fn errors_and_help_follow_the_interface_language() {
     assert_ok(&english);
     assert!(text(&english.stdout).contains("Excel workbook language"));
     for help in [&italian, &english] {
-        assert!(text(&help.stdout).contains("--dap-unit <dgycm2|gym2>"));
+        assert!(text(&help.stdout).contains("--dap-unit <auto|dgycm2|gym2>"));
     }
     let bad_unit = run_in(dir.path(), &[&".", &"--dap-unit", &"mgy"]);
     assert_eq!(bad_unit.status.code(), Some(2));
@@ -704,8 +726,27 @@ fn debug_output() {
     );
     assert!(stdout.contains("File #2: IM0002"), "{stdout}");
     assert!(!stdout.contains("File #3"), "{stdout}");
-    assert!(stdout.contains("→  1.50e-05 Gy.m2"), "{stdout}");
+    // Nothing has decided the unit yet, so both readings are shown.
+    assert!(
+        stdout.contains("→  dGy·cm²: 1.50e-05 Gy.m2 | Gy·m²: 1.50e+00 Gy.m2"),
+        "{stdout}"
+    );
     assert!(!stdout.contains("ZZSECRET"), "{stdout}");
+
+    let forced = run_in(
+        dir.path(),
+        &[
+            &"in",
+            &"--debug",
+            &"--debug-count",
+            &"1",
+            &"--dap-unit",
+            &"gym2",
+        ],
+    );
+    assert_ok(&forced);
+    let stdout = text(&forced.stdout);
+    assert!(stdout.contains("→  1.50e+00 Gy.m2\n"), "{stdout}");
 }
 
 /// A workbook open in another program must not lose the export.

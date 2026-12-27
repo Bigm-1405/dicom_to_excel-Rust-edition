@@ -20,7 +20,7 @@ use super::theme::{self, ThemeChoice};
 use super::worker::{self, ExportError, Job, JobKind, Message, Picker, Picking};
 use crate::cli::{DEFAULT_OUTPUT, GuiOverrides};
 use crate::debug_dump::DebugDump;
-use crate::domain::{AGE_LABELS, DapUnit, DapValues};
+use crate::domain::{AGE_LABELS, DapChoice, DapUnit, DapValues};
 use crate::excel::{SaveError, SaveOutcome};
 use crate::i18n::{ExcelLang, Lang, UiLang};
 use crate::platform;
@@ -34,8 +34,6 @@ use crate::summary::{self, AgeCounts, DateRange, Period, SummaryTable};
 pub struct Settings {
     pub ui_lang: Lang,
     pub excel_lang: Lang,
-    /// A property of the site's X-ray device, so it is worth remembering.
-    pub dap_unit: DapUnit,
     /// Whether the summary counts by month or by day.
     pub group_by: Period,
     pub theme: ThemeChoice,
@@ -58,7 +56,7 @@ enum LogEvent {
         skipped: u64,
         secs: f64,
     },
-    Warnings(Box<ScanReport>, DapUnit),
+    Warnings(Box<ScanReport>, DapChoice),
     DoseReports {
         files: u64,
         added: FromReports,
@@ -263,7 +261,7 @@ pub struct App {
     scanned: Option<Scanned>,
     summary: Option<SummaryView>,
     debug_dump: Option<DebugDump>,
-    debug_text: Option<(Lang, DapUnit, String)>,
+    debug_text: Option<(Lang, DapChoice, String)>,
     job: Option<Job>,
     progress: Option<ScanProgress>,
     picker: Option<Picker>,
@@ -274,8 +272,10 @@ pub struct App {
     unsaved_settings: bool,
     about_open: bool,
     tab: Tab,
-    /// How the dose-area products in the scanned files are to be read.
-    dap_unit: DapUnit,
+    /// Who decides the unit of the dose-area products in the files. Not
+    /// remembered between sessions: a unit forced once must not stay in force
+    /// unnoticed.
+    dap_unit: DapChoice,
     group_by: Period,
     /// How many DAP values each exam exports. Not remembered between sessions:
     /// an old limit must never leave doses out unnoticed.
@@ -300,7 +300,7 @@ impl App {
         let mut app = App {
             ui_lang: UiLang(overrides.ui_lang.unwrap_or(settings.ui_lang)),
             excel_lang: ExcelLang(overrides.excel_lang.unwrap_or(settings.excel_lang)),
-            dap_unit: overrides.dap_unit.unwrap_or(settings.dap_unit),
+            dap_unit: overrides.dap_unit.unwrap_or_default(),
             group_by: overrides.group_by.unwrap_or(settings.group_by),
             dap_values: overrides.dap_values.unwrap_or_default(),
             dap_first: overrides.dap_values.and_then(DapValues::limit).unwrap_or(1),
@@ -353,7 +353,7 @@ impl App {
         self.excel_lang
     }
 
-    pub fn dap_unit(&self) -> DapUnit {
+    pub fn dap_unit(&self) -> DapChoice {
         self.dap_unit
     }
 
@@ -679,12 +679,6 @@ impl App {
         self.summary = None;
     }
 
-    fn set_dap_unit(&mut self, unit: DapUnit) {
-        self.dap_unit = unit;
-        self.settings.dap_unit = unit;
-        self.unsaved_settings = true;
-    }
-
     fn set_group_by(&mut self, period: Period) {
         self.group_by = period;
         self.settings.group_by = period;
@@ -858,23 +852,20 @@ impl App {
                     self.set_group_by(period);
                 }
                 self.range_row(ui);
-                let mut unit = self.dap_unit;
                 ui.horizontal_wrapped(|ui| {
                     ui.label(t.dap_unit_label())
                         .on_hover_text(t.dap_unit_hint());
-                    for choice in [DapUnit::DGyCm2, DapUnit::GyM2] {
-                        let text = match choice {
-                            DapUnit::DGyCm2 => format!("{} (standard)", choice.symbol()),
-                            DapUnit::GyM2 => choice.symbol().to_string(),
-                        };
-                        ui.radio_value(&mut unit, choice, text)
+                    let dgycm2 = format!("{} (standard)", DapUnit::DGyCm2.symbol());
+                    for (choice, text) in [
+                        (DapChoice::Auto, t.dap_auto()),
+                        (DapChoice::DGyCm2, dgycm2.as_str()),
+                        (DapChoice::GyM2, DapUnit::GyM2.symbol()),
+                    ] {
+                        ui.radio_value(&mut self.dap_unit, choice, text)
                             .on_hover_text(t.dap_unit_hint());
                     }
                 });
-                if unit != self.dap_unit {
-                    self.set_dap_unit(unit);
-                }
-                self.unit_doubt_row(ui);
+                self.unit_row(ui);
                 self.values_row(ui);
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.debug_enabled, t.debug())
@@ -933,20 +924,25 @@ impl App {
         }
     }
 
-    /// Said next to the unit choice when the dose reports contradict it.
-    fn unit_doubt_row(&mut self, ui: &mut Ui) {
+    /// Said next to the unit choice: what automatic mode decided, or that the
+    /// dose reports contradict a forced unit.
+    fn unit_row(&mut self, ui: &mut Ui) {
         let Some(scanned) = &self.scanned else {
             return;
         };
         let report = &scanned.result.report;
-        if report.unit_doubt(self.dap_unit) == 0 {
+        let Some(unit) = self.dap_unit.fixed() else {
+            if report.studies_found > 0 {
+                let line = self.ui_lang.window_auto_units(&report.auto_units);
+                ui.add(Label::new(RichText::new(line).weak()).wrap());
+            }
+            return;
+        };
+        if report.unit_doubt(unit) == 0 {
             return;
         }
         let (color, _) = theme::palette(ui.ctx().theme()).warning;
-        let line = format!(
-            "⚠  {}",
-            report.unit_doubt_warning(self.ui_lang, self.dap_unit)
-        );
+        let line = format!("⚠  {}", report.unit_doubt_warning(self.ui_lang, unit));
         ui.add(Label::new(RichText::new(line).color(color)).wrap());
     }
 
@@ -975,10 +971,13 @@ impl App {
         let cut = self.scanned.as_ref().map_or(0, |scanned| {
             let records = scanned.records();
             let values = self.dap_values;
-            let unit = self.dap_unit;
+            let choice = self.dap_unit;
             records
                 .iter()
-                .filter(|r| values.shown(r.daps(unit).len()) < r.daps(unit).len())
+                .filter(|r| {
+                    let daps = r.daps(r.unit_for(choice)).len();
+                    values.shown(daps) < daps
+                })
                 .count()
         });
         if cut > 0 {
@@ -1443,11 +1442,16 @@ mod tests {
         let back: Settings = eframe::get_value(&storage, eframe::APP_KEY).unwrap();
         assert_eq!(back.group_by, Period::Day);
 
-        // As written by 0.1.0-rc.2, which had no summary period.
-        let rc2 = "(ui_lang:it,excel_lang:it,dap_unit:gym2,theme:System)";
+        // As written by 0.1.0-rc.2, which had no summary period and remembered
+        // a DAP unit that must no longer be applied.
+        let rc2 = "(ui_lang:en,excel_lang:en,dap_unit:gym2,theme:System)";
         eframe::Storage::set_string(&mut storage, eframe::APP_KEY, rc2.to_string());
         let old: Settings = eframe::get_value(&storage, eframe::APP_KEY).unwrap();
         assert_eq!(old.group_by, Period::Month);
-        assert_eq!(old.dap_unit, DapUnit::GyM2, "nothing else was reset");
+        assert_eq!(
+            (old.ui_lang, old.excel_lang),
+            (Lang::En, Lang::En),
+            "nothing else was reset"
+        );
     }
 }

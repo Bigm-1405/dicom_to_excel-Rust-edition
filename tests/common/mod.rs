@@ -36,6 +36,8 @@ pub struct Image<'a> {
     pub sop_instance: &'a str,
     /// Irradiation Event UID.
     pub event: &'a str,
+    /// Manufacturer, model, station name and serial number.
+    pub device: [&'a str; 4],
 }
 
 impl Default for Image<'_> {
@@ -53,6 +55,7 @@ impl Default for Image<'_> {
             instance_number: "",
             sop_instance: "",
             event: "",
+            device: [""; 4],
         }
     }
 }
@@ -87,6 +90,11 @@ pub fn write_image(path: &Path, image: &Image) {
     put(&mut object, Tag(0x0010, 0x0020), VR::LO, PATIENT_ID);
     put(&mut object, Tag(0x0010, 0x1010), VR::AS, image.age);
     put(&mut object, Tag(0x0018, 0x115E), VR::DS, image.dose);
+    let [manufacturer, model, station, serial] = image.device;
+    put(&mut object, Tag(0x0008, 0x0070), VR::LO, manufacturer);
+    put(&mut object, Tag(0x0008, 0x1010), VR::SH, station);
+    put(&mut object, Tag(0x0008, 0x1090), VR::LO, model);
+    put(&mut object, Tag(0x0018, 0x1000), VR::LO, serial);
     put(&mut object, Tag(0x0020, 0x000D), VR::UI, image.study_uid);
     put(&mut object, Tag(0x0040, 0x8302), VR::DS, image.entrance);
 

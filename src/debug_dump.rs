@@ -8,7 +8,7 @@ use dicom_core::Tag;
 use dicom_dictionary_std::tags;
 
 use crate::dicom_read::read_header;
-use crate::domain::{self, DapUnit, printable};
+use crate::domain::{self, DapChoice, DapUnit, printable};
 use crate::i18n::UiLang;
 use crate::scan::{Cancelled, walk_files};
 
@@ -63,7 +63,9 @@ pub struct DebugDump {
 }
 
 impl DebugDump {
-    pub fn render(&self, ui: UiLang, unit: DapUnit) -> String {
+    /// In automatic mode no scan has decided yet, so both readings are shown.
+    pub fn render(&self, ui: UiLang, choice: impl Into<DapChoice>) -> String {
+        let choice = choice.into();
         let rule = "=".repeat(65);
         let mut out = String::new();
         let _ = writeln!(out, "{rule}");
@@ -78,7 +80,18 @@ impl DebugDump {
                         // `{:?}` escapes control characters found in the file.
                         let _ = write!(out, "  {label:48} = {value:?}");
                         if *tag == tags::IMAGE_AND_FLUOROSCOPY_AREA_DOSE_PRODUCT {
-                            let exported = domain::format_dose(value, unit);
+                            let exported = match choice.fixed() {
+                                Some(unit) => domain::format_dose(value, unit),
+                                None => [DapUnit::DGyCm2, DapUnit::GyM2]
+                                    .map(|unit| (unit, domain::format_dose(value, unit)))
+                                    .into_iter()
+                                    .filter(|(_, exported)| !exported.is_empty())
+                                    .map(|(unit, exported)| {
+                                        format!("{}: {exported}", unit.symbol())
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join(" | "),
+                            };
                             if !exported.is_empty() {
                                 let _ = write!(out, "  →  {exported}");
                             }
