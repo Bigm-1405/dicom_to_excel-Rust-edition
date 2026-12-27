@@ -56,6 +56,8 @@ one per exposure, plus values that only a dose report has. The tool works those
 out itself from the generated files (images that share times and exposure ids,
 files stored twice, reports written by pydicom) and puts them in the original's
 workbook before comparing. The month of a date written `YYYY.MM.DD` differs too.
+So does a file that lost its preamble, which only this program reads: the tool
+lists those files and makes the original read them as well.
 A third of the archives are read with `--dap-unit gym2`, a third with
 `--dap-unit dgycm2` and a third with the unit left to the program.
 
