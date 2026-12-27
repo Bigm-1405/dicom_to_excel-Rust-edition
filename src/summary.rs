@@ -338,6 +338,9 @@ mod tests {
             auto_unit: Default::default(),
             auto_basis: None,
             report_disagrees: false,
+            no_dose: false,
+            nested_dose: false,
+            shots: Vec::new(),
         }
     }
 

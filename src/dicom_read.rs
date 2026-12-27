@@ -7,6 +7,8 @@
 //! here and the data set is handed to dicom-rs' token reader.
 //!
 //! Only a fixed list of tags is collected. Patient name and ID are never stored.
+//! Files that lost their preamble, with or without the meta group, are read too:
+//! the original script skipped them without a word, and whatever dose they hold.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -65,9 +67,25 @@ const MAX_INFLATED_STREAM: u64 = 1024 * 1024 * 1024;
 /// Magic code preceding the file meta group.
 const MAGIC: &[u8] = b"DICM";
 
+/// The dose-area product.
+const DOSE: Tag = tags::IMAGE_AND_FLUOROSCOPY_AREA_DOSE_PRODUCT;
+
+/// Sequences that describe other images, or values since replaced: a dose in
+/// them is not this file's.
+const NOT_ITS_OWN: [Tag; 3] = [
+    tags::REFERENCED_IMAGE_SEQUENCE,
+    tags::SOURCE_IMAGE_SEQUENCE,
+    tags::ORIGINAL_ATTRIBUTES_SEQUENCE,
+];
+
+/// More values inside sequences than any image has.
+const MAX_NESTED: usize = 16;
+
 #[derive(Debug, Default)]
 pub struct DicomHeader {
     values: BTreeMap<Tag, String>,
+    /// Dose-area products stored inside sequences.
+    pub nested_doses: Vec<String>,
     /// The file ends early; only the values before the cut are present.
     pub truncated: bool,
 }
@@ -114,16 +132,24 @@ pub(crate) trait Visitor {
 /// Read the wanted header values of one file.
 pub fn read_header(path: &Path) -> Result<DicomHeader, ReadError> {
     let mut collector = HeaderCollector::default();
-    let truncated = read_data_set(path, &mut collector)?;
+    let ending = read_data_set(path, &mut collector)?;
+    let header = collector.header;
+    // A bare file has to say what it is; other binary files can look alike.
+    if ending.bare
+        && header.value(tags::SOP_CLASS_UID).is_none()
+        && header.value(tags::SOP_INSTANCE_UID).is_none()
+    {
+        return Err(ReadError::NotDicom);
+    }
     Ok(DicomHeader {
-        truncated,
-        ..collector.header
+        truncated: ending.truncated,
+        ..header
     })
 }
 
 /// Feed the data set of one DICOM file to `visitor`. Returns whether the file
 /// ends early.
-pub(crate) fn read_data_set(path: &Path, visitor: &mut dyn Visitor) -> Result<bool, ReadError> {
+pub(crate) fn read_data_set(path: &Path, visitor: &mut dyn Visitor) -> Result<Ending, ReadError> {
     let mut file = File::open(path).map_err(unreadable)?;
     let file_len = file.metadata().map_err(unreadable)?.len();
 
@@ -133,15 +159,58 @@ pub(crate) fn read_data_set(path: &Path, visitor: &mut dyn Visitor) -> Result<bo
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Err(ReadError::NotDicom),
         Err(e) => return Err(unreadable(e)),
     }
-    if &preamble[128..] != MAGIC {
-        return Err(ReadError::NotDicom);
+    let bare = &preamble[128..] != MAGIC;
+    // Some files have lost their first 132 bytes and nothing else.
+    let meta_first = bare && starts_like_a_meta_group(&preamble);
+    if bare {
+        if !meta_first && !starts_like_a_data_set(&preamble) {
+            return Err(ReadError::NotDicom);
+        }
+        file.rewind().map_err(unreadable)?;
     }
 
     // A malformed file must never take the whole scan down.
-    catch_unwind(AssertUnwindSafe(|| {
-        parse_after_magic(BufReader::new(file), file_len, visitor)
+    let truncated = catch_unwind(AssertUnwindSafe(|| {
+        let reader = BufReader::new(file);
+        if bare && !meta_first {
+            walk_little_endian(reader, true, file_len, visitor)
+        } else {
+            parse_after_magic(reader, file_len, visitor)
+        }
     }))
-    .unwrap_or_else(|_| Err(ReadError::Unreadable("parser panicked".to_string())))
+    .unwrap_or_else(|_| Err(ReadError::Unreadable("parser panicked".to_string())));
+    match truncated {
+        Ok(truncated) => Ok(Ending { truncated, bare }),
+        // Without the magic code nothing says the file was DICOM at all.
+        Err(_) if bare => Err(ReadError::NotDicom),
+        Err(error) => Err(error),
+    }
+}
+
+/// How a data set was read.
+pub(crate) struct Ending {
+    /// The file ends early.
+    pub truncated: bool,
+    /// The file has no preamble or magic code.
+    pub bare: bool,
+}
+
+/// A file meta group with nothing before it. Its elements are explicit VR.
+fn starts_like_a_meta_group(head: &[u8; 132]) -> bool {
+    let group = u16::from_le_bytes([head[0], head[1]]);
+    let element = u16::from_le_bytes([head[2], head[3]]);
+    group == 0x0002 && element <= 0x0002 && head[4..6].iter().all(u8::is_ascii_uppercase)
+}
+
+/// Whether a file without a preamble starts like a data set: an element of
+/// group 0008, written with its VR or with a short length.
+fn starts_like_a_data_set(head: &[u8; 132]) -> bool {
+    let group = u16::from_le_bytes([head[0], head[1]]);
+    let element = u16::from_le_bytes([head[2], head[3]]);
+    let length = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
+    group == 0x0008
+        && element < 0x0100
+        && (head[4..6].iter().all(u8::is_ascii_uppercase) || length <= 1024)
 }
 
 fn parse_after_magic(
@@ -318,11 +387,13 @@ fn walk<R: Read>(
     Ok(false)
 }
 
-/// Pulls the root-level wanted values out of a data set.
+/// Pulls the root-level wanted values out of a data set, and any dose-area
+/// product stored further down.
 #[derive(Default)]
 struct HeaderCollector {
     header: DicomHeader,
-    depth: u32,
+    /// For each open sequence, whether a dose inside it is this file's.
+    sequences: Vec<bool>,
     pending: Option<Tag>,
 }
 
@@ -330,28 +401,36 @@ impl Visitor for HeaderCollector {
     fn token(&mut self, token: DataToken) -> bool {
         match token {
             DataToken::ElementHeader(element) => {
-                if self.depth == 0 && element.tag > LAST_WANTED {
-                    return false;
-                }
-                self.pending =
-                    (self.depth == 0 && WANTED.contains(&element.tag)).then_some(element.tag);
+                let wanted = match self.sequences.last() {
+                    None if element.tag > LAST_WANTED => return false,
+                    None => WANTED.contains(&element.tag),
+                    Some(own) => *own && element.tag == DOSE,
+                };
+                self.pending = wanted.then_some(element.tag);
             }
             DataToken::PrimitiveValue(value) => {
                 if let Some(tag) = self.pending.take() {
                     let text = value.to_str();
                     let text = text.trim_matches(|c: char| c.is_whitespace() || c == '\0');
-                    self.header.values.insert(tag, text.to_string());
+                    if self.sequences.is_empty() {
+                        self.header.values.insert(tag, text.to_string());
+                    } else if self.header.nested_doses.len() < MAX_NESTED {
+                        self.header.nested_doses.push(text.to_string());
+                    }
                 }
             }
             DataToken::SequenceStart { tag, .. } => {
-                if self.depth == 0 && tag > LAST_WANTED {
+                if self.sequences.is_empty() && tag > LAST_WANTED {
                     return false;
                 }
-                self.depth += 1;
+                let own = self.sequences.last().copied().unwrap_or(true);
+                self.sequences.push(own && !NOT_ITS_OWN.contains(&tag));
                 self.pending = None;
             }
             DataToken::PixelSequenceStart => return false,
-            DataToken::SequenceEnd => self.depth = self.depth.saturating_sub(1),
+            DataToken::SequenceEnd => {
+                self.sequences.pop();
+            }
             _ => {}
         }
         true

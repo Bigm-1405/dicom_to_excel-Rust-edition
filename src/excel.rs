@@ -15,11 +15,15 @@ use rust_xlsxwriter::{
 
 use crate::domain::{self, AGE_LABELS, DapChoice, DapValues};
 use crate::i18n::ExcelLang;
-use crate::scan::{AutoUnits, FromReports, StudyRecord};
+use crate::scan::{AutoUnits, FromReports, ScanReport, StudyRecord, same_shots};
 use crate::summary::{Period, Selection, SummaryTable, bound_label, summary_table};
 
 /// How many exams a note names before it only counts the rest.
 const MAX_NAMED: usize = 20;
+
+/// The number the archive sheet's first exam has in a spreadsheet program:
+/// two header rows come before it.
+const FIRST_ROW: usize = 3;
 
 const BLUE: Color = Color::RGB(0xBDD7EE);
 const GREY: Color = Color::RGB(0xD9D9D9);
@@ -96,6 +100,7 @@ fn set_width(sheet: &mut Worksheet, col: u16, chars: u32) -> Result<(), XlsxErro
 /// the notes sheet starts by saying so.
 pub fn build_workbook(
     records: &[&StudyRecord],
+    scan: &ScanReport,
     lang: ExcelLang,
     choice: impl Into<DapChoice>,
     values: DapValues,
@@ -231,23 +236,66 @@ pub fn build_workbook(
         .filter(|r| r.report_disagrees)
         .map(|r| format!("{} {}", r.date, domain::exam_type_for(&r.exam_type, lang)))
         .collect();
-    let mut named = odd[..odd.len().min(MAX_NAMED)].join("; ");
-    if odd.len() > MAX_NAMED {
-        named.push_str(&format!("; +{}", odd.len() - MAX_NAMED));
-    }
     let unread = records.iter().filter(|r| r.unread_report).count();
+    let describe =
+        |r: &StudyRecord| format!("{} {}", r.date, domain::exam_type_for(&r.exam_type, lang));
+    // Each group as "3+4 (date type)", by the numbers of the sheet's rows.
+    let shared: Vec<String> = same_shots(records)
+        .iter()
+        .map(|group| {
+            let rows: Vec<String> = group.iter().map(|&i| (i + FIRST_ROW).to_string()).collect();
+            let mut exams: Vec<String> = group.iter().map(|&i| describe(records[i])).collect();
+            exams.dedup();
+            format!("{} ({})", rows.join("+"), exams.join(", "))
+        })
+        .collect();
+    let picked = |wanted: fn(&StudyRecord) -> bool| -> Vec<String> {
+        records
+            .iter()
+            .filter(|r| wanted(r))
+            .map(|r| describe(r))
+            .collect()
+    };
+    let no_dose = picked(|r| r.no_dose);
+    let nested = picked(|r| r.nested_dose);
+    let other_dates: Vec<String> = scan
+        .other_with_dose_dates
+        .iter()
+        .map(|date| domain::format_date(date))
+        .collect();
     let left_out: Vec<String> = filtered_note(records.len(), lang, selection)
         .into_iter()
         .chain((cut_short > 0).then(|| lang.note_first_values(dose_columns, cut_short)))
         .chain(doubt)
         .chain((guessed > 0).then(|| lang.note_size_guess(guessed)))
-        .chain((!odd.is_empty()).then(|| lang.note_report_disagrees(odd.len(), &named)))
+        .chain((!odd.is_empty()).then(|| lang.note_report_disagrees(odd.len(), &listed(&odd))))
         .chain((unread > 0).then(|| lang.note_unread_reports(unread)))
+        .chain((!shared.is_empty()).then(|| lang.note_shared_shots(&listed(&shared))))
+        .chain((!no_dose.is_empty()).then(|| lang.note_no_dose(no_dose.len(), &listed(&no_dose))))
+        .chain((!nested.is_empty()).then(|| lang.note_nested_dose(nested.len(), &listed(&nested))))
+        .chain(
+            (scan.other_with_dose > 0)
+                .then(|| lang.note_other_with_dose(scan.other_with_dose, &listed(&other_dates))),
+        )
+        .chain(
+            (scan.unreadable_files > 0).then(|| lang.note_unreadable_files(scan.unreadable_files)),
+        )
+        .chain((scan.unreadable_dirs > 0).then(|| lang.note_unreadable_dirs(scan.unreadable_dirs)))
+        .chain((scan.truncated_files > 0).then(|| lang.note_truncated_files(scan.truncated_files)))
         .collect();
     let notes = notes(records, lang, choice, suspicious, from_reports);
     write_notes_sheet(workbook.add_worksheet(), &left_out, &notes, lang)?;
 
     workbook.save_to_buffer()
+}
+
+/// The first few of a note's items, and how many more there are.
+fn listed(items: &[String]) -> String {
+    let mut named = items[..items.len().min(MAX_NAMED)].join("; ");
+    if items.len() > MAX_NAMED {
+        named.push_str(&format!("; +{}", items.len() - MAX_NAMED));
+    }
+    named
 }
 
 /// Says that studies were left out on purpose, if any were: without it a

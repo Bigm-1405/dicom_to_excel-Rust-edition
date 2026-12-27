@@ -1,6 +1,6 @@
 //! Folder walk and study grouping: one record per `StudyInstanceUID`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -60,6 +60,12 @@ pub struct StudyRecord {
     /// Its dose report states doses and none of them is that of a saved image,
     /// read in `auto_unit`.
     pub report_disagrees: bool,
+    /// No value above zero, neither on an image nor in a report.
+    pub no_dose: bool,
+    /// A value was found inside a sequence.
+    pub nested_dose: bool,
+    /// What tells each of its shots from all others; see `same_shots`.
+    pub shots: Vec<String>,
 }
 
 /// What automatic mode goes by, best first.
@@ -198,6 +204,16 @@ pub struct ScanReport {
     pub unit_doubt_gym2: usize,
     /// How automatic mode reads the studies.
     pub auto_units: AutoUnits,
+    /// Studies that hold a shot another study holds too.
+    pub shared_shots: usize,
+    /// Studies with no dose-area product above zero anywhere.
+    pub no_dose_studies: usize,
+    /// Studies with a value found inside a sequence.
+    pub nested_dose_studies: usize,
+    /// Files that are not X-ray images, left out although they carry a dose.
+    pub other_with_dose: u64,
+    /// Their study dates, as written in the files.
+    pub other_with_dose_dates: BTreeSet<String>,
     /// Studies whose dose looks wrong as automatic mode reads them.
     pub suspicious_auto: usize,
     /// What dose reports add in automatic mode.
@@ -265,6 +281,10 @@ impl ScanReport {
             self.guessed(choice) > 0,
             self.report_disagrees > 0,
             self.unread_reports > 0,
+            self.shared_shots > 0,
+            self.no_dose_studies > 0,
+            self.nested_dose_studies > 0,
+            self.other_with_dose > 0,
         ]
         .into_iter()
         .filter(|present| *present)
@@ -286,6 +306,18 @@ impl ScanReport {
         }
         if self.report_disagrees > 0 {
             out.push(ui.warn_report_disagrees(self.report_disagrees));
+        }
+        if self.shared_shots > 0 {
+            out.push(ui.warn_shared_shots(self.shared_shots));
+        }
+        if self.no_dose_studies > 0 {
+            out.push(ui.warn_no_dose(self.no_dose_studies));
+        }
+        if self.nested_dose_studies > 0 {
+            out.push(ui.warn_nested_dose(self.nested_dose_studies));
+        }
+        if self.other_with_dose > 0 {
+            out.push(ui.warn_other_with_dose(self.other_with_dose));
         }
         if self.unread_reports > 0 {
             out.push(ui.warn_unread_reports(self.unread_reports));
@@ -440,6 +472,8 @@ struct Dose {
     acquired: String,
     raw: String,
     value: f64,
+    /// Found inside a sequence, not where the standard puts it.
+    nested: bool,
     /// Irradiation Event UID.
     event: String,
     /// SOP Instance UID.
@@ -620,6 +654,12 @@ pub fn scan(
             proven,
         } = judged;
         let disagrees = disagrees(&images, &study.reported, auto_unit);
+        let no_dose = images.iter().all(|dose| dose.value <= 0.0)
+            && study.reported.iter().all(|dose| dose.value <= 0.0);
+        let nested_dose = images.iter().any(|dose| dose.nested);
+        let shots = shots(&images, &study.reported, &study.device);
+        report.no_dose_studies += usize::from(no_dose);
+        report.nested_dose_studies += usize::from(nested_dose);
         let daps_dgycm2 = list(&images, &study.reported, DapUnit::DGyCm2);
         let daps_gym2 = list(&images, &study.reported, DapUnit::GyM2);
         let entrance_only = daps_dgycm2.is_empty() && study.has_entrance_dose;
@@ -653,14 +693,103 @@ pub fn scan(
             auto_unit,
             auto_basis,
             report_disagrees: disagrees,
+            no_dose,
+            nested_dose,
+            shots,
         });
     }
     // Stable: studies from the same day keep the order in which they were found.
     records.sort_by(|a, b| a.sort_date.cmp(&b.sort_date));
+    report.shared_shots = same_shots(&records.iter().collect::<Vec<_>>())
+        .iter()
+        .map(Vec::len)
+        .sum();
     report.auto_units = AutoUnits::of(&records);
 
     report.elapsed = started.elapsed();
     Ok(ScanResult { records, report })
+}
+
+/// What tells each of a study's shots from every other shot: the same one in
+/// two studies means it was saved, or reported, twice. A shot is known by what
+/// the device calls it, or by when it was taken together with its value.
+fn shots(images: &[Dose], reported: &[ReportDose], device: &Device) -> Vec<String> {
+    // Whole seconds at least, and not the zeros that stand for "unknown".
+    let exact = |date: &str, time: &str| {
+        !date.is_empty() && time.len() >= 6 && time.bytes().any(|b| matches!(b, b'1'..=b'9'))
+    };
+    let mut shots = Vec::new();
+    for dose in images {
+        let value = dose.value.to_bits();
+        if !dose.event.is_empty() {
+            shots.push(format!("E|{}|{value}", dose.event));
+        }
+        if !dose.instance.is_empty() {
+            shots.push(format!("I|{}|{value}", dose.instance));
+        }
+        let (date, time) = (&dose.taken.0, &dose.taken.1);
+        if exact(date, time) {
+            let device = device.join("|");
+            shots.push(format!("T|{device}|{date}|{time}|{value}"));
+        }
+    }
+    for dose in reported {
+        if let Some((date, time)) = &dose.started
+            && exact(date, time)
+        {
+            shots.push(format!("R|{date}|{time}|{}", dose.value.to_bits()));
+        }
+    }
+    shots
+}
+
+/// The groups of records, by position, that hold a shot of one another.
+pub fn same_shots(records: &[&StudyRecord]) -> Vec<Vec<usize>> {
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    let mut parent: Vec<usize> = (0..records.len()).collect();
+    let mut first: HashMap<&str, usize> = HashMap::new();
+    for (i, record) in records.iter().enumerate() {
+        for shot in &record.shots {
+            let other = *first.entry(shot).or_insert(i);
+            let (a, b) = (root(&mut parent, i), root(&mut parent, other));
+            // The earliest row stands for its group.
+            parent[a.max(b)] = a.min(b);
+        }
+    }
+    let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for i in 0..records.len() {
+        let group = root(&mut parent, i);
+        groups.entry(group).or_default().push(i);
+    }
+    groups.into_values().filter(|g| g.len() > 1).collect()
+}
+
+/// The dose-area product a file states: at the top level, or, if nothing above
+/// zero is there, inside a sequence. Also tells which of the two it is. Values
+/// inside sequences that disagree with each other are not one image's dose.
+fn recorded_dose(header: &DicomHeader) -> Option<(&str, f64, bool)> {
+    let read = |raw, nested| domain::parse_dose(raw).map(|value| (raw, value, nested));
+    let top = header
+        .value(tags::IMAGE_AND_FLUOROSCOPY_AREA_DOSE_PRODUCT)
+        .and_then(|raw| read(raw, false));
+    if top.is_some_and(|(_, value, _)| value > 0.0) {
+        return top;
+    }
+    let mut inside = header
+        .nested_doses
+        .iter()
+        .filter_map(|raw| read(raw, true))
+        .filter(|(_, value, _)| *value > 0.0);
+    match inside.next() {
+        Some(first) if inside.all(|(_, value, _)| value == first.1) => Some(first),
+        _ => top,
+    }
 }
 
 /// A study with what its own dose report says about its images' unit.
@@ -804,6 +933,11 @@ fn add_file(
     let modality = header.value(tags::MODALITY).unwrap_or("").to_uppercase();
     if !modality.is_empty() && !XRAY_MODALITIES.contains(&modality.as_str()) {
         report.skipped_non_xray += 1;
+        if recorded_dose(header).is_some_and(|(_, value, _)| value > 0.0) {
+            report.other_with_dose += 1;
+            let date = header.value(tags::STUDY_DATE).unwrap_or("");
+            report.other_with_dose_dates.insert(date.to_string());
+        }
         return;
     }
 
@@ -837,8 +971,7 @@ fn add_file(
     }
 
     // Text that is not a number has nothing to export.
-    let raw = header.value(tags::IMAGE_AND_FLUOROSCOPY_AREA_DOSE_PRODUCT);
-    if let Some((raw, value)) = raw.and_then(|raw| Some((raw, domain::parse_dose(raw)?))) {
+    if let Some((raw, value, nested)) = recorded_dose(header) {
         let text = |tags: &[dicom_core::Tag]| header.first(tags).unwrap_or("").to_string();
         let time = text(&[tags::ACQUISITION_TIME]);
         let acquired = if time.is_empty() {
@@ -859,6 +992,7 @@ fn add_file(
             acquired,
             raw: raw.to_string(),
             value,
+            nested,
             event: text(&[tags::IRRADIATION_EVENT_UID]),
             instance: text(&[tags::SOP_INSTANCE_UID]),
         });

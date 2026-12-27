@@ -37,21 +37,25 @@
 
 ## Novità di questa versione
 
-- **Unità DAP automatica** (vedi sopra): è la nuova impostazione iniziale, anche
-  per chi in precedenza aveva scelto un'unità.
-- Gli esami il cui report di dose non corrisponde a nessuna immagine sono
-  contati ed elencati (data e tipo di esame) nel foglio *Note*.
-- La scelta automatica è stata provata con file di prova: controllare qualche
-  esame sulla console.
+- **Più valori trovati**: si leggono anche i file privi dell'intestazione DICOM
+  e, se il campo consueto è vuoto o zero, un valore tenuto in un elenco interno
+  al file. Nessun valore è calcolato o stimato.
+- **Il foglio *Note* dice cosa controllare**: le righe con lo stesso scatto (un
+  esame salvato due volte conta la dose due volte; nulla viene tolto), gli
+  esami senza DAP o con un valore preso da un elenco, i file con un DAP che non
+  sono immagini radiografiche, i file illeggibili o troncati.
+- Provato con file di prova: controllare qualche esame sulla console.
 
 ## New in this version
 
-- **Automatic DAP unit** (see above): the new starting setting, also for anyone
-  who had chosen a unit before.
-- Exams whose dose report matches none of their images are counted and listed
-  (date and exam type) on the *Notes* sheet.
-- The automatic choice has been tested with generated files: check a few exams
-  on the console.
+- **More values found**: files that lack the DICOM header are read too and, when
+  the usual field is empty or zero, a value kept in a list inside the file. No
+  value is calculated or estimated.
+- **The *Notes* sheet says what to check**: rows that hold the same shot (an
+  exam saved twice counts its dose twice; nothing is removed), exams with no DAP
+  or with a value taken from a list, files with a DAP that are not X-ray images,
+  and unreadable or truncated files.
+- Tested with generated files: check a few exams on the console.
 
 ## Download
 

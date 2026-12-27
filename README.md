@@ -147,6 +147,8 @@ Italian result, so switching language never changes which studies are counted.
 - One row per `StudyInstanceUID`, for modalities DX, CR, RF, XA, MG, DR, PX,
   IO, OP and images with no modality, and one for each exam that only a dose
   report knows of. Studies without a date are left out.
+- Files that lost their DICOM preamble, with or without the file meta
+  information, are read too, if they still name a SOP class or instance.
 - Columns: exam date, exam type, age group (`0 - 1`, `1 - 16`, `16 - 60`,
   `> 60`), then the dose-area product in Gy·m², one column for each value of
   the exam (`Gy·m² 1`, `Gy·m² 2`, …).
@@ -179,6 +181,13 @@ Italian result, so switching language never changes which studies are counted.
   report gives none.
 - **An exam with no saved image at all** gets a row from its report, named from
   `Acquisition Protocol` or the study description.
+- **A value kept in a list inside an image file** (such as the Exposure Dose
+  Sequence) is used only when the usual field is empty or zero and the listed
+  values agree. Values listed for source or referenced images are not used. The
+  notes sheet names the exams.
+- **Nothing is calculated or estimated.** A value comes from a dose field or
+  from a dose report, where it may also be written in words (`Dose Area Product:
+  8.2e-06 Gy.m2`).
 - **Exam totals in a report are not listed**: each column is a single exposure.
 - **A report value that cannot be read**, because its unit or wording is
   unknown, is not dropped silently: the program names the file and the notes
@@ -213,6 +222,14 @@ The application flags the affected studies where it can.
 
 - **Exams whose report matches none of their images** are counted by the
   program and named on the notes sheet (date and exam type).
+- **The same shot in two rows** (the same irradiation or image identifier, or
+  the same time and value; for images, on the same device) is told on the notes
+  sheet with the row numbers. Nothing is removed: an exam saved twice counts its dose twice until
+  you delete one. Images that carry no time and no common identifier cannot be
+  matched.
+- **Exams with no DAP value** are named.
+- **What was left out** is counted: unreadable files and folders, truncated
+  files (used in part), and files that carry a DAP but are not X-ray images.
 - **Values an X-ray exam can hardly give** are highlighted in yellow: under
   0.001 read as dGy·cm², 0.01 or more read as Gy·m², and zero or negative
   values. The highlight does not catch every mistake.
@@ -233,6 +250,9 @@ These behaviours of the original program are kept:
 - Every exposure of a study has its own column. The original showed the first
   one it found.
 - Dose reports are read. The original skips them.
+- Files without the DICOM header are read. The original skips them.
+- A dose kept in a list inside the file is used when the usual field is empty or
+  zero. The original ignores it.
 - A date written `YYYY.MM.DD` is counted in its month; the original makes a
   column such as `.0/2024`. A date with no readable year and month is counted
   under `??/????`.
@@ -323,7 +343,8 @@ src/
   gui/table.rs                  summary table
   gui/theme.rs, about.rs, worker.rs
 tests/
-  cli.rs, gui.rs, reports.rs, robustness.rs, common/mod.rs
+  cli.rs, gui.rs, reports.rs, units.rs, finding.rs, robustness.rs,
+  common/mod.rs
 tools/
   smoke_test.py                 checks a packaged download
   check_licenses.py             notices cover every shipped crate

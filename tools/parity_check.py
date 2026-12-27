@@ -33,7 +33,9 @@ that everything else must still match:
   * implausible dose cells are highlighted, the column header points to a third
     sheet of notes, and that sheet exists only in the Rust workbook;
   * a date written YYYY.MM.DD (or with - or /) counts in its month, and any
-    other date without a year and month counts under ??/????.
+    other date without a year and month counts under ??/????;
+  * a file that lost its preamble, but not its meta group, is read. The
+    original is made to read those same files, which the generator lists.
 """
 
 from __future__ import annotations
@@ -238,7 +240,8 @@ def make_study(rng, index):
     }
 
 
-def generate(root: Path, rng: random.Random, studies: int, body_parts: list[str]) -> int:
+def generate(root: Path, rng: random.Random, studies: int, body_parts: list[str],
+             headless: set[str]) -> int:
     folders = ["", "OsiriX/DATABASE.noindex/10000", "OsiriX/DATABASE.noindex/20000",
                "RX polso", "0012 RX mano", "ECO addome/sub", "b", "a", "B"]
     written = 0
@@ -261,7 +264,8 @@ def generate(root: Path, rng: random.Random, studies: int, body_parts: list[str]
             roll = rng.random()
             raw = path.read_bytes()
             if roll < 0.01:
-                path.write_bytes(raw[132:])  # no preamble: both must skip it
+                path.write_bytes(raw[132:])  # no preamble
+                headless.add(os.path.normpath(path))
             elif roll < 0.02 and syntax == EXPLICIT_LE:
                 # Wrong file meta group length: pydicom tolerates this.
                 at = raw.index(b"\x02\x00\x00\x00UL")
@@ -297,6 +301,24 @@ def deterministic_reference():
         yield
     finally:
         os.walk, pd.DataFrame.sort_values = walk, sort_values
+
+
+@contextlib.contextmanager
+def reading_headless(headless: set[str]):
+    """Make pydicom, and with it the original, read the files that have no
+    preamble, as the Rust version does. Every other file is read as usual."""
+    dcmread = pydicom.dcmread
+
+    def read(path, *args, **kwargs):
+        if os.path.normpath(path) in headless:
+            kwargs["force"] = True
+        return dcmread(path, *args, **kwargs)
+
+    pydicom.dcmread = read
+    try:
+        yield
+    finally:
+        pydicom.dcmread = dcmread
 
 
 def read_studies(root: Path, reference) -> list[dict]:
@@ -609,12 +631,15 @@ def run_one(seed: int, args, reference) -> tuple[list[str], int, int]:
         tree = work / "tree"
         tree.mkdir()
         body_parts = list(reference._BODY_PART_IT)
-        files = generate(tree, rng, args.studies, body_parts)
-        studies = read_studies(tree, reference)
+        headless: set[str] = set()
+        files = generate(tree, rng, args.studies, body_parts, headless)
+        with reading_headless(headless):
+            studies = read_studies(tree, reference)
         files += add_reports(tree, rng, studies, unit)
         expected, actual = work / "expected.xlsx", work / "actual.xlsx"
         log = io.StringIO()
-        with deterministic_reference(), contextlib.redirect_stdout(log):
+        with deterministic_reference(), reading_headless(headless), \
+                contextlib.redirect_stdout(log):
             frame = reference.scan_folder(str(tree))
             reference.build_excel(frame, str(expected))
         expect_dose_columns(expected, studies, reference.format_dose)
@@ -630,6 +655,7 @@ def run_one(seed: int, args, reference) -> tuple[list[str], int, int]:
             problems.append(done.stderr)
         args.values += sum(len(s["doses"]) + len(s["added"]) for s in studies)
         args.added += sum(len(s["added"]) for s in studies)
+        args.headless += len(headless)
         if problems and args.keep:
             shutil.copytree(work, Path(args.keep) / f"seed-{seed}", dirs_exist_ok=True)
         return problems, files, len(frame)
@@ -647,7 +673,7 @@ def main() -> int:
     parser.add_argument("--keep", help="directory to keep failing cases in")
     args = parser.parse_args()
     args.binary = args.binary.resolve()
-    args.values = args.added = 0
+    args.values = args.added = args.headless = 0
     reference = load_reference(args.reference.resolve())
     drop_entrance_dose(reference)
     same_month_rule(reference)
@@ -664,7 +690,8 @@ def main() -> int:
                 print(f"    {problem}")
     print(f"{args.seeds - failed}/{args.seeds} seeds match "
           f"({total_files} DICOM files, {total_rows} exported rows, "
-          f"{args.values} dose values of which {args.added} only in a report)")
+          f"{args.values} dose values of which {args.added} only in a report; "
+          f"{args.headless} files without a preamble)")
     return 1 if failed else 0
 
 

@@ -521,8 +521,10 @@ impl App {
         }
         self.banner = None;
         self.log.push(LogEvent::Exporting(records.len()));
+        let report = scanned.result.report.clone();
         self.job = Some(worker::spawn_export(
             records,
+            report,
             selection,
             worker::ExportOptions {
                 excel: self.excel_lang,

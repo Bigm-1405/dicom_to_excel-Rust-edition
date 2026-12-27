@@ -93,6 +93,7 @@ fn notes_sheet(result: &ScanResult, choice: DapChoice) -> String {
     };
     let bytes = build_workbook(
         &records,
+        &result.report,
         ExcelLang(Lang::En),
         choice,
         DapValues::All,

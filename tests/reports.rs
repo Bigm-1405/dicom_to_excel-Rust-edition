@@ -305,6 +305,7 @@ fn notes_sheet(result: &ScanResult, unit: DapUnit) -> String {
     };
     let bytes = build_workbook(
         &records,
+        &result.report,
         ExcelLang(Lang::En),
         unit,
         DapValues::All,
