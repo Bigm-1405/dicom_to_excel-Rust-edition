@@ -216,6 +216,10 @@ mod tests {
                 ui.window_auto_units(&units),
                 ui.warn_size_guess(2),
                 ui.warn_report_disagrees(2),
+                ui.warn_shared_shots(2),
+                ui.warn_no_dose(2),
+                ui.warn_nested_dose(2),
+                ui.warn_other_with_dose(2),
                 // Not an interface string, but easy to check here.
                 ExcelLang(lang).note_unit_auto(&units),
                 ui.warn_no_type(2),

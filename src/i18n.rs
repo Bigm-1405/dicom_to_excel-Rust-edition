@@ -276,6 +276,86 @@ impl ExcelLang {
         }
     }
 
+    /// `rows` lists the groups of rows that hold one another's shots.
+    pub fn note_shared_shots(self, rows: &str) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: alcune righe contengono lo stesso scatto (stesso identificativo, oppure stesso istante e stesso valore). Un esame salvato due volte conta la dose due volte: controllare. Righe: {rows}."
+            ),
+            Lang::En => format!(
+                "ATTENTION: some rows hold the same shot (by its identifier, or by its exact time and value). An exam saved twice counts its dose twice: check them. Rows: {rows}."
+            ),
+        }
+    }
+
+    pub fn note_no_dose(self, studies: usize, named: &str) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: esami senza alcun valore DAP registrato (assente, zero o discordante), da controllare sulla console: {studies} ({named})."
+            ),
+            Lang::En => format!(
+                "ATTENTION: exams with no recorded DAP value (missing, zero or contradictory), to be checked on the console: {studies} ({named})."
+            ),
+        }
+    }
+
+    pub fn note_nested_dose(self, studies: usize, named: &str) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: esami con un valore preso da un elenco interno al file, perché il campo consueto era vuoto o zero. Controllarli sulla console: {studies} ({named})."
+            ),
+            Lang::En => format!(
+                "ATTENTION: exams with a value taken from a list inside the file, because the usual field was empty or zero. Check them on the console: {studies} ({named})."
+            ),
+        }
+    }
+
+    pub fn note_other_with_dose(self, files: u64, dates: &str) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: file che non sono immagini radiografiche ma contengono un DAP, non inclusi: {files} (date: {dates})."
+            ),
+            Lang::En => format!(
+                "ATTENTION: files that are not X-ray images but carry a DAP, not included: {files} (dates: {dates})."
+            ),
+        }
+    }
+
+    pub fn note_unreadable_files(self, n: u64) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: file illeggibili (bloccati, corrotti o non supportati) nella cartella, non inclusi: {n}."
+            ),
+            Lang::En => format!(
+                "ATTENTION: unreadable files (locked, corrupt or unsupported) in the folder, left out: {n}."
+            ),
+        }
+    }
+
+    pub fn note_unreadable_dirs(self, n: u64) -> String {
+        match self.0 {
+            Lang::It => {
+                format!("ATTENZIONE: cartelle non leggibili (permessi?), non incluse: {n}.")
+            }
+            Lang::En => {
+                format!("ATTENTION: folders that could not be read (permissions?), left out: {n}.")
+            }
+        }
+    }
+
+    pub fn note_truncated_files(self, n: u64) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: file DICOM troncati (copia interrotta?), usati solo in parte: {n}."
+            ),
+            Lang::En => {
+                format!(
+                    "ATTENTION: truncated DICOM files (interrupted copy?), used only in part: {n}."
+                )
+            }
+        }
+    }
+
     /// The dose reports say the images of `doubted` studies are not in the
     /// `unit` chosen, and those of `confirmed` studies are.
     pub fn note_unit_doubt(self, doubted: usize, confirmed: usize, unit: DapUnit) -> String {
@@ -827,6 +907,50 @@ impl UiLang {
             Lang::En => format!(
                 "Exams whose dose report matches none of their images: {studies}. Check them on the console (listed in the workbook's notes)."
             ),
+        }
+    }
+
+    pub fn warn_shared_shots(self, studies: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Esami che contengono lo stesso scatto di un altro (salvati due volte?): {studies}. Le righe sono indicate nelle note del file Excel."
+            ),
+            Lang::En => format!(
+                "Exams that hold the same shot as another (saved twice?): {studies}. The workbook's notes give the rows."
+            ),
+        }
+    }
+
+    pub fn warn_no_dose(self, studies: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Esami senza alcun valore DAP registrato: {studies}. Controllarli sulla console (elenco nelle note del file Excel)."
+            ),
+            Lang::En => format!(
+                "Exams with no recorded DAP value: {studies}. Check them on the console (listed in the workbook's notes)."
+            ),
+        }
+    }
+
+    pub fn warn_nested_dose(self, studies: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Esami con un valore preso da un elenco interno al file: {studies}. Controllarli sulla console (elenco nelle note del file Excel)."
+            ),
+            Lang::En => format!(
+                "Exams with a value taken from a list inside the file: {studies}. Check them on the console (listed in the workbook's notes)."
+            ),
+        }
+    }
+
+    pub fn warn_other_with_dose(self, files: u64) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "File che non sono immagini radiografiche ma contengono un DAP, non inclusi: {files}."
+            ),
+            Lang::En => {
+                format!("Files that are not X-ray images but carry a DAP, left out: {files}.")
+            }
         }
     }
 

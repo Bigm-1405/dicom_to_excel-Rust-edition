@@ -1240,6 +1240,14 @@ fn a_filtered_workbook_says_so_and_a_full_one_does_not() {
     }
     assert!(full.iter().all(|note| !note.contains("FILTRATA")));
 
+    // The third study, of 5 March 2024, has no dose: a note on particular
+    // exams is there only while its exams are in the file.
+    let no_dose = |note: &String| {
+        note.contains("no recorded DAP value") || note.contains("senza alcun valore DAP")
+    };
+    assert_eq!(full.iter().filter(|note| no_dose(note)).count(), 1);
+    let general = |notes: &[String]| notes.iter().filter(|note| !no_dose(note)).count();
+
     let filtered =
         |kept| format!("FILTERED EXPORT: this file holds only {kept} of the 3 studies found.");
     for (flags, said) in [
@@ -1273,15 +1281,33 @@ fn a_filtered_workbook_says_so_and_a_full_one_does_not() {
     ] {
         let notes = export(flags);
         assert_eq!(notes[0], said, "{flags:?}");
-        assert_eq!(notes.len(), full.len() + 1, "{flags:?}: the other notes stay");
+        assert_eq!(general(&notes), general(&full) + 1, "{flags:?}: the other notes stay");
+        let has_third = ["--year 2024", "--from 10/02/2024"]
+            .iter()
+            .any(|with| flags.join(" ").ends_with(with));
+        assert_eq!(notes.iter().any(no_dose), has_third, "{flags:?}");
     }
 
     // Highlighted, so that it is not read past.
+    // Filtered, the exam with no dose, and the CT file that carries a DAP.
     export(&["--year", "2024"]);
-    assert_eq!(fill_in(&target, 3, "A2").as_deref(), Some("FFFFE699"));
-    assert_eq!(fill_in(&target, 3, "A3"), None, "only the warning");
+    for cell in ["A2", "A3", "A4"] {
+        assert_eq!(
+            fill_in(&target, 3, cell).as_deref(),
+            Some("FFFFE699"),
+            "{cell}"
+        );
+    }
+    assert_eq!(fill_in(&target, 3, "A5"), None, "only the three warnings");
     export(&[]);
-    assert_eq!(fill_in(&target, 3, "A2"), fill_in(&target, 3, "A3"));
+    for cell in ["A2", "A3"] {
+        assert_eq!(
+            fill_in(&target, 3, cell).as_deref(),
+            Some("FFFFE699"),
+            "{cell}"
+        );
+    }
+    assert_eq!(fill_in(&target, 3, "A4"), None, "only the two warnings");
 }
 
 /// Pre-DICOM equipment wrote `YYYY.MM.DD`. The original slices that into a

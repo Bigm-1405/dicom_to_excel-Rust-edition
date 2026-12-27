@@ -131,7 +131,7 @@ pub fn is_structured_report(header: &DicomHeader) -> bool {
 
 pub fn read_dose_report(path: &Path) -> Result<DoseReport, ReadError> {
     let mut collector = Collector::new();
-    let truncated = read_data_set(path, &mut collector)?;
+    let truncated = read_data_set(path, &mut collector)?.truncated;
     if collector.too_deep {
         return Err(ReadError::Unreadable("nested too deeply".to_string()));
     }

@@ -598,7 +598,7 @@ pub fn run(cli: Cli) -> ExitCode {
     let units = AutoUnits::of(records.iter().copied());
     say!("    {}", ui.cli_dap_unit(choice, &units));
     say!("📊  {}", ui.cli_building());
-    let bytes = match build_workbook(&records, excel, choice, values, period, &selection) {
+    let bytes = match build_workbook(&records, report, excel, choice, values, period, &selection) {
         Ok(bytes) => bytes,
         Err(e) => {
             complain!("❌  {}", ui.error(&e.to_string()));

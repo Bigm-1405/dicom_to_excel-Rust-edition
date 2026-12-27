@@ -8,6 +8,7 @@ use std::path::Path;
 use dicom_core::value::DataSetSequence;
 use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
 use dicom_object::{FileMetaTableBuilder, InMemDicomObject};
+use dicom_transfer_syntax_registry::entries;
 
 pub const EXPLICIT_LE: &str = "1.2.840.10008.1.2.1";
 pub const IMPLICIT_LE: &str = "1.2.840.10008.1.2";
@@ -38,6 +39,9 @@ pub struct Image<'a> {
     pub event: &'a str,
     /// Manufacturer, model, station name and serial number.
     pub device: [&'a str; 4],
+    /// Doses stored inside sequences: the sequence's tag and the value, one
+    /// item each.
+    pub nested: &'a [(Tag, &'a str)],
 }
 
 impl Default for Image<'_> {
@@ -56,6 +60,7 @@ impl Default for Image<'_> {
             sop_instance: "",
             event: "",
             device: [""; 4],
+            nested: &[],
         }
     }
 }
@@ -66,11 +71,12 @@ fn put(object: &mut InMemDicomObject, tag: Tag, vr: VR, value: &str) {
     }
 }
 
-/// Write one image; empty fields are left out of the file.
-pub fn write_image(path: &Path, image: &Image) {
-    const SOP_CLASS: &str = "1.2.840.10008.5.1.4.1.1.1.1";
+const IMAGE_CLASS: &str = "1.2.840.10008.5.1.4.1.1.1.1";
+
+/// The data set of one image; empty fields are left out.
+fn image_object(image: &Image) -> InMemDicomObject {
     let mut object = InMemDicomObject::new_empty();
-    put(&mut object, Tag(0x0008, 0x0016), VR::UI, SOP_CLASS);
+    put(&mut object, Tag(0x0008, 0x0016), VR::UI, IMAGE_CLASS);
     put(&mut object, Tag(0x0008, 0x0018), VR::UI, image.sop_instance);
     if !image.time.is_empty() {
         put(&mut object, Tag(0x0008, 0x0022), VR::DA, image.date);
@@ -97,19 +103,58 @@ pub fn write_image(path: &Path, image: &Image) {
     put(&mut object, Tag(0x0018, 0x1000), VR::LO, serial);
     put(&mut object, Tag(0x0020, 0x000D), VR::UI, image.study_uid);
     put(&mut object, Tag(0x0040, 0x8302), VR::DS, image.entrance);
+    let mut tags: Vec<Tag> = image.nested.iter().map(|(tag, _)| *tag).collect();
+    tags.dedup();
+    for tag in tags {
+        let items = image
+            .nested
+            .iter()
+            .filter(|(of, _)| *of == tag)
+            .map(|(_, dose)| {
+                let mut item = InMemDicomObject::new_empty();
+                put(&mut item, Tag(0x0018, 0x115E), VR::DS, dose);
+                item
+            })
+            .collect();
+        sequence(&mut object, tag, items);
+    }
+    object
+}
 
-    let meta = FileMetaTableBuilder::new()
-        .media_storage_sop_class_uid(SOP_CLASS)
-        .media_storage_sop_instance_uid("1.2.826.0.1.2")
-        .transfer_syntax(image.syntax);
+fn make_folder(path: &Path) {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder).expect("create the fixture folder");
     }
-    object
+}
+
+/// Write one image as a DICOM file.
+pub fn write_image(path: &Path, image: &Image) {
+    let meta = FileMetaTableBuilder::new()
+        .media_storage_sop_class_uid(IMAGE_CLASS)
+        .media_storage_sop_instance_uid("1.2.826.0.1.2")
+        .transfer_syntax(image.syntax);
+    make_folder(path);
+    image_object(image)
         .with_meta(meta)
         .expect("valid file meta")
         .write_to_file(path)
         .expect("write the fixture");
+}
+
+/// The same image as careless software writes it: the data set alone, with no
+/// preamble and no meta group. Implicit VR, or else explicit.
+pub fn write_bare(path: &Path, image: &Image) {
+    let syntax = if image.syntax == IMPLICIT_LE {
+        entries::IMPLICIT_VR_LITTLE_ENDIAN.erased()
+    } else {
+        entries::EXPLICIT_VR_LITTLE_ENDIAN.erased()
+    };
+    let mut bytes = Vec::new();
+    image_object(image)
+        .write_dataset_with_ts(&mut bytes, &syntax)
+        .expect("encode the data set");
+    make_folder(path);
+    std::fs::write(path, bytes).expect("write the fixture");
 }
 
 /// Three X-ray studies over two years (one with two images), one CT study and

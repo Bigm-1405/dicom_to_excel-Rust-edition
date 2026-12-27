@@ -75,11 +75,11 @@ git push -u origin main
 From a clean checkout of the commit to release:
 
 ```bash
-git tag -a v0.1.0-rc.5 -m "v0.1.0-rc.5"
+git tag -a v0.1.0-rc.6 -m "v0.1.0-rc.6"
 ```
 
 ```bash
-git push origin v0.1.0-rc.5
+git push origin v0.1.0-rc.6
 ```
 
 Follow it under **Actions → Release**. The tag must equal `v` + the version in
@@ -94,7 +94,7 @@ offers this button only once the workflow file is on the default branch.
   jobs**. Publishing is safe to repeat: it reuses the draft, replaces files of
   the same name and refuses to touch a published stable release.
 - The code must change: do not move a pushed tag. Raise the version
-  (`0.1.0-rc.5`), commit and tag again.
+  (`0.1.0-rc.6`), commit and tag again.
 - A file in the release is not one of the four: the publish step stops before
   the release leaves draft. Delete the stray file, then re-run it.
 
