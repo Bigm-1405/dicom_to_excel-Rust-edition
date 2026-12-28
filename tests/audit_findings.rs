@@ -11,8 +11,8 @@ use audit_support::*;
 use common::{Image, Report, SECONDARY_CAPTURE};
 use dicom_core::{Tag, VR};
 use dicom_object::InMemDicomObject;
-use dicom_to_excel::domain::AgeGroup;
-use dicom_to_excel::i18n::Lang;
+use dicom_to_excel::domain::{AgeGroup, DapChoice, DapUnit};
+use dicom_to_excel::i18n::{Lang, UiLang};
 
 // >>> F-01
 #[test]
@@ -950,6 +950,50 @@ fn f10_one_exposure_in_two_reports_is_listed_once() {
 }
 // <<< F-10
 
+// >>> F-13
+#[test]
+fn f13_a_device_with_two_proven_units_is_pointed_out() {
+    // Until March the device wrote Gy·m², from April dGy·cm²: its reports show both.
+    let device = ["ACME", "ROOM", "R1", "1"];
+    let archive = Folder::new();
+    for (study_uid, date, dose, report) in [
+        ("1.1", "20240101", "0.000015", "1.5e-05"),
+        ("1.2", "20240301", "0.0015", ""),
+        ("1.3", "20240401", "1.5", "1.5e-05"),
+    ] {
+        archive.image(
+            &format!("{study_uid}/IM"),
+            Image {
+                study_uid,
+                date,
+                dose,
+                device,
+                ..Image::default()
+            },
+        );
+        if !report.is_empty() {
+            archive.report(
+                &format!("{study_uid}/SR"),
+                Report {
+                    study_uid,
+                    date,
+                    doses: &[(report, "")],
+                    ..Report::default()
+                },
+            );
+        }
+    }
+    let result = archive.scan();
+    let march = &doses(&result.records[1])[0];
+    let right = march.starts_with("1.50e-03");
+    let flagged = march.contains("HIGHLIGHTED") || notes(&result).contains("01/03/2024");
+    assert!(
+        right || flagged,
+        "true value 1.50e-03, shown {march}, and nothing says it is doubtful"
+    );
+}
+// <<< F-13
+
 // >>> F-14
 #[test]
 fn f14_an_impossible_report_value_is_highlighted() {
@@ -1719,4 +1763,40 @@ fn f28_reports_too_large_to_match_are_left_out_and_counted() {
     assert_eq!(result.records[0].images_taken, 600);
     assert_eq!(result.report.unread_reports, 1);
     assert!(result.records[0].unread_report);
+}
+
+#[test]
+fn f13_the_doubt_is_said_in_the_notes_and_in_the_warnings() {
+    let device = ["ACME", "ROOM", "R1", "1"];
+    let archive = Folder::new();
+    for (study_uid, date, dose, report) in [
+        ("1.1", "20240101", "0.000015", "1.5e-05"),
+        ("1.2", "20240301", "0.0015", ""),
+        ("1.3", "20240401", "1.5", "1.5e-05"),
+    ] {
+        let image = Image {
+            study_uid,
+            date,
+            dose,
+            device,
+            ..Image::default()
+        };
+        archive.image(&format!("{study_uid}/IM"), image);
+        if !report.is_empty() {
+            let line = Report {
+                study_uid,
+                date,
+                doses: &[(report, "")],
+                ..Report::default()
+            };
+            archive.report(&format!("{study_uid}/SR"), line);
+        }
+    }
+    let result = archive.scan();
+    assert_eq!(result.report.unit_uncertain_studies, 1);
+    let warnings = |choice: DapChoice| result.report.warnings(UiLang(Lang::En), choice).join("\n");
+    assert!(warnings(DapChoice::Auto).contains("not certain"));
+    // A unit that the user forces is their own choice.
+    assert!(!warnings(DapUnit::GyM2.into()).contains("not certain"));
+    assert!(notes(&result).contains("01/03/2024"));
 }

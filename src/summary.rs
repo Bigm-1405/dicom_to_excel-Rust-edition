@@ -402,6 +402,7 @@ mod tests {
             mixed_names: false,
             indistinct_doses: false,
             report_conflict: false,
+            unit_uncertain: false,
             shots: Vec::new(),
             images_taken: 0,
         }

@@ -196,12 +196,9 @@ pub fn build_workbook(
         let mut doses = daps[..shown].iter();
         for col in COL_DOSE..=last_col {
             let dap = doses.next();
-            let format = if dap.is_some_and(|dap| dap.suspicious) {
-                suspicious += 1;
-                &flagged
-            } else {
-                &wrapped
-            };
+            suspicious += usize::from(dap.is_some_and(|dap| dap.suspicious));
+            let highlighted = dap.is_some_and(|dap| dap.suspicious || dap.doubtful);
+            let format = if highlighted { &flagged } else { &wrapped };
             write_text(sheet, row, col, dap.map_or("", |dap| &dap.cell), format)?;
         }
         sheet.set_row_height(row, 15)?;
@@ -234,6 +231,11 @@ pub fn build_workbook(
         DapChoice::Auto => AutoUnits::of(records.iter().copied()).by_size,
         _ => 0,
     };
+    let uncertain: Vec<String> = records
+        .iter()
+        .filter(|r| choice == DapChoice::Auto && r.unit_uncertain)
+        .map(|r| format!("{} {}", r.date, domain::exam_type_for(&r.exam_type, lang)))
+        .collect();
     let odd: Vec<String> = records
         .iter()
         .filter(|r| r.report_disagrees)
@@ -276,6 +278,10 @@ pub fn build_workbook(
         .chain((cut_short > 0).then(|| lang.note_first_values(dose_columns, cut_short)))
         .chain(doubt)
         .chain((guessed > 0).then(|| lang.note_size_guess(guessed)))
+        .chain(
+            (!uncertain.is_empty())
+                .then(|| lang.note_unit_uncertain(uncertain.len(), &listed(&uncertain))),
+        )
         .chain(
             (!contradictory.is_empty())
                 .then(|| lang.note_contradictory(contradictory.len(), &listed(&contradictory))),

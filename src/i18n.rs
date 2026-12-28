@@ -287,6 +287,18 @@ impl ExcelLang {
         }
     }
 
+    /// `named` tells which exams they are.
+    pub fn note_unit_uncertain(self, studies: usize, named: &str) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: per alcuni esami l'unità non è certa: altri report di dose dello stesso apparecchio mostrano l'altra unità. Sono letti secondo lo standard DICOM (dGy·cm²) e le dosi prese dalle immagini sono evidenziate. Controllarle. Esami: {studies} ({named})."
+            ),
+            Lang::En => format!(
+                "ATTENTION: the unit of some exams is not certain: other dose reports of the same device show the other unit. They are read by the DICOM standard (dGy·cm²) and the doses taken from their images are highlighted. Check them. Exams: {studies} ({named})."
+            ),
+        }
+    }
+
     pub fn note_size_guess(self, studies: usize) -> String {
         match self.0 {
             Lang::It => format!(
@@ -512,10 +524,10 @@ impl ExcelLang {
     pub fn note_suspicious_doses(self, n: usize) -> String {
         match self.0 {
             Lang::It => format!(
-                "Celle di dose evidenziate in giallo, implausibili in questa unità e da controllare: {n}."
+                "Celle di dose implausibili in questa unità, evidenziate in giallo e da controllare: {n}."
             ),
             Lang::En => format!(
-                "Dose cells highlighted in yellow, implausible in this unit and to be checked: {n}."
+                "Dose cells implausible in this unit, highlighted in yellow and to be checked: {n}."
             ),
         }
     }
@@ -1052,6 +1064,17 @@ impl UiLang {
             ),
             Lang::En => format!(
                 "Exams read as Gy·m² only because their numbers are too small to be dGy·cm²: {studies}. Check at least one on the console."
+            ),
+        }
+    }
+
+    pub fn warn_unit_uncertain(self, studies: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Esami con unità non certa, perché i report di dose mostrano anche l'altra: {studies}. Le loro dosi sono evidenziate: controllarle sulla console."
+            ),
+            Lang::En => format!(
+                "Exams whose unit is not certain, as dose reports show the other one too: {studies}. Their doses are highlighted: check them on the console."
             ),
         }
     }
