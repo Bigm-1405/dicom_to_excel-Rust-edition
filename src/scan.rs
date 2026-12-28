@@ -1100,7 +1100,8 @@ pub fn scan(
         });
         match read {
             Ok((header, dose_report)) => {
-                let cut = header.truncated || dose_report.as_ref().is_some_and(|f| f.truncated);
+                let cut =
+                    header.truncated || dose_report.as_ref().is_some_and(|f| f.is_cut(&header));
                 report.truncated_files += u64::from(cut);
                 match dose_report {
                     Some(dose_report) if dose_report.has_dose() => {

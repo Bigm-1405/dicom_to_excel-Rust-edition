@@ -17,6 +17,8 @@ use crate::{domain, matching};
 
 /// The SOP Class UIDs of all structured reports start like this.
 const REPORT_CLASSES: &str = "1.2.840.10008.5.1.4.1.1.88.";
+/// The class of an X-Ray Radiation Dose report.
+const XRAY_DOSE_REPORT: &str = "1.2.840.10008.5.1.4.1.1.88.67";
 
 /// Concept name code (DCM) of one exposure's dose-area product.
 const CODE_DOSE: &str = "122130";
@@ -149,9 +151,18 @@ pub struct DoseReport {
     pub protocol: String,
     /// The file ends early; only what came before the cut is here.
     pub truncated: bool,
+    /// It has a list of content items.
+    pub content: bool,
 }
 
 impl DoseReport {
+    /// Whether the file is cut short. An X-ray dose report always has content,
+    /// so one without any was cut before it.
+    pub fn is_cut(&self, header: &DicomHeader) -> bool {
+        self.truncated
+            || !self.content && header.value(tags::SOP_CLASS_UID) == Some(XRAY_DOSE_REPORT)
+    }
+
     /// Whether this report says anything about a dose-area product.
     pub fn has_dose(&self) -> bool {
         !self.doses.is_empty() || self.totals > 0 || self.unread
@@ -660,6 +671,7 @@ impl Visitor for Collector {
                     self.too_deep = true;
                     return false;
                 }
+                self.report.content |= self.sequences.is_empty() && tag == tags::CONTENT_SEQUENCE;
                 self.sequences.push(tag);
                 self.pending = None;
             }

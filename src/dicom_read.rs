@@ -365,6 +365,8 @@ fn walk<R: Read>(
         DataSetReader::new_with_ts_options(source, syntax, DataSetReaderOptions::default())
             .map_err(unreadable)?;
 
+    // Lists and items that have begun and not ended.
+    let mut open = 0u64;
     for token in reader {
         let token = match token {
             Ok(token) => token,
@@ -377,8 +379,16 @@ fn walk<R: Read>(
             DataToken::ElementHeader(element) => Some((element.tag, element.len)),
             _ => None,
         };
+        match token {
+            DataToken::SequenceStart { .. }
+            | DataToken::PixelSequenceStart
+            | DataToken::ItemStart { .. } => open += 1,
+            DataToken::SequenceEnd | DataToken::ItemEnd => open = open.saturating_sub(1),
+            _ => {}
+        }
         if !visitor.token(token) {
-            break;
+            // It has all it wants: what follows does not matter.
+            return Ok(false);
         }
         // Checked before the value is read, and so before it is allocated.
         if let Some((tag, length)) = declared
@@ -389,7 +399,9 @@ fn walk<R: Read>(
             )));
         }
     }
-    Ok(false)
+    // The parser takes an end just before an element, or within its tag, for
+    // the end of the data set, even inside a list.
+    Ok(open > 0)
 }
 
 /// Pulls the root-level wanted values out of a data set, and any dose-area

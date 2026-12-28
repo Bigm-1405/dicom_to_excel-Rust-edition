@@ -1565,6 +1565,48 @@ fn f39_a_linked_folder_is_counted() {
 }
 // <<< F-39
 
+// >>> F-40
+#[test]
+fn f40_a_report_that_is_cut_short_is_always_mentioned() {
+    let whole = Folder::new();
+    whole.report(
+        "SR",
+        Report {
+            doses: &[("1.5e-05", "20230115101500"), ("2e-05", "20230115101600")],
+            ..Report::default()
+        },
+    );
+    let bytes = std::fs::read(whole.path("SR")).unwrap();
+    let exam = Folder::new();
+    exam.image(
+        "IM1",
+        Image {
+            time: "101500",
+            ..Image::default()
+        },
+    );
+    let mut silent = Vec::new();
+    // Shorter files: see F-39.
+    for length in 132..bytes.len() {
+        std::fs::write(exam.path("SR"), &bytes[..length]).unwrap();
+        let result = exam.scan();
+        if result.records.len() == 1
+            && doses(&result.records[0]).len() < 2
+            && warnings(&result).is_empty()
+        {
+            silent.push(length);
+        }
+    }
+    assert!(
+        silent.is_empty(),
+        "a dose is lost without a warning in {} of {} cut files, for example at {:?}",
+        silent.len(),
+        bytes.len() - 132,
+        &silent[..8]
+    );
+}
+// <<< F-40
+
 // >>> F-42
 #[test]
 fn f42_the_kind_of_processing_does_not_name_an_exam() {
