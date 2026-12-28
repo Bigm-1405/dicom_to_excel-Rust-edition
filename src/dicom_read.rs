@@ -24,7 +24,7 @@ use dicom_transfer_syntax_registry::{TransferSyntax, entries};
 use flate2::read::DeflateDecoder;
 
 /// Every tag the program reads. All sit below pixel data.
-pub const WANTED: [Tag; 28] = [
+pub const WANTED: [Tag; 29] = [
     tags::SOP_CLASS_UID,
     tags::SOP_INSTANCE_UID,
     tags::STUDY_DATE,
@@ -43,6 +43,8 @@ pub const WANTED: [Tag; 28] = [
     tags::STUDY_DESCRIPTION,
     tags::SERIES_DESCRIPTION,
     tags::PATIENT_AGE,
+    // For the age group of files that state no age; never shown.
+    tags::PATIENT_BIRTH_DATE,
     tags::BODY_PART_EXAMINED,
     tags::PROTOCOL_NAME,
     tags::IMAGE_AND_FLUOROSCOPY_AREA_DOSE_PRODUCT,

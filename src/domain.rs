@@ -170,7 +170,8 @@ pub fn parse_age(age: &str) -> Option<u64> {
     Some(match &caps[2] {
         "Y" | "y" => value,
         "M" | "m" => value / 12,
-        _ => 0,
+        "W" | "w" => value.saturating_mul(7) / 365,
+        _ => value / 365,
     })
 }
 
@@ -223,8 +224,12 @@ pub fn day_key(raw: &str) -> String {
     }
 }
 
+/// The years a study can be of; a year outside them is a mistake or a
+/// placeholder such as "0000".
+pub const YEARS: std::ops::RangeInclusive<u32> = 1850..=2199;
+
 /// The digits of a study date that can name a day or a month: `YYYYMMDD`, or
-/// `YYYYMM` where there are no more digits, with a year from 1850 to 2199.
+/// `YYYYMM` where there are no more digits, with a year from [`YEARS`].
 /// `None` for anything else, such as month 13 or a run of zeros.
 pub fn real_date(raw: &str) -> Option<String> {
     let date = day_key(raw);
@@ -236,10 +241,8 @@ pub fn real_date(raw: &str) -> Option<String> {
     };
     let number = |range: std::ops::Range<usize>| date[range].parse::<u32>().ok();
     let day = if length == 8 { number(6..8)? } else { 1 };
-    ((1850..=2199).contains(&number(0..4)?)
-        && (1..=12).contains(&number(4..6)?)
-        && (1..=31).contains(&day))
-    .then(|| date[..length].to_string())
+    (YEARS.contains(&number(0..4)?) && (1..=12).contains(&number(4..6)?) && (1..=31).contains(&day))
+        .then(|| date[..length].to_string())
 }
 
 /// `YYYYMMDD` → `DD/MM/YYYY`; anything else is returned unchanged.
@@ -379,6 +382,9 @@ mod tests {
         assert_eq!(parse_age("018M"), Some(1));
         assert_eq!(parse_age("011M"), Some(0));
         assert_eq!(parse_age("200D"), Some(0));
+        for (age, years) in [("364D", 0), ("365D", 1), ("052W", 0), ("053W", 1)] {
+            assert_eq!(parse_age(age), Some(years), "{age}");
+        }
         assert_eq!(parse_age(""), None);
         assert_eq!(parse_age("Y45"), None);
         assert_eq!(AgeGroup::from_age(0), AgeGroup::Under1);

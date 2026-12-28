@@ -38,15 +38,12 @@ pub struct TypeRow {
     pub total: usize,
 }
 
-/// `MM/YYYY` of a study date, or `??/????` if it does not start with a year and
-/// a month.
+/// `MM/YYYY` of a study date, or `??/????` if it does not start with a real
+/// year and month.
 fn month_label(sort_date: &str) -> String {
-    let date = day_key(sort_date);
-    match date.get(..6) {
-        Some(head) if head.bytes().all(|b| b.is_ascii_digit()) => {
-            format!("{}/{}", &head[4..], &head[..4])
-        }
-        _ => "??/????".to_string(),
+    match domain::real_date(sort_date) {
+        Some(date) => format!("{}/{}", &date[4..6], &date[..4]),
+        None => "??/????".to_string(),
     }
 }
 
@@ -58,8 +55,7 @@ fn month_key(label: &str) -> String {
 
 /// The study's day as `YYYYMMDD`, if it has one a date range can compare.
 fn usable_day(sort_date: &str) -> Option<String> {
-    let key = day_key(sort_date);
-    (key.len() == 8 && key.bytes().all(|b| b.is_ascii_digit())).then_some(key)
+    domain::real_date(sort_date).filter(|date| date.len() == 8)
 }
 
 /// Limits on study dates, on top of the year selection. Each end is a month

@@ -159,8 +159,13 @@ pub struct Dap {
 }
 
 impl StudyRecord {
+    /// The year the study date starts with, or `????` if it starts with none.
     pub fn year(&self) -> String {
-        self.sort_date.chars().take(4).collect()
+        let year: String = self.sort_date.chars().take(4).collect();
+        match year.parse() {
+            Ok(value) if year.len() == 4 && domain::YEARS.contains(&value) => year,
+            _ => "????".to_string(),
+        }
     }
 
     /// Whether the dose report speaks against reading the images in `unit`.
@@ -537,6 +542,9 @@ struct Said {
     /// `StudyDate` as written.
     date: String,
     age: Option<AgeGroup>,
+    /// The date of birth, empty if none. For the age group alone: it must
+    /// never be written, printed or logged.
+    birth: String,
     taken: Taken,
 }
 
@@ -1020,6 +1028,7 @@ pub fn scan(
             continue;
         }
         let (age, other_ages) = exam_age(&study.said);
+        let age = age.or_else(|| age_from_birth(&study.said, &date));
         let (name, mixed_names) = study.name();
         if name.is_empty() {
             report.studies_without_type += 1;
@@ -1508,10 +1517,6 @@ fn add_report(path: &Path, header: &DicomHeader, dose_report: DoseReport, found:
 
     let text = |tag| header.value(tag).unwrap_or("").to_string();
     let date = text(tags::STUDY_DATE);
-    let age = match header.value(tags::PATIENT_AGE) {
-        Some(age) => domain::parse_age(age),
-        None => domain::years_between(&dose_report.birth_date, &date),
-    };
     // A report's series is the report itself: its protocol says what was done.
     let protocol = Some(dose_report.protocol.as_str()).filter(|name| !name.is_empty());
     let texts = DESCRIPTION_TAGS.map(|tag| {
@@ -1530,7 +1535,8 @@ fn add_report(path: &Path, header: &DicomHeader, dose_report: DoseReport, found:
         said: Said {
             origin: Origin::Report,
             date,
-            age: age.map(AgeGroup::from_age),
+            age: stated_age(header),
+            birth: birth_date(header),
             taken: (written.0.clone(), written.1.clone(), 0, written.2.clone()),
         },
         written,
@@ -1722,6 +1728,32 @@ fn exam_age(said: &[Said]) -> (Option<AgeGroup>, bool) {
     (age, differ)
 }
 
+/// The age group of an exam whose files state no age, from the date of birth:
+/// only if all files that give one give the same, and it makes the patient at
+/// most 120. (19000101 often stands for an unknown date.)
+fn age_from_birth(said: &[Said], date: &str) -> Option<AgeGroup> {
+    let mut births = said
+        .iter()
+        .map(|file| &file.birth)
+        .filter(|birth| !birth.is_empty());
+    let birth = births.next()?;
+    if births.any(|other| other != birth) {
+        return None;
+    }
+    let birth = domain::real_date(birth)?;
+    let years = domain::years_between(&birth, &domain::real_date(date)?)?;
+    (years <= 120).then(|| AgeGroup::from_age(years))
+}
+
+fn stated_age(header: &DicomHeader) -> Option<AgeGroup> {
+    let age = header.value(tags::PATIENT_AGE).and_then(domain::parse_age);
+    age.map(AgeGroup::from_age)
+}
+
+fn birth_date(header: &DicomHeader) -> String {
+    domain::day_key(header.value(tags::PATIENT_BIRTH_DATE).unwrap_or(""))
+}
+
 fn add_file(path: &Path, header: &DicomHeader, found: &mut Found, report: &mut ScanReport) {
     // The index of a disc is no image.
     if header.directory {
@@ -1778,10 +1810,8 @@ fn add_file(path: &Path, header: &DicomHeader, found: &mut Found, report: &mut S
     study.said.push(Said {
         origin,
         date: date.to_string(),
-        age: header
-            .value(tags::PATIENT_AGE)
-            .and_then(domain::parse_age)
-            .map(AgeGroup::from_age),
+        age: stated_age(header),
+        birth: birth_date(header),
         taken: taken(header),
     });
     // A report's title is not the name of an exam, with a modality or without.

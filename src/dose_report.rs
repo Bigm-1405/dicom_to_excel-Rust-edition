@@ -2,8 +2,7 @@
 //! dose-area product of each exposure, also of exposures of which no image was
 //! saved.
 //!
-//! Only the dose figures, their times, the protocol name and the birth date
-//! (for an age) are collected.
+//! Only the dose figures, their times and the protocol name are collected.
 
 use std::path::Path;
 use std::sync::LazyLock;
@@ -148,8 +147,6 @@ pub struct DoseReport {
     pub unread: bool,
     /// The first Acquisition Protocol, which names the exam.
     pub protocol: String,
-    /// Patient's Birth Date.
-    pub birth_date: String,
     /// The file ends early; only what came before the cut is here.
     pub truncated: bool,
 }
@@ -545,7 +542,6 @@ impl Collector {
             (None | Some(tags::CONTENT_SEQUENCE), tags::DATE_TIME) => &mut item.datetime,
             (None | Some(tags::CONTENT_SEQUENCE), tags::TEXT_VALUE) => &mut item.text,
             (None | Some(tags::CONTENT_SEQUENCE), tags::UID) => &mut item.uid,
-            (None, tags::PATIENT_BIRTH_DATE) => &mut self.report.birth_date,
             (Some(tags::CONCEPT_NAME_CODE_SEQUENCE), tags::CODE_VALUE) if own => &mut item.code,
             (Some(tags::CONCEPT_NAME_CODE_SEQUENCE), tags::CODE_MEANING) if own => {
                 &mut item.meaning

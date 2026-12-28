@@ -4,6 +4,8 @@ mod audit_support;
 mod common;
 
 use std::collections::BTreeSet;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
@@ -13,6 +15,18 @@ use dicom_core::{Tag, VR};
 use dicom_object::InMemDicomObject;
 use dicom_to_excel::domain::{AgeGroup, DapChoice, DapUnit};
 use dicom_to_excel::i18n::{Lang, UiLang};
+
+fn run_with(source: &Path, target: &Path, options: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_dicom_to_excel"))
+        .arg(source)
+        .arg("-o")
+        .arg(target)
+        .args(["--ui-lang", "en"])
+        .args(options)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
 
 // >>> F-01
 #[test]
@@ -1520,6 +1534,89 @@ fn f42_the_kind_of_processing_does_not_name_an_exam() {
 }
 // <<< F-42
 
+// >>> F-25
+#[test]
+fn f25_ages_in_days_and_weeks_count_as_years() {
+    let mut wrong = Vec::new();
+    for age in ["400D", "731D", "053W", "104W"] {
+        let exam = Folder::new();
+        exam.image(
+            "IM1",
+            Image {
+                age,
+                ..Image::default()
+            },
+        );
+        let group = exam.scan().records[0].age;
+        if group != Some(AgeGroup::From1To16) {
+            wrong.push(format!("{age} -> {group:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+// <<< F-25
+
+// >>> F-26
+#[test]
+fn f26_an_impossible_date_makes_no_impossible_month() {
+    let archive = Folder::new();
+    for (n, date) in ["20241399", "00000000", "240115", "15/01/2024"]
+        .iter()
+        .enumerate()
+    {
+        archive.image(
+            &format!("{n}/IM1"),
+            Image {
+                study_uid: &format!("1.7.{n}"),
+                date,
+                ..Image::default()
+            },
+        );
+    }
+    let book = workbook(&archive.scan(), Lang::En);
+    let months = &book[1].1[1];
+    let odd: Vec<&String> = months
+        .iter()
+        .filter(|m| m.contains('/') && *m != "??/????")
+        .collect();
+    assert!(odd.is_empty(), "months in the summary: {odd:?}");
+}
+
+#[test]
+fn f26_an_impossible_date_belongs_to_no_year_and_no_range() {
+    use dicom_to_excel::summary::{DateRange, limit_dates, parse_bound, years};
+    let archive = Folder::new();
+    for (n, date) in ["20240115", "20241399", "00000000", "240115", "15/01/2024"]
+        .iter()
+        .enumerate()
+    {
+        archive.image(
+            &format!("{n}/IM1"),
+            Image {
+                study_uid: &format!("1.7.{n}"),
+                date,
+                ..Image::default()
+            },
+        );
+    }
+    let records = archive.scan().records;
+    let years: Vec<String> = years(&records).into_iter().map(|(year, _)| year).collect();
+    let mut kept: Vec<_> = records.iter().collect();
+    let undated = limit_dates(
+        &mut kept,
+        &DateRange {
+            from: parse_bound("2024-01"),
+            to: None,
+        },
+    );
+    let kept: Vec<&str> = kept.iter().map(|r| r.date.as_str()).collect();
+    assert_eq!(
+        (years, kept, undated),
+        (vec!["2024".into(), "????".into()], vec!["15/01/2024"], 4)
+    );
+}
+// <<< F-26
+
 // >>> F-28
 #[test]
 fn f28_matching_a_report_to_images_is_not_quadratic() {
@@ -1626,6 +1723,53 @@ fn f31_one_exam_under_two_spellings_is_one_type() {
     assert_eq!(types.len(), 1, "{types:?}");
 }
 // <<< F-31
+
+// >>> F-43
+#[test]
+fn f43_without_an_age_the_date_of_birth_gives_the_age_group() {
+    let mut wrong = Vec::new();
+    // All exams are of 15/01/2023.
+    for (birth, age, right) in [
+        ("20220116", "", Some(AgeGroup::Under1)),
+        ("20220115", "", Some(AgeGroup::From1To16)),
+        ("19620116", "", Some(AgeGroup::From17To60)),
+        ("19620115", "", Some(AgeGroup::Over60)),
+        // The age that the device wrote counts first.
+        ("20220116", "070Y", Some(AgeGroup::Over60)),
+        // This stands for an unknown date. Nobody is 123 years old.
+        ("19000101", "", None),
+    ] {
+        let exam = Folder::new();
+        exam.image(
+            "IM1",
+            Image {
+                age,
+                ..Image::default()
+            },
+        );
+        exam.edit("IM1", |object| {
+            object.put(words(Tag(0x0010, 0x0030), VR::DA, birth));
+        });
+        let result = exam.scan();
+        if result.records[0].age != right {
+            wrong.push(format!(
+                "born {birth}, age {age:?} -> {:?}",
+                result.records[0].age
+            ));
+        }
+        // Only the group is for others to see.
+        let debug = run_with(&exam.path(""), &exam.path("out.xlsx"), &["--debug"]);
+        let shown = format!(
+            "{:?}{}{:?}",
+            workbook(&result, Lang::En),
+            warnings(&result),
+            debug
+        );
+        assert!(!shown.contains(birth), "the date of birth is shown");
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+// <<< F-43
 
 // >>> F-33
 #[test]
@@ -2421,4 +2565,29 @@ fn f15_an_unambiguous_comma_is_read_and_a_screenshot_is_no_false_alarm() {
         .concat()
         .join("\n");
     assert!(italian.contains("non è un numero leggibile") && italian.contains("15/01/2023"));
+}
+
+#[test]
+fn f43_the_files_of_an_exam_must_agree_on_the_date_of_birth() {
+    let age = |births: [&str; 2]| {
+        let exam = Folder::new();
+        for (name, birth) in ["IM1", "IM2"].into_iter().zip(births) {
+            exam.image(
+                name,
+                Image {
+                    age: "",
+                    ..Image::default()
+                },
+            );
+            exam.edit(name, |object| {
+                object.put(words(Tag(0x0010, 0x0030), VR::DA, birth));
+            });
+        }
+        exam.scan().records[0].age
+    };
+    assert_eq!(age(["19800101", "19800102"]), None);
+    assert_eq!(age(["19800101", "UNKNOWN"]), None);
+    // The same day written the old way, and a file that gives none.
+    assert_eq!(age(["19800101", "1980.01.01"]), Some(AgeGroup::From17To60));
+    assert_eq!(age(["", "19800101"]), Some(AgeGroup::From17To60));
 }

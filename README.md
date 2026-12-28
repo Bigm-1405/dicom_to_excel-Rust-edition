@@ -300,7 +300,8 @@ These behaviours of the original program are kept:
 
 Everything runs on your computer; the program makes no network connections.
 It reads only DICOM headers, never pixel data, and writes no patient name or
-ID to the workbook. **The debug output can contain identifying folder and file
+ID to the workbook. The date of birth is read only to find the age group of an
+exam whose files state no age; it is never written or shown. **The debug output can contain identifying folder and file
 names**: do not share it.
 
 ## Build from source
