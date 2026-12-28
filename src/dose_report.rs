@@ -12,7 +12,9 @@ use dicom_dictionary_std::tags;
 use dicom_parser::dataset::DataToken;
 use regex::Regex;
 
-use crate::dicom_read::{DicomHeader, MAX_TEXT, ReadError, Visitor, cut, read_data_set};
+use crate::dicom_read::{
+    DicomHeader, MAX_TEXT, ReadError, Visitor, cut, read_data_set, unknown_text,
+};
 use crate::{domain, matching};
 
 /// The SOP Class UIDs of all structured reports start like this.
@@ -37,6 +39,18 @@ const CODE_EVENT: &str = "113769";
 const MAX_DEPTH: usize = 64;
 const MAX_DOSES: usize = 10_000;
 const MAX_TEXTS: usize = 1_000;
+/// The characters of one text that are looked at.
+const MAX_REPORT_TEXT: usize = 100_000;
+
+/// The elements whose text the report's tree is read from.
+const TREE_TAGS: [Tag; 6] = [
+    tags::DATE_TIME,
+    tags::TEXT_VALUE,
+    tags::UID,
+    tags::CODE_VALUE,
+    tags::CODE_MEANING,
+    tags::NUMERIC_VALUE,
+];
 /// A DICOM identifier holds no more than 64 characters.
 const MAX_EVENT: usize = 100;
 
@@ -530,10 +544,14 @@ impl Collector {
     }
 
     fn value(&mut self, tag: Tag, value: &PrimitiveValue) {
-        if !matches!(value, PrimitiveValue::Str(_) | PrimitiveValue::Strs(_)) {
-            return;
-        }
-        let text = value.to_str();
+        let text = match value {
+            PrimitiveValue::Str(_) | PrimitiveValue::Strs(_) => value.to_str(),
+            // Stored as `UN` by software that does not know the tag.
+            PrimitiveValue::U8(bytes) if TREE_TAGS.contains(&tag) => {
+                unknown_text(bytes, MAX_REPORT_TEXT)
+            }
+            _ => return,
+        };
         let text = text.trim_matches(|c: char| c.is_whitespace() || c == '\0');
         self.any_value = true;
         let may_state_a_dose =

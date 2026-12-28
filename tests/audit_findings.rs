@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use audit_support::*;
 use common::{Image, Report, SECONDARY_CAPTURE};
-use dicom_core::{Tag, VR};
+use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
 use dicom_object::InMemDicomObject;
 use dicom_to_excel::domain::{AgeGroup, DapChoice, DapUnit};
 use dicom_to_excel::i18n::{Lang, UiLang};
@@ -1813,6 +1813,33 @@ fn f23_an_exam_with_a_missing_value_is_named() {
 }
 // <<< F-23
 
+// >>> F-24
+#[test]
+fn f24_a_value_of_unknown_vr_is_read() {
+    // What software that does not know a tag does with it: the text stays, the VR becomes UN.
+    let unknown = |tag, value: &str| {
+        DataElement::new(tag, VR::UN, PrimitiveValue::from(value.as_bytes().to_vec()))
+    };
+    let exam = Folder::new();
+    exam.image(
+        "IM1",
+        Image {
+            dose: "",
+            date: "",
+            ..Image::default()
+        },
+    );
+    exam.edit("IM1", |o| {
+        o.put(unknown(Tag(0x0018, 0x115E), "8.20"));
+        o.put(unknown(Tag(0x0008, 0x0020), "20230115"));
+    });
+    assert_eq!(
+        rows(&exam.scan()),
+        ["15/01/2023 | RX TORACE PA | 16 - 60 | 8.20e-05 | images 1"]
+    );
+}
+// <<< F-24
+
 // >>> F-25
 #[test]
 fn f25_ages_in_days_and_weeks_count_as_years() {
@@ -3311,4 +3338,33 @@ fn f34_a_long_note_does_not_make_a_row_taller_than_excel_allows() {
         (400.0..=409.0).contains(&tallest),
         "the tallest row is {tallest} points"
     );
+}
+
+/// F-24's "same pattern": a report's values stored as `UN` are read too.
+#[test]
+fn f24_a_report_value_of_unknown_vr_is_read() {
+    let unknown = |item: &mut InMemDicomObject, tag: Tag| {
+        let text = item.element(tag).unwrap().to_str().unwrap().into_owned();
+        item.put(DataElement::new(
+            tag,
+            VR::UN,
+            PrimitiveValue::from(text.into_bytes()),
+        ));
+    };
+    let mut dose = number(DAP, "1.5e-05", "Gy.m2");
+    dose.update_value(Tag(0x0040, 0xA300), |value| {
+        for measured in value.items_mut().unwrap() {
+            unknown(measured, Tag(0x0040, 0xA30A));
+        }
+    });
+    let mut began = started("20230115101500");
+    unknown(&mut began, Tag(0x0040, 0xA120));
+    let exam = Folder::new();
+    exam.sr(
+        "SR",
+        XRAY_DOSE_SR,
+        STUDY,
+        vec![container(EVENT, vec![began, dose])],
+    );
+    assert_eq!(doses(&exam.scan().records[0]), ["1.50e-05 (report)"]);
 }

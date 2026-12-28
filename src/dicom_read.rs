@@ -10,13 +10,14 @@
 //! Files that lost their preamble, with or without the meta group, are read too:
 //! the original script skipped them without a word, and whatever dose they hold.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
-use dicom_core::{Length, Tag};
+use dicom_core::{Length, PrimitiveValue, Tag};
 use dicom_dictionary_std::tags;
 use dicom_parser::dataset::DataToken;
 use dicom_parser::dataset::read::{DataSetReader, DataSetReaderOptions};
@@ -90,6 +91,17 @@ pub(crate) const MAX_TEXT: usize = 1_000;
 
 /// A picture made of several shots names all their identifiers in one value.
 const MAX_UID_LIST: usize = 10_000;
+
+/// The text of a value stored with the type `UN`, which the parser hands over
+/// as bytes: software that does not know a tag writes it so, and the text
+/// stays. No more than `limit` characters of what is not UTF-8 are read.
+pub(crate) fn unknown_text(bytes: &[u8], limit: usize) -> Cow<'_, str> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Cow::Borrowed(text),
+        // Most likely Latin-1, which many devices in Europe write.
+        Err(_) => Cow::Owned(bytes.iter().take(limit).map(|&b| char::from(b)).collect()),
+    }
+}
 
 /// The first `limit` characters of `text`.
 pub(crate) fn cut(text: &str, limit: usize) -> &str {
@@ -441,13 +453,22 @@ impl Visitor for HeaderCollector {
             }
             DataToken::PrimitiveValue(value) => {
                 if let Some(tag) = self.pending.take() {
-                    let text = value.to_str();
-                    let text = text.trim_matches(|c: char| c.is_whitespace() || c == '\0');
                     let limit = if tag == tags::IRRADIATION_EVENT_UID {
                         MAX_UID_LIST
                     } else {
                         MAX_TEXT
                     };
+                    let text = match &value {
+                        // The one wanted value that is a number, not a text.
+                        PrimitiveValue::U8(bytes)
+                            if tag == tags::ENTRANCE_DOSE && bytes.len() == 2 =>
+                        {
+                            Cow::Owned(u16::from_le_bytes([bytes[0], bytes[1]]).to_string())
+                        }
+                        PrimitiveValue::U8(bytes) => unknown_text(bytes, limit),
+                        _ => value.to_str(),
+                    };
+                    let text = text.trim_matches(|c: char| c.is_whitespace() || c == '\0');
                     let text = cut(text, limit);
                     if self.sequences.is_empty() {
                         self.header.values.insert(tag, text.to_string());
