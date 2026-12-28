@@ -14,7 +14,7 @@ use dicom_parser::dataset::DataToken;
 use regex::Regex;
 
 use crate::dicom_read::{DicomHeader, ReadError, Visitor, read_data_set};
-use crate::matching;
+use crate::{domain, matching};
 
 /// The SOP Class UIDs of all structured reports start like this.
 const REPORT_CLASSES: &str = "1.2.840.10008.5.1.4.1.1.88.";
@@ -63,15 +63,45 @@ const UNITS: [(&str, f64); 20] = [
     ("cgym2", 1e-2),
 ];
 
-/// A figure written out in words: "Dose Area Product: 8.2e-06 Gy.m2".
-static IN_WORDS: LazyLock<Regex> = LazyLock::new(|| {
+/// The name of a dose-area product in a sentence.
+static NAME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"(?i)(total\W{0,3})?dose\W{0,3}area\W{0,3}product(\W{0,3}total)?[^0-9]{0,20}?",
-        r"(\.?[0-9]+(?:[.,][0-9]+)?(?:e[+-]?[0-9]+)?)\s*",
-        r"([^0-9\s]\S{1,9}(?:\s?[cm]?m.?)?)",
+        r"(?i)dose\W{0,3}area\W{0,3}product|kerma\W{0,3}area\W{0,3}product",
+        r"|prodotto\s+dose\W{0,3}area|\bdap\b|\bkap\b",
     ))
     .expect("a valid pattern")
 });
+
+/// A number with the unit of a dose-area product: "8.2e-06 Gy.m2".
+static FIGURE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)(\.?[0-9]+(?:[.,][0-9]+)*(?:e[+-]?[0-9]+)?)\s*",
+        r"((?:[mcdu\x{b5}\x{3bc}]\s?)?gy\s?[.·*]?\s?c?m\s?\^?\s?[2²])",
+    ))
+    .expect("a valid pattern")
+});
+
+/// What may stand between two figures that one name introduces.
+static AND: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^\s*[,;]?\s*(?:(?:and|e)\s+)?$").expect("a valid pattern"));
+
+/// What follows the unit of a rate: "/s", " s-1", " per second".
+static PER_TIME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)^(?:\s*/|\s*[.·*]?\s*(?:s|min|h)\s*\^?\s*-\s*1",
+        r"|\s+per\s+(?:s|sec|second|min|minute|h|hour)\b)",
+    ))
+    .expect("a valid pattern")
+});
+
+/// A word for a sum just before a name or a figure: "Total: 3.5e-05 Gy.m2".
+static SUM_BEFORE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:total|totale|cumulative|accumulated)\b[ \t:=(\-]{0,3}$")
+        .expect("a valid pattern")
+});
+
+/// The most bytes between a name and its figure.
+const MAX_GAP: usize = 30;
 
 /// Date and time, as `YYYYMMDD` and `HHMMSS.FFFFFF`.
 pub type Moment = (String, String);
@@ -263,7 +293,7 @@ fn is_rate(unit: &str) -> bool {
 fn dose(number: &str, unit: &str) -> Option<ReportDose> {
     let unit = plain_unit(unit);
     let (_, size) = UNITS.iter().find(|(name, _)| *name == unit)?;
-    let number = number.trim().replace(',', ".");
+    let number = domain::decimal(number)?;
     let value = number.parse::<f64>().ok()? * size;
     let step = matching::last_place(&number) * size;
     let digits = number
@@ -284,12 +314,93 @@ fn dose(number: &str, unit: &str) -> Option<ReportDose> {
     })
 }
 
-/// The figures a piece of text states, each with whether it is a total.
-fn stated_in_words(text: &str) -> impl Iterator<Item = (bool, ReportDose)> {
-    IN_WORDS.captures_iter(text).filter_map(|found| {
-        let total = found.get(1).is_some() || found.get(2).is_some();
-        Some((total, dose(&found[3], &found[4])?))
-    })
+/// What a piece of text states.
+struct Words {
+    /// The figures that a name introduces, each with whether it is a total.
+    doses: Vec<(bool, ReportDose)>,
+    /// It holds a figure of a dose-area product that could not be read.
+    unread: bool,
+}
+
+/// The end of `text`: enough to hold the words before what follows it.
+fn tail(text: &str) -> &str {
+    let mut from = text.len().saturating_sub(60);
+    while !text.is_char_boundary(from) {
+        from += 1;
+    }
+    &text[from..]
+}
+
+/// Read the figures of dose-area products from a text. A figure is read if a
+/// name introduces it, or if only a comma or "and" parts it from one that does.
+/// Any other figure with such a unit, unless it is a rate or a sum, means that
+/// not all of the text was read.
+fn read_words(text: &str) -> Words {
+    struct Figure<'a> {
+        start: usize,
+        end: usize,
+        number: &'a str,
+        unit: &'a str,
+        /// Nothing is left to do with it.
+        done: bool,
+    }
+    let mut figures: Vec<Figure> = FIGURE
+        .captures_iter(text)
+        .filter_map(|found| {
+            let (whole, number, unit) = (found.get(0)?, found.get(1)?, found.get(2)?);
+            let after = &text[whole.end()..];
+            let rate = PER_TIME.is_match(after);
+            // "Gy.m2x" and "Gy.m2.K" are other units.
+            let mut next = after.chars();
+            let (first, second) = (next.next(), next.next());
+            let other = first.is_some_and(char::is_alphanumeric)
+                || (first == Some('.') && second.is_some_and(char::is_alphabetic));
+            (rate || !other).then_some(Figure {
+                start: whole.start(),
+                end: whole.end(),
+                number: number.as_str(),
+                unit: unit.as_str(),
+                done: rate,
+            })
+        })
+        .collect();
+    let mut doses = Vec::new();
+    let mut free = 0;
+    for name in NAME.find_iter(text) {
+        let mut i = free + figures[free..].partition_point(|figure| figure.start < name.end());
+        let Some(first) = figures.get(i) else {
+            break;
+        };
+        let gap = &text[name.end()..first.start];
+        if gap.len() > MAX_GAP || gap.contains(|c: char| c.is_ascii_digit()) {
+            continue;
+        }
+        let before = tail(&text[..name.start()]);
+        let ends = |c: char| ".;,:!?\n\r".contains(c) || c.is_ascii_digit();
+        let sentence = before.rsplit(ends).next().unwrap_or(before);
+        let total = SUM_BEFORE.is_match(before) || names_a_total(sentence) || names_a_total(gap);
+        loop {
+            let figure = &mut figures[i];
+            if !figure.done
+                && let Some(dose) = dose(figure.number, figure.unit)
+            {
+                doses.push((total, dose));
+                figure.done = true;
+            }
+            let end = figure.end;
+            match figures.get(i + 1) {
+                Some(next) if AND.is_match(&text[end..next.start]) => i += 1,
+                _ => break,
+            }
+        }
+        free = i + 1;
+    }
+    // A sum said without the name is still known for one.
+    let unread = figures
+        .iter()
+        .any(|figure| !figure.done && !SUM_BEFORE.is_match(tail(&text[..figure.start])))
+        || (figures.is_empty() && gives_a_figure(text));
+    Words { doses, unread }
 }
 
 /// Words of a name that say its figure is a sum, not one exposure.
@@ -417,7 +528,9 @@ impl Collector {
         let text = value.to_str();
         let text = text.trim_matches(|c: char| c.is_whitespace() || c == '\0');
         self.any_value = true;
-        if self.texts.len() < MAX_TEXTS && text.to_ascii_lowercase().contains("dose") {
+        let may_state_a_dose =
+            || text.to_ascii_lowercase().contains("dose") || FIGURE.is_match(text);
+        if self.texts.len() < MAX_TEXTS && may_state_a_dose() {
             self.texts.push(text.to_string());
         }
 
@@ -471,12 +584,12 @@ impl Collector {
                 item.found.extend(stated.map(|dose| (total, dose)));
             }
         } else if named && !item.text.is_empty() {
-            let before = item.found.len();
-            let words = format!("dose area product {}", item.text);
-            item.found
-                .extend(stated_in_words(&words).map(|(_, dose)| (total, dose)));
+            let words = read_words(&format!("dose area product {}", item.text));
             let figure = item.text.chars().any(|c| c.is_ascii_digit());
-            item.unread |= !total && figure && item.found.len() == before;
+            item.unread |= !total && (words.unread || figure && words.doses.is_empty());
+            let stated = words.doses.into_iter();
+            item.found
+                .extend(stated.map(|(sum, dose)| (total || sum, dose)));
         } else if item.code == CODE_STARTED || meaning == "datetime started" {
             parent.started = moment(&item.datetime);
         } else if item.code == CODE_EVENT || meaning == "irradiation event uid" {
@@ -524,9 +637,9 @@ impl Collector {
         let mut stated = root.found;
         if stated.is_empty() && !self.report.unread {
             for text in &self.texts {
-                let before = stated.len();
-                stated.extend(stated_in_words(text));
-                self.report.unread |= stated.len() == before && gives_a_figure(text);
+                let words = read_words(text);
+                stated.extend(words.doses);
+                self.report.unread |= words.unread;
             }
         }
         for (total, dose) in stated.into_iter().take(MAX_DOSES) {
@@ -647,7 +760,9 @@ mod tests {
     fn figures_in_words() {
         let text = "Dose Area Product: 8.2e-06 Gy.m2\r\nDose Area Product Total: 1.6e-05 Gy.m2\n\
                     Total Dose Area Product = 0,5 dGy.cm2; dose area product 3 mGy";
-        let found: Vec<_> = stated_in_words(text)
+        let found: Vec<_> = read_words(text)
+            .doses
+            .into_iter()
             .map(|(total, dose)| (total, format!("{:.2e}", dose.value)))
             .collect();
         assert_eq!(
@@ -658,9 +773,8 @@ mod tests {
                 (true, "5.00e-6".to_string()),
             ]
         );
-        let (_, short) = stated_in_words("DOSE AREA PRODUCT .82 dGy.cm2")
-            .next()
-            .unwrap();
+        let short = read_words("DOSE AREA PRODUCT .82 dGy.cm2");
+        let (_, short) = &short.doses[0];
         assert!((short.value - 8.2e-6).abs() < 1e-12);
     }
 

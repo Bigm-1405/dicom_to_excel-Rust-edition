@@ -267,6 +267,22 @@ fn python_exponential(value: f64) -> String {
     format!("{mantissa}e{sign}{:02}", exponent.unsigned_abs())
 }
 
+/// A decimal number as it may be written, with a point: "8,2" is 8.2. `None`
+/// where the comma may separate thousands instead: before exactly three digits,
+/// unless the number starts with 0 or has an exponent.
+pub fn decimal(number: &str) -> Option<String> {
+    let number = number.trim();
+    let Some((whole, rest)) = number.split_once(',') else {
+        return Some(number.to_string());
+    };
+    if whole.contains('.') || rest.contains([',', '.']) {
+        return None;
+    }
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let exponent = rest[digits..].starts_with(['e', 'E']);
+    (digits != 3 || whole.starts_with('0') || exponent).then(|| format!("{whole}.{rest}"))
+}
+
 /// Parse a raw dose string the way Python's `float()` would.
 pub fn parse_dose(raw: &str) -> Option<f64> {
     raw.trim().parse::<f64>().ok()

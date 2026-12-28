@@ -1402,6 +1402,48 @@ fn f19_a_folder_names_no_exam() {
 }
 // <<< F-19
 
+// >>> F-22
+#[test]
+fn f22_figures_in_words_are_read_whole_or_reported() {
+    let mut wrong = Vec::new();
+    for (words, expected) in [
+        ("Dose Area Product: 1.5e-05 Gy.m2, 2.0e-05 Gy.m2", 2),
+        (
+            "Dose Area Product: 1.5e-05 Gy.m2 (frontal), 2.0e-05 Gy.m2 (lateral)",
+            2,
+        ),
+        (
+            "Cumulative Dose Area Product: 3.5e-05 Gy.m2. Dose Area Product: 1.5e-05 Gy.m2",
+            1,
+        ),
+        // 1.234 or 1234 mGy.cm2? Nothing tells, so it must be reported as unreadable.
+        ("Dose Area Product: 1,234 mGy.cm2", 0),
+    ] {
+        let exam = Folder::new();
+        exam.sr(
+            "SR",
+            XRAY_DOSE_SR,
+            STUDY,
+            vec![text(("121106", "Comment"), words)],
+        );
+        let result = exam.scan();
+        let read = result.records.first().map(doses).unwrap_or_default();
+        let reported = result.report.unread_reports > 0;
+        let fine = if expected == 0 {
+            read.is_empty() && reported
+        } else {
+            read.len() == expected || reported
+        };
+        if !fine {
+            wrong.push(format!(
+                "{words:?} -> {read:?}, reported as unread: {reported}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+// <<< F-22
+
 // >>> F-42
 #[test]
 fn f42_the_kind_of_processing_does_not_name_an_exam() {
