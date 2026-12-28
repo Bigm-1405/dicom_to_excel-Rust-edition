@@ -13,7 +13,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rust_xlsxwriter::{
     Color, ExcelDateTime, Format, FormatAlign, FormatBorder, Workbook, Worksheet, XlsxError,
 };
+use tempfile::NamedTempFile;
 
+use crate::dicom_read;
 use crate::domain::{self, AGE_LABELS, DapChoice, DapValues};
 use crate::i18n::ExcelLang;
 use crate::scan::{AutoUnits, FromReports, ScanReport, StudyRecord, same_shots};
@@ -35,6 +37,16 @@ const AMBER: Color = Color::RGB(0xFFE699);
 /// Width of the single column of the notes sheet, in characters. It fits an
 /// A4 page, for people who print the sheet.
 const NOTES_WIDTH: u32 = 90;
+
+/// Excel's limit for the height of a row, in points.
+const MAX_ROW_HEIGHT: u32 = 409;
+
+/// The name of the temporary file a workbook is written to.
+const TEMP_PREFIX: &str = ".dicom_to_excel-";
+const TEMP_SUFFIX: &str = ".tmp";
+
+/// A temporary file this old was left by an export that was stopped.
+const TEMP_STALE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Excel's limit for the text in one cell, in UTF-16 units.
 const MAX_CELL_CHARS: usize = 32_767;
@@ -487,7 +499,7 @@ fn write_notes_sheet(
         write_text(sheet, row, 0, note, format)?;
         // Row heights are not adjusted by every program that opens the file.
         let lines = note.chars().count().div_ceil(NOTES_WIDTH as usize) as u32;
-        sheet.set_row_height(row, 4 + 14 * lines)?;
+        sheet.set_row_height(row, (4 + 14 * lines).min(MAX_ROW_HEIGHT))?;
     }
     Ok(())
 }
@@ -718,6 +730,9 @@ pub enum SaveError {
     /// The output path names a DICOM file; refusing to destroy source data.
     IsDicom(PathBuf),
     IsDirectory(PathBuf),
+    /// A pipe, a device or a socket: writing to it would wait for ever, or a
+    /// workbook would take its place.
+    NotAFile(PathBuf),
     Io(io::Error),
 }
 
@@ -735,46 +750,87 @@ fn is_blocked(error: &io::Error) -> bool {
     cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33 | 1224))
 }
 
+/// Whether the program would read the file as DICOM: one that lost its
+/// preamble too. Only for a regular file, because this opens it.
 fn is_dicom_file(path: &Path) -> bool {
     let mut head = [0u8; 132];
-    File::open(path)
+    let magic = File::open(path)
         .and_then(|mut f| f.read_exact(&mut head))
         .is_ok()
-        && &head[128..] == b"DICM"
+        && &head[128..] == b"DICM";
+    magic || dicom_read::read_header(path).is_ok()
 }
 
-/// Write through a temporary file so a crash or full disk never leaves a
-/// truncated workbook behind.
-fn write_atomic(bytes: &[u8], target: &Path) -> io::Result<()> {
-    // Write to what a symlink points at, as a plain open() would.
-    let resolved = if target.is_symlink() {
-        fs::canonicalize(target)?
+/// What a symlink points at, as a plain open() would reach it.
+fn resolve(target: &Path) -> io::Result<PathBuf> {
+    if target.is_symlink() {
+        fs::canonicalize(target)
     } else {
-        target.to_path_buf()
-    };
-    let directory = match resolved.parent() {
+        Ok(target.to_path_buf())
+    }
+}
+
+/// The folder a file is in.
+fn folder_of(path: &Path) -> &Path {
+    match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
-    };
+    }
+}
 
+/// Delete what an export that was stopped while writing left in `folder`, a
+/// day or more ago: hidden files as large as a workbook.
+fn remove_leftovers(folder: &Path) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let ours = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(TEMP_PREFIX) && name.ends_with(TEMP_SUFFIX));
+        // The entry's own metadata does not follow a link: only files go.
+        let stale = ours
+            && entry.metadata().is_ok_and(|found| {
+                found.is_file()
+                    && found
+                        .modified()
+                        .is_ok_and(|then| then.elapsed().is_ok_and(|age| age > TEMP_STALE))
+            });
+        if stale {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// A temporary file in `folder` that holds `bytes`. It takes the mode of
+/// `like`; otherwise, or if there is none, 0666 filtered by the umask.
+fn temporary(bytes: &[u8], folder: &Path, like: Option<&Path>) -> io::Result<NamedTempFile> {
     let mut builder = tempfile::Builder::new();
-    builder.prefix(".dicom_to_excel-").suffix(".tmp");
+    builder.prefix(TEMP_PREFIX).suffix(TEMP_SUFFIX);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        // Keep the existing file's mode; otherwise 0666 filtered by the umask.
-        let permissions = fs::metadata(&resolved)
+        let permissions = like
+            .and_then(|like| fs::metadata(like).ok())
             .map(|m| m.permissions())
-            .unwrap_or_else(|_| fs::Permissions::from_mode(0o666));
+            .unwrap_or_else(|| fs::Permissions::from_mode(0o666));
         builder.permissions(permissions);
     }
-    let mut temp = builder.tempfile_in(directory)?;
-    temp.write_all(bytes)?;
+    #[cfg(not(unix))]
+    let _ = like;
+    let mut temp = builder.tempfile_in(folder)?;
+    // Through the file itself, so that "disk full" does not name this one.
+    temp.as_file_mut().write_all(bytes)?;
     temp.as_file().sync_all()?;
+    Ok(temp)
+}
 
+/// Rename the temporary file to `target`, replacing what is there.
+fn move_into(mut temp: NamedTempFile, target: &Path) -> io::Result<()> {
     let mut attempt = 0;
     loop {
-        match temp.persist(&resolved) {
+        match temp.persist(target) {
             Ok(_) => return Ok(()),
             // Virus scanners and indexers hold files for a moment on Windows.
             Err(failed) if is_blocked(&failed.error) && attempt < 2 => {
@@ -785,6 +841,14 @@ fn write_atomic(bytes: &[u8], target: &Path) -> io::Result<()> {
             Err(failed) => return Err(failed.error),
         }
     }
+}
+
+/// Write through a temporary file so a crash or full disk never leaves a
+/// truncated workbook behind.
+fn write_atomic(bytes: &[u8], target: &Path) -> io::Result<()> {
+    let resolved = resolve(target)?;
+    let temp = temporary(bytes, folder_of(&resolved), Some(&resolved))?;
+    move_into(temp, &resolved)
 }
 
 /// `name_<unix seconds>.ext`, with a counter if that already exists.
@@ -806,26 +870,34 @@ fn alternate_path(target: &Path, timestamp: u64, attempt: u32) -> PathBuf {
 }
 
 fn save_elsewhere(bytes: &[u8], target: &Path, cause: io::Error) -> Result<SaveOutcome, SaveError> {
+    // Written in full before a name is taken: a full disk leaves nothing.
+    let temp = temporary(bytes, folder_of(target), None).map_err(SaveError::Io)?;
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
     for attempt in 0..100 {
         let candidate = alternate_path(target, timestamp, attempt);
-        let file = OpenOptions::new()
+        // Taking the name first means no other file is ever replaced. Not
+        // every disk can rename without replacing, or link a file twice.
+        match OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&candidate);
-        match file {
-            Ok(mut file) => {
-                file.write_all(bytes)
-                    .and_then(|()| file.sync_all())
-                    .map_err(SaveError::Io)?;
-                return Ok(SaveOutcome::SavedElsewhere {
-                    requested: target.to_path_buf(),
-                    actual: candidate,
-                    cause: cause.to_string(),
-                });
+            .open(&candidate)
+        {
+            Ok(reserved) => {
+                drop(reserved);
+                return match move_into(temp, &candidate) {
+                    Ok(()) => Ok(SaveOutcome::SavedElsewhere {
+                        requested: target.to_path_buf(),
+                        actual: candidate,
+                        cause: cause.to_string(),
+                    }),
+                    Err(e) => {
+                        let _ = fs::remove_file(&candidate);
+                        Err(SaveError::Io(e))
+                    }
+                };
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(SaveError::Io(e)),
@@ -837,11 +909,22 @@ fn save_elsewhere(bytes: &[u8], target: &Path, cause: io::Error) -> Result<SaveO
 /// Save the workbook, falling back to a timestamped name if the target is
 /// locked (for example open in Excel) or not writable.
 pub fn save_workbook(bytes: &[u8], target: &Path) -> Result<SaveOutcome, SaveError> {
-    if target.is_dir() {
-        return Err(SaveError::IsDirectory(target.to_path_buf()));
+    // Looked at before anything opens it: opening a pipe waits for its other
+    // end.
+    match fs::metadata(target) {
+        Ok(found) if found.is_dir() => {
+            return Err(SaveError::IsDirectory(target.to_path_buf()));
+        }
+        Ok(found) if !found.is_file() => {
+            return Err(SaveError::NotAFile(target.to_path_buf()));
+        }
+        _ => {}
     }
     if is_dicom_file(target) {
         return Err(SaveError::IsDicom(target.to_path_buf()));
+    }
+    if let Ok(resolved) = resolve(target) {
+        remove_leftovers(folder_of(&resolved));
     }
     // Probe first: renaming over a read-only file would silently replace it.
     if target.exists()

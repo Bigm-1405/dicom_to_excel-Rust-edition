@@ -1005,6 +1005,17 @@ impl UiLang {
         }
     }
 
+    pub fn output_not_a_file(self, path: &str) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "«{path}» non è un file normale (una pipe o un dispositivo): non verrà sovrascritto."
+            ),
+            Lang::En => format!(
+                "“{path}” is not a regular file (a pipe or a device) and will not be overwritten."
+            ),
+        }
+    }
+
     pub fn open_folder_failed(self, detail: &str) -> String {
         match self.0 {
             Lang::It => format!("Impossibile aprire la cartella: {detail}"),

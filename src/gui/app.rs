@@ -84,6 +84,7 @@ enum LogEvent {
     NotAFolder(String),
     DicomTarget(String),
     FolderTarget(String),
+    SpecialTarget(String),
     Failed(String),
     OpenFailed(String),
     WorkerFailed,
@@ -116,6 +117,7 @@ impl LogEvent {
             LogEvent::NotAFolder(path) => ui.not_a_folder(path),
             LogEvent::DicomTarget(path) => ui.refuse_dicom_overwrite(path),
             LogEvent::FolderTarget(path) => ui.output_is_folder(path),
+            LogEvent::SpecialTarget(path) => ui.output_not_a_file(path),
             LogEvent::Failed(detail) => ui.error(detail),
             LogEvent::OpenFailed(detail) => ui.open_folder_failed(detail),
             LogEvent::WorkerFailed => ui.worker_failed().to_string(),
@@ -624,6 +626,9 @@ impl App {
                     }
                     ExportError::Save(SaveError::IsDirectory(path)) => {
                         LogEvent::FolderTarget(text(&path))
+                    }
+                    ExportError::Save(SaveError::NotAFile(path)) => {
+                        LogEvent::SpecialTarget(text(&path))
                     }
                     ExportError::Save(SaveError::Io(e)) => LogEvent::Failed(e.to_string()),
                     ExportError::Build(detail) => LogEvent::Failed(detail),

@@ -547,6 +547,7 @@ fn save_error_message(ui: UiLang, error: SaveError) -> String {
     match error {
         SaveError::IsDicom(path) => ui.refuse_dicom_overwrite(&path.to_string_lossy()),
         SaveError::IsDirectory(path) => ui.output_is_folder(&path.to_string_lossy()),
+        SaveError::NotAFile(path) => ui.output_not_a_file(&path.to_string_lossy()),
         SaveError::Io(e) => ui.error(&e.to_string()),
     }
 }

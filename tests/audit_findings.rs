@@ -2034,6 +2034,30 @@ fn f29_many_exam_names_do_not_block_the_daily_workbook() {
 }
 // <<< F-29
 
+// >>> F-30
+#[test]
+fn f30_the_output_never_replaces_a_dicom_file() {
+    // A file without preamble, which the program itself reads as DICOM.
+    let archive = Folder::new();
+    common::write_bare(
+        &archive.path("in/IM1"),
+        &Image {
+            sop_instance: "1.1.1",
+            ..Image::default()
+        },
+    );
+    let precious = archive.path("in/IM1");
+    let before = std::fs::read(&precious).unwrap();
+    let output = run(&archive.path("in"), &precious);
+    let same = std::fs::read(&precious).unwrap() == before;
+    assert!(
+        same,
+        "{}: the only copy of the image is now a workbook",
+        output.status
+    );
+}
+// <<< F-30
+
 // >>> F-31
 #[test]
 fn f31_one_exam_under_two_spellings_is_one_type() {
@@ -3076,4 +3100,108 @@ fn f29_a_workbook_without_a_daily_sheet_says_why() {
     let (sheets, said) = names(16_001);
     assert_eq!(sheets, 3);
     assert!(said.contains("no daily summary"), "{said}");
+}
+
+// F-34 has no test in the report, only a script; these are its parts.
+
+#[cfg(unix)]
+#[test]
+fn f34_a_pipe_is_refused_and_not_waited_for() {
+    let archive = Folder::new();
+    archive.image("in/IM1", Image::default());
+    let pipe = archive.path("pipe.xlsx");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut program = Command::new(env!("CARGO_BIN_EXE_dicom_to_excel"))
+        .arg(archive.path("in"))
+        .arg("-o")
+        .arg(&pipe)
+        .args(["--ui-lang", "en"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    while program.try_wait().unwrap().is_none() {
+        if started.elapsed().as_secs() > 60 {
+            program.kill().unwrap();
+            panic!("still waiting for the pipe");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let output = program.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("not a regular file"), "{said}");
+}
+
+#[test]
+fn f34_an_old_leftover_goes_with_the_next_export_and_nothing_else() {
+    let archive = Folder::new();
+    archive.image("in/IM1", Image::default());
+    let out = archive.path("out");
+    std::fs::create_dir_all(out.join(".dicom_to_excel-dir.tmp")).unwrap();
+    let day_old = std::time::SystemTime::now() - std::time::Duration::from_secs(25 * 60 * 60);
+    let make = |name: &str, old: bool| {
+        let file = std::fs::File::create(out.join(name)).unwrap();
+        if old {
+            file.set_modified(day_old).unwrap();
+        }
+        out.join(name)
+    };
+    let left = make(".dicom_to_excel-killed.tmp", true);
+    // Another export may be writing this one.
+    let fresh = make(".dicom_to_excel-busy.tmp", false);
+    // Not ours.
+    let other = make("notes.tmp", true);
+    let kept = make(".dicom_to_excel-old.txt", true);
+    let target = out.join("out.xlsx");
+    assert!(run(&archive.path("in"), &target).status.success());
+    assert!(target.exists() && !left.exists());
+    assert!(fresh.exists() && other.exists() && kept.exists());
+    assert!(out.join(".dicom_to_excel-dir.tmp").is_dir());
+}
+
+#[test]
+fn f34_a_long_note_does_not_make_a_row_taller_than_excel_allows() {
+    let archive = Folder::new();
+    for n in 0..3000 {
+        archive.image(
+            &format!("{n}/IM1"),
+            Image {
+                study_uid: &format!("1.7.{n}"),
+                event: "1.9.1",
+                ..Image::default()
+            },
+        );
+    }
+    let target = archive.path("out.xlsx");
+    assert!(run(&archive.path(""), &target).status.success());
+    let mut book = zip::ZipArchive::new(std::fs::File::open(target).unwrap()).unwrap();
+    let names: Vec<String> = book
+        .file_names()
+        .map(|name| name.unwrap().into_owned())
+        .collect();
+    let mut heights = Vec::new();
+    for name in names
+        .iter()
+        .filter(|name| name.contains("worksheets/sheet"))
+    {
+        let mut sheet = String::new();
+        std::io::Read::read_to_string(&mut book.by_name(name).unwrap(), &mut sheet).unwrap();
+        for height in sheet.split(" ht=\"").skip(1) {
+            heights.push(height.split('"').next().unwrap().parse::<f64>().unwrap());
+        }
+    }
+    let tallest = heights.iter().copied().fold(0.0, f64::max);
+    assert!(
+        (400.0..=409.0).contains(&tallest),
+        "the tallest row is {tallest} points"
+    );
 }
