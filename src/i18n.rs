@@ -1428,14 +1428,10 @@ impl UiLang {
         }
     }
 
-    pub fn cli_no_matching_years(self, n: usize) -> String {
+    pub fn cli_no_matching_years(self) -> &'static str {
         match self.0 {
-            Lang::It => format!(
-                "Nessun anno corrispondente: esporto TUTTI i {n} studi (come lo script originale)."
-            ),
-            Lang::En => format!(
-                "No matching years: exporting ALL {n} studies (as the original script does)."
-            ),
+            Lang::It => "Nessun anno corrispondente: non ho scritto nessun file.",
+            Lang::En => "No matching years: no file was written.",
         }
     }
 

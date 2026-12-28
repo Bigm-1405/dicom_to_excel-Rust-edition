@@ -663,7 +663,7 @@ fn italian_is_the_default_for_both() {
 fn year_filter() {
     let dir = tempfile::tempdir().unwrap();
     common::sample_tree(&dir.path().join("in"));
-    for (years, rows) in [("2023", 1), ("2024", 2), ("2024,2023", 3), ("1999", 3)] {
+    for (years, rows) in [("2023", 1), ("2024", 2), ("2024,2023", 3), ("1999,2024", 2)] {
         let output = run_in(
             dir.path(),
             &[&"in", &"--year", &years, &"-o", &"y.xlsx", &"--ui-lang=en"],
@@ -671,10 +671,10 @@ fn year_filter() {
         assert_ok(&output);
         let sheets = workbook(&dir.path().join("y.xlsx"));
         assert_eq!(archive_types(&sheets).len(), rows, "--year {years}");
-        // As the original: an unknown year exports everything, but says so.
+        // A year that is not there is named, the others are exported.
         assert_eq!(
-            text(&output.stderr).contains("exporting ALL"),
-            years == "1999"
+            text(&output.stderr).contains("Not found: 1999"),
+            years.contains("1999")
         );
     }
 }
@@ -1292,8 +1292,6 @@ fn a_filtered_workbook_says_so_and_a_full_one_does_not() {
         &["--from", "2023-01"][..],
         &["--to", "2024-03-05"],
         &["--year", "2023,2024"],
-        // No such year: everything is exported, as the original does.
-        &["--year", "1999"],
     ] {
         assert_eq!(export(flags), full, "{flags:?}");
     }

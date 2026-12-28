@@ -2406,6 +2406,39 @@ fn dr1_one_large_exposure_does_not_change_the_unit_of_a_device() {
 }
 // <<< DR-1
 
+// >>> DR-2
+#[test]
+fn dr2_a_year_that_is_not_there_stops_the_export() {
+    let archive = Folder::new();
+    archive.image(
+        "in/IM1",
+        Image {
+            date: "20240105",
+            ..Image::default()
+        },
+    );
+    let mut wrong = Vec::new();
+    // If at least one of the years is there, nothing changes: a warning, and an export of that year.
+    for (years, code, exported) in [
+        ("2019", 2, false),
+        ("abc", 2, false),
+        ("", 2, false),
+        ("2019,2024", 0, true),
+    ] {
+        let target = archive.path(&format!("{years}.xlsx"));
+        let output = run_with(&archive.path("in"), &target, &["--year", years]);
+        if (output.status.code(), target.exists()) != (Some(code), exported) {
+            wrong.push(format!(
+                "--year {years:?}: {}, workbook written: {}",
+                output.status,
+                target.exists()
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+// <<< DR-2
+
 // >>> DR-4
 #[test]
 fn dr4_what_counts_as_an_x_ray_exam() {

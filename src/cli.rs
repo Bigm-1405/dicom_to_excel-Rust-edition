@@ -306,6 +306,15 @@ fn report_date_range(ui: UiLang, kept: usize, selection: &Selection) {
     }
 }
 
+/// What `--year`, or the question about the years, leaves.
+enum Years<'a> {
+    Chosen(Vec<&'a StudyRecord>),
+    /// The input was closed before an answer came.
+    Closed,
+    /// None of the years asked for is there.
+    NoneThere,
+}
+
 /// Apply `--year`, or ask when several years are present and no dates were
 /// given (a date range already says what is wanted).
 fn choose_records<'a>(
@@ -313,7 +322,7 @@ fn choose_records<'a>(
     records: &'a [StudyRecord],
     requested: Option<&str>,
     ranged: bool,
-) -> io::Result<Option<Vec<&'a StudyRecord>>> {
+) -> io::Result<Years<'a>> {
     // A year is text from a file, and the terminal obeys control codes in it.
     let available: Vec<(String, usize)> = years(records)
         .into_iter()
@@ -337,8 +346,8 @@ fn choose_records<'a>(
             );
         }
         if valid.is_empty() {
-            complain!("⚠️  {}", ui.cli_no_matching_years(records.len()));
-            return Ok(Some(all()));
+            complain!("❌  {}", ui.cli_no_matching_years());
+            return Ok(Years::NoneThere);
         }
         let selected = valid.iter().map(|t| t.to_string()).collect();
         let filtered = filter_years(records, &selected);
@@ -346,18 +355,18 @@ fn choose_records<'a>(
             "  → {}",
             ui.cli_selected_years(filtered.len(), &valid.join(", "))
         );
-        return Ok(Some(filtered));
+        return Ok(Years::Chosen(filtered));
     }
 
     if available.len() <= 1 || ranged {
-        return Ok(Some(all()));
+        return Ok(Years::Chosen(all()));
     }
     if !io::stdin().is_terminal() {
         say!("  → {}", ui.cli_non_interactive());
-        return Ok(Some(all()));
+        return Ok(Years::Chosen(all()));
     }
     let Some(selected) = prompt_years(ui, &available, &mut io::stdin().lock())? else {
-        return Ok(None);
+        return Ok(Years::Closed);
     };
     let filtered = filter_years(records, &selected);
     if selected.len() == available.len() {
@@ -369,7 +378,7 @@ fn choose_records<'a>(
             ui.cli_selected_years(filtered.len(), &names.join(", "))
         );
     }
-    Ok(Some(filtered))
+    Ok(Years::Chosen(filtered))
 }
 
 /// The exam types `--exam` asks for, named as the scan names them, or `None`
@@ -653,11 +662,12 @@ pub fn run(cli: Cli) -> ExitCode {
 
     let ranged = !range.is_open();
     let mut records = match choose_records(ui, &result.records, cli.year.as_deref(), ranged) {
-        Ok(Some(records)) => records,
-        Ok(None) => {
+        Ok(Years::Chosen(records)) => records,
+        Ok(Years::Closed) => {
             complain!("{}", ui.cli_aborted());
             return ExitCode::FAILURE;
         }
+        Ok(Years::NoneThere) => return ExitCode::from(2),
         Err(e) => {
             complain!("❌  {}", ui.error(&e.to_string()));
             return ExitCode::FAILURE;
