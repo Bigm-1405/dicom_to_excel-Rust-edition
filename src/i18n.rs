@@ -514,6 +514,18 @@ impl ExcelLang {
         }
     }
 
+    /// `named` tells which exams they are.
+    pub fn note_unreadable_dose(self, studies: usize, named: &str) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: alcuni esami hanno un'immagine il cui valore DAP non è un numero leggibile, quindi quel valore manca in questo file. Controllarli sulla console. Esami: {studies} ({named})."
+            ),
+            Lang::En => format!(
+                "ATTENTION: some exams have an image whose DAP value is not a readable number, so that value is missing from this file. Check them on the console. Exams: {studies} ({named})."
+            ),
+        }
+    }
+
     pub fn note_report_only(self, n: usize) -> String {
         match self.0 {
             Lang::It => format!(
@@ -1159,6 +1171,17 @@ impl UiLang {
             ),
             (Lang::En, _) => format!(
                 "This folder mixes DAP units. Exams that agree with their report only in {other}: {doubted}; only in {chosen}: {confirmed}. Check the highlighted cells."
+            ),
+        }
+    }
+
+    pub fn warn_unreadable_dose(self, studies: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Esami con un valore DAP sull'immagine che non è un numero leggibile: {studies}. Quel valore manca: controllarli sulla console."
+            ),
+            Lang::En => format!(
+                "Exams with a DAP value on an image that is not a readable number: {studies}. That value is missing: check them on the console."
             ),
         }
     }

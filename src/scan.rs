@@ -74,6 +74,8 @@ pub struct StudyRecord {
     pub no_dose: bool,
     /// A value was found inside a sequence.
     pub nested_dose: bool,
+    /// An image holds text where its value should be that is not a number.
+    pub unreadable_dose: bool,
     /// What tells each of its shots from all others; see `same_shots`.
     pub shots: Vec<String>,
     /// How many images were taken: the shots a picture was saved of and those
@@ -253,6 +255,8 @@ pub struct ScanReport {
     pub no_dose_studies: usize,
     /// Studies with a value found inside a sequence.
     pub nested_dose_studies: usize,
+    /// Studies with an image whose value is not a number.
+    pub unreadable_dose_studies: usize,
     /// Files that are not X-ray images, left out although they carry a dose.
     pub other_with_dose: u64,
     /// Their study dates, as written in the files.
@@ -349,6 +353,7 @@ impl ScanReport {
             self.shared_shots > 0,
             self.no_dose_studies > 0,
             self.nested_dose_studies > 0,
+            self.unreadable_dose_studies > 0,
             self.other_with_dose > 0,
         ]
         .into_iter()
@@ -380,6 +385,9 @@ impl ScanReport {
         }
         if self.no_dose_studies > 0 {
             out.push(ui.warn_no_dose(self.no_dose_studies));
+        }
+        if self.unreadable_dose_studies > 0 {
+            out.push(ui.warn_unreadable_dose(self.unreadable_dose_studies));
         }
         if self.nested_dose_studies > 0 {
             out.push(ui.warn_nested_dose(self.nested_dose_studies));
@@ -546,6 +554,9 @@ struct Study {
     /// Pictures that state no value of their own.
     undosed: Vec<Undosed>,
     has_entrance_dose: bool,
+    /// A radiograph, or another picture, holds a value that is not a number.
+    unreadable_dose: bool,
+    unreadable_copy_dose: bool,
     /// What the dose reports state, each exposure once.
     reported: Vec<ReportDose>,
     report_only: bool,
@@ -1085,12 +1096,18 @@ pub fn scan(
         let in_auto = for_matching(images.iter().zip(units.iter().copied()));
         let uniform = |unit| for_matching(images.iter().map(move |dose| (dose, unit)));
         let disagrees = none_agrees(&in_auto, &study.reported);
-        let no_dose = images.iter().all(|dose| dose.value <= 0.0)
+        // A screenshot's value counts only if no radiograph has one.
+        let unreadable_dose = study.unreadable_dose
+            || study.unreadable_copy_dose
+                && !images.iter().any(|dose| !dose.copy && dose.value > 0.0);
+        let no_dose = !unreadable_dose
+            && images.iter().all(|dose| dose.value <= 0.0)
             && study.reported.iter().all(|dose| dose.value <= 0.0);
         let nested_dose = images.iter().any(|dose| dose.nested);
         let shots = shots(&images, &study.reported);
         report.no_dose_studies += usize::from(no_dose);
         report.nested_dose_studies += usize::from(nested_dose);
+        report.unreadable_dose_studies += usize::from(unreadable_dose);
         report.contradictory_studies += usize::from(contradictory);
         let unit_uncertain = doubtful.contains(&true);
         report.unit_uncertain_studies += usize::from(unit_uncertain);
@@ -1150,6 +1167,7 @@ pub fn scan(
             report_disagrees: disagrees,
             no_dose,
             nested_dose,
+            unreadable_dose,
             shots,
             images_taken,
             contradictory,
@@ -1226,15 +1244,31 @@ pub fn same_shots(records: &[&StudyRecord]) -> Vec<Vec<usize>> {
     groups.into_values().filter(|g| g.len() > 1).collect()
 }
 
+/// A dose as a file writes it: as a number with a point, and its worth.
+fn number(raw: &str) -> Option<(String, f64)> {
+    let raw = domain::decimal(raw)?;
+    let value = domain::parse_dose(&raw)?;
+    Some((raw, value))
+}
+
+/// Whether a file holds text where a dose should be that is not a number.
+fn unreadable_dose(header: &DicomHeader) -> bool {
+    let top = header.value(tags::IMAGE_AND_FLUOROSCOPY_AREA_DOSE_PRODUCT);
+    let inside = header.nested_doses.iter().map(String::as_str);
+    top.into_iter()
+        .chain(inside)
+        .any(|raw| !raw.is_empty() && !raw.eq_ignore_ascii_case("NONE") && number(raw).is_none())
+}
+
 /// The dose-area product a file states: at the top level, or, if nothing above
 /// zero is there, inside a sequence. Also tells which of the two it is. Values
 /// inside sequences that disagree with each other are not one image's dose.
-fn recorded_dose(header: &DicomHeader) -> Option<(&str, f64, bool)> {
-    let read = |raw, nested| domain::parse_dose(raw).map(|value| (raw, value, nested));
+fn recorded_dose(header: &DicomHeader) -> Option<(String, f64, bool)> {
+    let read = |raw, nested| number(raw).map(|(raw, value)| (raw, value, nested));
     let top = header
         .value(tags::IMAGE_AND_FLUOROSCOPY_AREA_DOSE_PRODUCT)
         .and_then(|raw| read(raw, false));
-    if top.is_some_and(|(_, value, _)| value > 0.0) {
+    if top.as_ref().is_some_and(|(_, value, _)| *value > 0.0) {
         return top;
     }
     let mut inside = header
@@ -1765,15 +1799,20 @@ fn add_file(path: &Path, header: &DicomHeader, found: &mut Found, report: &mut S
     };
     let text = |tag| header.value(tag).unwrap_or("").to_string();
     let event = text(tags::IRRADIATION_EVENT_UID);
-    // Text that is not a number has nothing to export.
-    if let Some((raw, value, nested)) = recorded_dose(header) {
+    // Text that is not a number has nothing to export, but must not go unsaid.
+    let dose = recorded_dose(header);
+    if dose.as_ref().is_none_or(|(_, value, _)| *value <= 0.0) && unreadable_dose(header) {
+        study.unreadable_dose |= !copy;
+        study.unreadable_copy_dose |= copy;
+    }
+    if let Some((raw, value, nested)) = dose {
         let (date, time, number, instance) = taken(header);
         study.doses.push(Dose {
             taken: (date, time, number),
             acquired,
-            raw: raw.to_string(),
+            step: matching::last_place(&raw),
+            raw,
             value,
-            step: matching::last_place(raw),
             nested,
             event,
             instance,

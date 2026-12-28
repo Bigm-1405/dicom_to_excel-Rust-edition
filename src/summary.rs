@@ -400,6 +400,7 @@ mod tests {
             report_disagrees: false,
             no_dose: false,
             nested_dose: false,
+            unreadable_dose: false,
             contradictory: false,
             mixed_names: false,
             indistinct_doses: false,

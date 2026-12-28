@@ -1217,6 +1217,41 @@ fn f14_an_impossible_report_value_is_highlighted() {
 }
 // <<< F-14
 
+// >>> F-15
+#[test]
+fn f15_an_unreadable_image_dose_is_not_dropped_silently() {
+    let mut silent = Vec::new();
+    for dose in ["8,2", "1.5 dGy.cm2", "1.5\\2.0"] {
+        let exam = Folder::new();
+        exam.image(
+            "IM1",
+            Image {
+                dose,
+                time: "101500",
+                ..Image::default()
+            },
+        );
+        exam.image(
+            "IM2",
+            Image {
+                dose: "4",
+                time: "101600",
+                ..Image::default()
+            },
+        );
+        let result = exam.scan();
+        let named = notes(&result).contains("15/01/2023");
+        if doses(&result.records[0]).len() != 2 && !named {
+            silent.push(format!("{dose:?}: {}", rows(&result)[0]));
+        }
+    }
+    assert!(
+        silent.is_empty(),
+        "values lost, and the notes do not name the exam: {silent:#?}"
+    );
+}
+// <<< F-15
+
 // >>> F-16
 #[test]
 fn f16_a_dose_report_is_not_dropped_silently() {
@@ -2341,4 +2376,49 @@ fn f16_a_report_of_no_exam_is_named_in_the_notes() {
     assert_eq!(result.report.unplaced_reports, 1);
     assert!(warnings(&result).contains("LOST"));
     assert!(notes(&result).contains("do not say which exam"));
+}
+
+#[test]
+fn f15_an_unambiguous_comma_is_read_and_a_screenshot_is_no_false_alarm() {
+    let exam = Folder::new();
+    exam.image(
+        "IM1",
+        Image {
+            dose: "8,2",
+            time: "101500",
+            ..Image::default()
+        },
+    );
+    // A screenshot beside a radiograph does not count, readable or not.
+    let shot = Image {
+        dose: "1.5 dGy.cm2",
+        class: SECONDARY_CAPTURE,
+        ..Image::default()
+    };
+    exam.image("SC", shot);
+    let result = exam.scan();
+    assert_eq!(doses(&result.records[0]), ["8.20e-05"]);
+    assert_eq!(result.report.unreadable_dose_studies, 0);
+
+    // "1,234" may be 1234: it is not guessed, and the exam is not said to have
+    // no recorded value.
+    let exam = Folder::new();
+    exam.image(
+        "IM1",
+        Image {
+            dose: "1,234",
+            ..Image::default()
+        },
+    );
+    let result = exam.scan();
+    assert!(doses(&result.records[0]).is_empty());
+    assert!(result.records[0].unreadable_dose && !result.records[0].no_dose);
+    assert!(warnings(&result).contains("not a readable number: 1."));
+    let italian = workbook(&result, Lang::It)
+        .pop()
+        .unwrap()
+        .1
+        .concat()
+        .join("\n");
+    assert!(italian.contains("non è un numero leggibile") && italian.contains("15/01/2023"));
 }

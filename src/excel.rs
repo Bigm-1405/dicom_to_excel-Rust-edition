@@ -268,6 +268,7 @@ pub fn build_workbook(
     let conflicting = picked(|r| r.report_conflict);
     let uncounted = picked(|r| r.images_taken == 0 && !r.exam_type.is_empty());
     let nested = picked(|r| r.nested_dose);
+    let unreadable_dose = picked(|r| r.unreadable_dose);
     let other_dates: Vec<String> = scan
         .other_with_dose_dates
         .iter()
@@ -300,6 +301,11 @@ pub fn build_workbook(
         .chain(
             (!indistinct.is_empty())
                 .then(|| lang.note_equal_doses(indistinct.len(), &listed(&indistinct))),
+        )
+        .chain(
+            (!unreadable_dose.is_empty()).then(|| {
+                lang.note_unreadable_dose(unreadable_dose.len(), &listed(&unreadable_dose))
+            }),
         )
         .chain((!no_dose.is_empty()).then(|| lang.note_no_dose(no_dose.len(), &listed(&no_dose))))
         .chain((!nested.is_empty()).then(|| lang.note_nested_dose(nested.len(), &listed(&nested))))
