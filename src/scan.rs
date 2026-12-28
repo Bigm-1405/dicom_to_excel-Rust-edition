@@ -246,6 +246,14 @@ pub struct ScanReport {
 }
 
 impl ScanReport {
+    /// Count a dose report of which not everything could be read.
+    fn note_unread(&mut self, path: Option<&Path>) {
+        self.unread_reports += 1;
+        if self.unread_examples.len() < MAX_EXAMPLES {
+            self.unread_examples.extend(path.map(Path::to_path_buf));
+        }
+    }
+
     pub fn suspicious_doses(&self, choice: impl Into<DapChoice>) -> usize {
         match choice.into() {
             DapChoice::Auto => self.suspicious_auto,
@@ -506,6 +514,8 @@ struct Study {
     reported: Vec<ReportDose>,
     report_only: bool,
     unread_report: bool,
+    /// The first of its dose reports, to name if their values are left out.
+    report_file: Option<PathBuf>,
     /// The device that wrote the first value found.
     device: Device,
 }
@@ -935,6 +945,7 @@ pub fn scan(
     report.studies_found = found.studies.len();
     let mut judged = Vec::with_capacity(found.studies.len());
     for mut study in found.studies {
+        check(cancel)?;
         let (date, other_dates) = exam_date(&study.said);
         if date.is_empty() {
             report.studies_without_date += 1;
@@ -958,6 +969,13 @@ pub fn scan(
         }
         let silent = silent_shots(&study.doses, &study.undosed);
         let images = exposures(std::mem::take(&mut study.doses));
+        // Matching a made-up exam with very many values would take minutes: its
+        // pictures are listed, and its report counts as one that was not read.
+        if images.len().saturating_mul(study.reported.len()) > dose_report::MAX_PAIRS {
+            study.reported = Vec::new();
+            study.unread_report = true;
+            report.note_unread(study.report_file.as_deref());
+        }
         let pictured = images
             .iter()
             .filter(|dose| !(dose.copy && radiographs))
@@ -1388,14 +1406,12 @@ fn attach_reports(found: &mut Found, report: &mut ScanReport) {
         for file in files {
             study.take_name(file.name, Origin::Report, file.said.taken.clone());
             study.said.push(file.said);
-            if file.unread {
+            let added = dose_report::add_report(&mut study.reported, file.doses);
+            if file.unread || !added {
                 study.unread_report = true;
-                report.unread_reports += 1;
-                if report.unread_examples.len() < MAX_EXAMPLES {
-                    report.unread_examples.push(file.path);
-                }
+                report.note_unread(Some(&file.path));
             }
-            dose_report::add_report(&mut study.reported, file.doses);
+            study.report_file.get_or_insert(file.path);
         }
     }
 }

@@ -5,6 +5,7 @@ mod common;
 
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
+use std::time::Instant;
 
 use audit_support::*;
 use common::{Image, Report, SECONDARY_CAPTURE};
@@ -1099,6 +1100,86 @@ fn f42_the_kind_of_processing_does_not_name_an_exam() {
 }
 // <<< F-42
 
+// >>> F-28
+#[test]
+fn f28_matching_a_report_to_images_is_not_quadratic() {
+    // The same 1,001 files twice. In the second folder the report belongs to another exam,
+    // so there is nothing to match.
+    let archive = |report_study: &str| {
+        let folder = Folder::new();
+        for i in 0..1000 {
+            folder.image(
+                &format!("IM{i:05}"),
+                Image {
+                    dose: "1.000",
+                    sop_instance: &format!("1.1.{i}"),
+                    ..Image::default()
+                },
+            );
+        }
+        // 3 % away from every image: near enough to be compared digit by digit, never the same.
+        folder.report(
+            "SR",
+            Report {
+                study_uid: report_study,
+                doses: &vec![("1.03e-05", ""); 1000],
+                ..Report::default()
+            },
+        );
+        folder
+    };
+    let folders = [archive(STUDY), archive("1.9")];
+    // The shortest of three scans each, in turns: other work on the machine can only add time.
+    let mut best = [f64::MAX; 2];
+    for _ in 0..3 {
+        for (folder, best) in folders.iter().zip(&mut best) {
+            let start = Instant::now();
+            folder.scan();
+            *best = best.min(start.elapsed().as_secs_f64());
+        }
+    }
+    let [matched, unmatched] = best;
+    assert!(
+        matched < 2.0 * unmatched,
+        "{matched:.2} s with matching, {unmatched:.2} s without"
+    );
+
+    // Already right, and must stay so: a smaller exam is quick, too, even if everything happens in one second and
+    // nothing agrees. The sums of F-08 make this slow if they start anew for each pair.
+    let exam = Folder::new();
+    for i in 0..400 {
+        exam.image(
+            &format!("IM{i}"),
+            Image {
+                dose: &(50 + i).to_string(),
+                time: "101500",
+                sop_instance: &format!("1.1.{i}"),
+                ..Image::default()
+            },
+        );
+    }
+    let values: Vec<String> = (0..400).map(|i| format!("1.{i:03}e-08")).collect();
+    let lines: Vec<_> = values
+        .iter()
+        .map(|value| (value.as_str(), "101500"))
+        .collect();
+    exam.report(
+        "SR",
+        Report {
+            doses: &lines,
+            ..Report::default()
+        },
+    );
+    let start = Instant::now();
+    exam.scan();
+    assert!(
+        start.elapsed().as_secs() < 30,
+        "400 images and 400 report values: {:.0} s",
+        start.elapsed().as_secs_f64()
+    );
+}
+// <<< F-28
+
 // >>> F-31
 #[test]
 fn f31_one_exam_under_two_spellings_is_one_type() {
@@ -1569,4 +1650,21 @@ fn f06_a_picture_of_several_shots_that_have_no_picture_is_one() {
         },
     );
     assert_eq!(doses(&exam.scan().records[0]).len(), 2);
+}
+
+#[test]
+fn f28_reports_too_large_to_match_are_left_out_and_counted() {
+    let exam = Folder::new();
+    let values: Vec<String> = (1..=600).map(|i| format!("{i}e-07")).collect();
+    let lines: Vec<_> = values.iter().map(|value| (value.as_str(), "")).collect();
+    let report = Report {
+        doses: &lines,
+        ..Report::default()
+    };
+    // Merging the second report would compare 360,000 pairs.
+    exam.report("SR1", report).report("SR2", report);
+    let result = exam.scan();
+    assert_eq!(result.records[0].images_taken, 600);
+    assert_eq!(result.report.unread_reports, 1);
+    assert!(result.records[0].unread_report);
 }

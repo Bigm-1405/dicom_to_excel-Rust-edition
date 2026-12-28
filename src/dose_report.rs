@@ -150,10 +150,20 @@ pub fn read_dose_report(path: &Path) -> Result<DoseReport, ReadError> {
     })
 }
 
+/// The most pairs of values that are compared for one exam. No real one comes
+/// near it; a made-up one must not keep the program busy for minutes.
+pub const MAX_PAIRS: usize = 250_000;
+
 /// Add one report's doses to those of the study's other reports. A dose that
 /// two reports state is one exposure (the same report sent again, or one sent
 /// by two programs); one that a report states twice is two.
-pub fn add_report(all: &mut Vec<ReportDose>, doses: Vec<ReportDose>) {
+///
+/// Returns false, leaving the report out, if that would take too many
+/// comparisons.
+pub fn add_report(all: &mut Vec<ReportDose>, doses: Vec<ReportDose>) -> bool {
+    if all.len().saturating_mul(doses.len()) > MAX_PAIRS {
+        return false;
+    }
     let earlier = all.len();
     let mut counted = vec![false; earlier];
     for dose in doses {
@@ -177,6 +187,7 @@ pub fn add_report(all: &mut Vec<ReportDose>, doses: Vec<ReportDose>) {
             (kept.value, kept.digits, kept.step) = (dose.value, dose.digits, dose.step);
         }
     }
+    true
 }
 
 /// Whether two lines of different reports are of one exposure: 0 if nothing sets
