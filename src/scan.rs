@@ -33,6 +33,9 @@ const DESCRIPTION_TAGS: [dicom_core::Tag; 7] = [
 
 /// How many unreadable files are listed by name.
 const MAX_EXAMPLES: usize = 5;
+/// The most modalities counted by name, and the longest name kept.
+const MAX_MODALITIES: usize = 20;
+const MAX_MODALITY_NAME: usize = 16;
 
 /// One exam: one row of the archive sheet.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -217,6 +220,9 @@ impl FromReports {
 pub struct ScanReport {
     pub files_scanned: u64,
     pub skipped_non_xray: u64,
+    /// The same files by modality. A disc's index is `DICOMDIR`, and the empty
+    /// name stands for all beyond [`MAX_MODALITIES`].
+    pub skipped_modalities: BTreeMap<String, u64>,
     pub unreadable_files: u64,
     pub unreadable_examples: Vec<(PathBuf, String)>,
     pub unreadable_dirs: u64,
@@ -288,6 +294,25 @@ pub struct ScanReport {
 }
 
 impl ScanReport {
+    /// Count a file that is not of an X-ray exam under its modality. The name
+    /// comes from the file, so only its letters and digits are kept.
+    fn skip(&mut self, modality: &str) {
+        self.skipped_non_xray += 1;
+        let mut name: String = modality
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .take(MAX_MODALITY_NAME)
+            .collect();
+        if name.is_empty() {
+            name.push('?');
+        }
+        let full = self.skipped_modalities.len() >= MAX_MODALITIES;
+        if full && !self.skipped_modalities.contains_key(&name) {
+            name.clear();
+        }
+        *self.skipped_modalities.entry(name).or_default() += 1;
+    }
+
     fn note_unreadable(&mut self, path: &Path, reason: String) {
         self.unreadable_files += 1;
         if self.unreadable_examples.len() < MAX_EXAMPLES {
@@ -1872,12 +1897,12 @@ fn birth_date(header: &DicomHeader) -> String {
 fn add_file(path: &Path, header: &DicomHeader, found: &mut Found, report: &mut ScanReport) {
     // The index of a disc is no image.
     if header.directory {
-        report.skipped_non_xray += 1;
+        report.skip("DICOMDIR");
         return;
     }
     let modality = header.value(tags::MODALITY).unwrap_or("").to_uppercase();
     if !modality.is_empty() && !XRAY_MODALITIES.contains(&modality.as_str()) {
-        report.skipped_non_xray += 1;
+        report.skip(&modality);
         if let Some(uid) = header_uid(header)
             && OTHER_IMAGING_MODALITIES.contains(&modality.as_str())
         {

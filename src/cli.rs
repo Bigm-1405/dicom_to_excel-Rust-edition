@@ -602,7 +602,7 @@ pub fn run(cli: Cli) -> ExitCode {
     };
     let report = &result.report;
     say!(
-        "\n  {}\n",
+        "\n  {}",
         ui.scan_done(
             report.files_scanned,
             report.studies_found,
@@ -610,6 +610,10 @@ pub fn run(cli: Cli) -> ExitCode {
             report.elapsed.as_secs_f64()
         )
     );
+    if !report.skipped_modalities.is_empty() {
+        say!("  {}", ui.skipped_modalities(&report.skipped_modalities));
+    }
+    say!("");
     if report.dose_reports > 0 {
         let added = report.from_reports(choice);
         let line = ui.dose_reports(report.dose_reports, added, report.report_only_studies);

@@ -58,6 +58,8 @@ enum LogEvent {
         secs: f64,
     },
     Warnings(Box<ScanReport>, DapChoice),
+    /// Skipped files by modality.
+    Skipped(BTreeMap<String, u64>),
     DoseReports {
         files: u64,
         added: FromReports,
@@ -98,6 +100,7 @@ impl LogEvent {
                 secs,
             } => ui.scan_done(*files, *studies, *skipped, *secs),
             LogEvent::Warnings(report, unit) => report.warnings(ui, *unit).join("\n"),
+            LogEvent::Skipped(counts) => ui.skipped_modalities(counts),
             LogEvent::DoseReports {
                 files,
                 added,
@@ -500,7 +503,11 @@ impl App {
         } else {
             Severity::Success
         };
-        // Said last: what the reports added is news, not a problem.
+        // Said last: what was skipped and what the reports added is news, not a
+        // problem.
+        if !report.skipped_modalities.is_empty() {
+            events.push(LogEvent::Skipped(report.skipped_modalities.clone()));
+        }
         events.extend(dose_reports);
         self.report(severity, events, None);
         let years = summary::years(&result.records);

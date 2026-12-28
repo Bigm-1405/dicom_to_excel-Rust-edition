@@ -16,6 +16,11 @@ use dicom_object::InMemDicomObject;
 use dicom_to_excel::domain::{AgeGroup, DapChoice, DapUnit};
 use dicom_to_excel::i18n::{Lang, UiLang};
 
+/// Run the program on `source`, writing `target`; nothing is asked.
+fn run(source: &Path, target: &Path) -> Output {
+    run_with(source, target, &[])
+}
+
 fn run_with(source: &Path, target: &Path, options: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_dicom_to_excel"))
         .arg(source)
@@ -2066,6 +2071,44 @@ fn dr1_one_large_exposure_does_not_change_the_unit_of_a_device() {
     );
 }
 // <<< DR-1
+
+// >>> DR-4
+#[test]
+fn dr4_what_counts_as_an_x_ray_exam() {
+    // One exam a day, the first on the 10th. The last file is crafted: its modality clears the screen.
+    let archive = Folder::new();
+    for (n, modality) in ["DX", "RG", "DF", "", "OP", "CT", "\u{1b}[2JX"]
+        .iter()
+        .enumerate()
+    {
+        let (study_uid, date) = (&format!("1.7.{n}"), &format!("202301{}", 10 + n));
+        archive.image(
+            &format!("in/IM{n}"),
+            Image {
+                study_uid,
+                date,
+                modality,
+                ..Image::default()
+            },
+        );
+    }
+    let result =
+        dicom_to_excel::scan::scan(&archive.path("in"), &AtomicBool::new(false), &mut |_| {})
+            .unwrap();
+    let days: Vec<&str> = result.records.iter().map(|r| &r.date[..2]).collect();
+    assert_eq!(
+        days,
+        ["10", "11", "12", "13"],
+        "DX, RG, DF and no modality are X-ray exams, OP and CT are not"
+    );
+    // The program says what it skipped, not only how much.
+    let output = run(&archive.path("in"), &archive.path("out.xlsx"));
+    let said = String::from_utf8_lossy(&output.stdout).into_owned();
+    let words: Vec<&str> = said.split(|c: char| !c.is_alphanumeric()).collect();
+    assert!(words.contains(&"OP") && words.contains(&"CT"), "{said}");
+    assert!(!said.contains('\u{1b}'), "{said:?}");
+}
+// <<< DR-4
 
 // >>> DR-10
 #[test]

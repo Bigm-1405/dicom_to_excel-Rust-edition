@@ -12,7 +12,8 @@ use crate::i18n::{ExcelLang, Lang};
 use crate::names::Name;
 
 /// Modalities that produce rows. An empty modality is accepted too.
-pub const XRAY_MODALITIES: [&str; 9] = ["DX", "CR", "RF", "XA", "MG", "DR", "PX", "IO", "OP"];
+pub const XRAY_MODALITIES: [&str; 10] =
+    ["DX", "CR", "RF", "XA", "MG", "DR", "PX", "IO", "RG", "DF"];
 
 /// Modalities of other imaging procedures. A dose report of such a study is not
 /// an X-ray exam.

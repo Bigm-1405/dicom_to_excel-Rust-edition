@@ -4,6 +4,8 @@
 //! [`ExcelLang`] drives the workbook contents. They are distinct types, so
 //! passing one where the other is expected does not compile.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{DapChoice, DapUnit};
@@ -886,6 +888,29 @@ impl UiLang {
     }
 
     /// What the dose reports of a scan added.
+    /// `counts` by modality; the empty name stands for the rest.
+    pub fn skipped_modalities(self, counts: &BTreeMap<String, u64>) -> String {
+        let others = match self.0 {
+            Lang::It => "altre",
+            Lang::En => "others",
+        };
+        let mut counts: Vec<(&String, &u64)> = counts.iter().collect();
+        // The most common first, the rest last.
+        counts.sort_by_key(|(name, n)| (name.is_empty(), std::cmp::Reverse(**n)));
+        let list: Vec<String> = counts
+            .into_iter()
+            .map(|(name, n)| {
+                let name = if name.is_empty() { others } else { name };
+                format!("{name} {n}")
+            })
+            .collect();
+        let list = list.join(", ");
+        match self.0 {
+            Lang::It => format!("File esclusi per modalità: {list}."),
+            Lang::En => format!("Skipped files by modality: {list}."),
+        }
+    }
+
     pub fn dose_reports(self, files: u64, added: FromReports, report_only: usize) -> String {
         let FromReports { values, studies } = added;
         match self.0 {
