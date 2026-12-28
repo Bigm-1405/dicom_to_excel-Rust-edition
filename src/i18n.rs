@@ -322,6 +322,40 @@ impl ExcelLang {
         }
     }
 
+    /// `named` tells which exams they are.
+    pub fn note_contradictory(self, studies: usize, named: &str) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: in alcuni esami i file indicano date o fasce d'età diverse, quindi qualcuno è sbagliato. È usata la data, o la fascia, indicata dalla maggior parte delle radiografie. Controllarli: {studies} ({named})."
+            ),
+            Lang::En => format!(
+                "ATTENTION: the files of some exams give different dates or age groups, so some of them are wrong. The date or group that most radiographs give is used. Check them: {studies} ({named})."
+            ),
+        }
+    }
+
+    pub fn note_other_procedure_reports(self, reports: u64) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Report di dose di studi con immagini TC, RM, ecografiche o di medicina nucleare e senza radiografie, non inclusi: {reports}."
+            ),
+            Lang::En => format!(
+                "Dose reports of studies with CT, MR, ultrasound or nuclear medicine images and no radiograph, not included: {reports}."
+            ),
+        }
+    }
+
+    pub fn note_no_uid(self, files: u64) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: file senza identificativo dello studio (StudyInstanceUID), raggruppati per serie oppure per cartella, data e produttore: {files}. Controllare che ogni riga sia un solo esame."
+            ),
+            Lang::En => format!(
+                "ATTENTION: files without a study identifier (StudyInstanceUID), grouped by series, or else by folder, date and manufacturer: {files}. Check that each row is one exam."
+            ),
+        }
+    }
+
     pub fn note_no_dose(self, studies: usize, named: &str) -> String {
         match self.0 {
             Lang::It => format!(
@@ -892,10 +926,32 @@ impl UiLang {
     pub fn warn_no_uid(self, n: u64) -> String {
         match self.0 {
             Lang::It => format!(
-                "File senza StudyInstanceUID, raggruppati per data, produttore e nome file: {n}."
+                "File senza StudyInstanceUID, raggruppati per serie oppure per cartella, data e produttore: {n}."
             ),
             Lang::En => format!(
-                "Files without StudyInstanceUID, grouped by date, manufacturer and file name: {n}."
+                "Files without StudyInstanceUID, grouped by series, or else by folder, date and manufacturer: {n}."
+            ),
+        }
+    }
+
+    pub fn warn_contradictory(self, studies: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Esami i cui file indicano date o fasce d'età diverse: {studies}. Controllarli (elenco nelle note del file Excel)."
+            ),
+            Lang::En => format!(
+                "Exams whose files give different dates or age groups: {studies}. Check them (listed in the workbook's notes)."
+            ),
+        }
+    }
+
+    pub fn warn_other_procedure_reports(self, reports: u64) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Report di dose di studi TC, RM, ecografici o di medicina nucleare, non inclusi: {reports}."
+            ),
+            Lang::En => format!(
+                "Dose reports of CT, MR, ultrasound or nuclear medicine studies, left out: {reports}."
             ),
         }
     }

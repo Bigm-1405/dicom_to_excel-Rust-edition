@@ -14,6 +14,10 @@ use crate::i18n::{ExcelLang, Lang};
 /// Modalities that produce rows. An empty modality is accepted too.
 pub const XRAY_MODALITIES: [&str; 9] = ["DX", "CR", "RF", "XA", "MG", "DR", "PX", "IO", "OP"];
 
+/// Modalities of other imaging procedures. A dose report of such a study is not
+/// an X-ray exam.
+pub const OTHER_IMAGING_MODALITIES: [&str; 5] = ["CT", "MR", "US", "NM", "PT"];
+
 /// dGy·cm² → Gy·m².
 pub const DOSE_CONVERSION: f64 = 1e-5;
 
@@ -449,6 +453,44 @@ impl AgeGroup {
     }
 }
 
+/// `YYYYMMDD` for a study date, also from the `YYYY.MM.DD` (or `-`, `/`) that
+/// pre-DICOM equipment wrote, which as text would sort out of place. Anything
+/// else is returned as it is.
+pub fn day_key(raw: &str) -> String {
+    let date = raw.trim();
+    let b = date.as_bytes();
+    let separated = b.len() == 10
+        && matches!(b[4], b'.' | b'-' | b'/')
+        && b[7] == b[4]
+        && [0, 1, 2, 3, 5, 6, 8, 9]
+            .iter()
+            .all(|&i| b[i].is_ascii_digit());
+    if separated {
+        format!("{}{}{}", &date[..4], &date[5..7], &date[8..])
+    } else {
+        date.to_string()
+    }
+}
+
+/// The digits of a study date that can name a day or a month: `YYYYMMDD`, or
+/// `YYYYMM` where there are no more digits, with a year from 1850 to 2199.
+/// `None` for anything else, such as month 13 or a run of zeros.
+pub fn real_date(raw: &str) -> Option<String> {
+    let date = day_key(raw);
+    let digits = date.bytes().take_while(u8::is_ascii_digit).count();
+    let length = match digits {
+        0..6 => return None,
+        6 | 7 => 6,
+        _ => 8,
+    };
+    let number = |range: std::ops::Range<usize>| date[range].parse::<u32>().ok();
+    let day = if length == 8 { number(6..8)? } else { 1 };
+    ((1850..=2199).contains(&number(0..4)?)
+        && (1..=12).contains(&number(4..6)?)
+        && (1..=31).contains(&day))
+    .then(|| date[..length].to_string())
+}
+
 /// `YYYYMMDD` → `DD/MM/YYYY`; anything else is returned unchanged.
 pub fn format_date(raw: &str) -> String {
     let raw = raw.trim();
@@ -640,6 +682,32 @@ mod tests {
         assert_eq!(AgeGroup::from_age(17), AgeGroup::From17To60);
         assert_eq!(AgeGroup::from_age(60), AgeGroup::From17To60);
         assert_eq!(AgeGroup::from_age(61), AgeGroup::Over60);
+    }
+
+    #[test]
+    fn real_dates() {
+        for (raw, digits) in [
+            ("20240115", Some("20240115")),
+            ("20240115120000", Some("20240115")),
+            ("2024.01.15", Some("20240115")),
+            ("202401", Some("202401")),
+            ("2024011", Some("202401")),
+            ("18500101", Some("18500101")),
+            ("21991231", Some("21991231")),
+            ("18491231", None),
+            ("22000101", None),
+            ("20241301", None),
+            ("20240001", None),
+            ("20240132", None),
+            ("20240100", None),
+            ("00000000", None),
+            ("240115", None),
+            ("15/01/2024", None),
+            ("2024", None),
+            ("", None),
+        ] {
+            assert_eq!(real_date(raw).as_deref(), digits, "{raw:?}");
+        }
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rust_xlsxwriter::ExcelDateTime;
 use serde::{Deserialize, Serialize};
 
-use crate::domain;
+use crate::domain::{self, day_key};
 use crate::i18n::ExcelLang;
 use crate::scan::StudyRecord;
 
@@ -54,25 +54,6 @@ fn month_label(sort_date: &str) -> String {
 fn month_key(label: &str) -> String {
     let chars: Vec<char> = label.chars().collect();
     chars[3..].iter().chain(&chars[..2]).collect()
-}
-
-/// `YYYYMMDD` for a study date, also from the `YYYY.MM.DD` (or `-`, `/`) that
-/// pre-DICOM equipment wrote, which as text would sort out of place. Anything
-/// else is returned as it is.
-fn day_key(sort_date: &str) -> String {
-    let date = sort_date.trim();
-    let b = date.as_bytes();
-    let separated = b.len() == 10
-        && matches!(b[4], b'.' | b'-' | b'/')
-        && b[7] == b[4]
-        && [0, 1, 2, 3, 5, 6, 8, 9]
-            .iter()
-            .all(|&i| b[i].is_ascii_digit());
-    if separated {
-        format!("{}{}{}", &date[..4], &date[5..7], &date[8..])
-    } else {
-        date.to_string()
-    }
 }
 
 /// The study's day as `YYYYMMDD`, if it has one a date range can compare.
@@ -417,6 +398,7 @@ mod tests {
             report_disagrees: false,
             no_dose: false,
             nested_dose: false,
+            contradictory: false,
             shots: Vec::new(),
             images_taken: 0,
         }

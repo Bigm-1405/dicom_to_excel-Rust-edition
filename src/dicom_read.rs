@@ -88,6 +88,8 @@ pub struct DicomHeader {
     pub nested_doses: Vec<String>,
     /// The file ends early; only the values before the cut are present.
     pub truncated: bool,
+    /// The index of a disc (DICOMDIR), which holds no image.
+    pub directory: bool,
 }
 
 impl DicomHeader {
@@ -420,6 +422,11 @@ impl Visitor for HeaderCollector {
                 }
             }
             DataToken::SequenceStart { tag, .. } => {
+                // Only a DICOMDIR has this one, and nothing else in it counts.
+                if self.sequences.is_empty() && tag == tags::DIRECTORY_RECORD_SEQUENCE {
+                    self.header.directory = true;
+                    return false;
+                }
                 if self.sequences.is_empty() && tag > LAST_WANTED {
                     return false;
                 }
