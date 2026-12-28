@@ -440,10 +440,10 @@ impl ExcelLang {
     pub fn note_unreadable_files(self, n: u64) -> String {
         match self.0 {
             Lang::It => format!(
-                "ATTENZIONE: file illeggibili (bloccati, corrotti o non supportati) nella cartella, non inclusi: {n}."
+                "ATTENZIONE: file illeggibili (vuoti, bloccati, corrotti o non supportati) nella cartella, non inclusi: {n}."
             ),
             Lang::En => format!(
-                "ATTENTION: unreadable files (locked, corrupt or unsupported) in the folder, left out: {n}."
+                "ATTENTION: unreadable files (empty, locked, corrupt or unsupported) in the folder, left out: {n}."
             ),
         }
     }
@@ -456,6 +456,17 @@ impl ExcelLang {
             Lang::En => {
                 format!("ATTENTION: folders that could not be read (permissions?), left out: {n}.")
             }
+        }
+    }
+
+    pub fn note_links(self, n: u64) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: collegamenti in tutta la cartella che portano fuori da essa o a nulla, non seguiti: {n}. Gli esami che stanno oltre mancano."
+            ),
+            Lang::En => format!(
+                "ATTENTION: links in the whole folder that lead out of it or to nothing, not followed: {n}. Exams behind them are missing."
+            ),
         }
     }
 
@@ -950,11 +961,31 @@ impl UiLang {
     pub fn warn_unreadable_files(self, n: u64) -> String {
         match self.0 {
             Lang::It => {
-                format!("File illeggibili (bloccati, corrotti o non supportati), non inclusi: {n}.")
+                format!(
+                    "File illeggibili (vuoti, bloccati, corrotti o non supportati), non inclusi: {n}."
+                )
             }
             Lang::En => {
-                format!("Unreadable files (locked, corrupt or unsupported), left out: {n}.")
+                format!("Unreadable files (empty, locked, corrupt or unsupported), left out: {n}.")
             }
+        }
+    }
+
+    pub fn warn_links(self, n: u64) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Collegamenti non seguiti, perché portano fuori dalla cartella scelta o a nulla: {n}. Ciò che sta oltre non è stato letto."
+            ),
+            Lang::En => format!(
+                "Links not followed, because they lead out of the chosen folder or to nothing: {n}. What lies behind them was not read."
+            ),
+        }
+    }
+
+    pub fn warn_trash(self, n: u64) -> String {
+        match self.0 {
+            Lang::It => format!("File nel cestino del disco, non letti: {n}."),
+            Lang::En => format!("Files in the trash of the disk, not read: {n}."),
         }
     }
 

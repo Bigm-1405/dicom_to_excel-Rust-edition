@@ -1493,6 +1493,78 @@ fn f22_figures_in_words_are_read_whole_or_reported() {
 }
 // <<< F-22
 
+// >>> F-39
+#[test]
+fn f39_an_empty_image_file_is_counted() {
+    let whole = Folder::new();
+    whole.image("1.dcm", Image::default());
+    let clean = notes(&whole.scan());
+    let start = std::fs::read(whole.path("1.dcm")).unwrap()[..100].to_vec();
+    let mut silent = Vec::new();
+    for (name, bytes, reason) in [
+        ("2.dcm", vec![], "copied to a full disk"),
+        ("IM0002", vec![], "the same, with a name without extension"),
+        ("2.dcm", start, "the copy ended after 100 bytes"),
+        (
+            "2.DCM",
+            vec![0; 4096],
+            "the room was reserved, but nothing was written",
+        ),
+    ] {
+        let exam = Folder::new();
+        exam.image("1.dcm", Image::default());
+        std::fs::write(exam.path(name), &bytes).unwrap();
+        let result = exam.scan();
+        let (warned, noted) = (!warnings(&result).is_empty(), notes(&result) != clean);
+        if !(warned && noted) {
+            silent.push(format!(
+                "{name}, {} bytes ({reason}): warning {warned}, note {noted}",
+                bytes.len()
+            ));
+        }
+    }
+    // Files that are no images: no false alarm. macOS writes the hidden ones.
+    let other = Folder::new();
+    other.image("1.dcm", Image::default());
+    for (name, text) in [
+        ("notes 1.txt", "text"),
+        (".DS_Store", "Bud1"),
+        ("._1.dcm", "Mac OS X"),
+        (".localized", ""),
+    ] {
+        std::fs::write(other.path(name), text).unwrap();
+    }
+    assert_eq!(warnings(&other.scan()), "");
+    assert!(silent.is_empty(), "{silent:#?}");
+}
+
+/// Symbolic links are common on macOS and Linux when a disk is full.
+#[cfg(unix)]
+#[test]
+fn f39_a_linked_folder_is_counted() {
+    use std::os::unix::fs::symlink;
+    let (exam, disk) = (Folder::new(), Folder::new());
+    exam.image("10000/1.dcm", Image::default());
+    let clean = notes(&exam.scan());
+    disk.image(
+        "1.dcm",
+        Image {
+            study_uid: "1.2.3",
+            ..Image::default()
+        },
+    );
+    symlink(disk.path(""), exam.path("20000")).unwrap(); // a folder on another disk
+    symlink("/not/connected", exam.path("30000")).unwrap(); // a disk that is not there
+    let result = exam.scan();
+    let told = (!warnings(&result).is_empty(), notes(&result) != clean);
+    assert!(
+        result.records.len() == 2 || told == (true, true),
+        "rows {}, warning and note: {told:?}",
+        result.records.len()
+    );
+}
+// <<< F-39
+
 // >>> F-42
 #[test]
 fn f42_the_kind_of_processing_does_not_name_an_exam() {
@@ -2021,6 +2093,52 @@ fn dr10_both_languages_have_the_same_types() {
     );
 }
 // <<< DR-10
+
+// >>> DR-12
+#[test]
+fn dr12_deleted_exams_are_not_counted() {
+    let disk = Folder::new();
+    disk.image(
+        "archive/IM1",
+        Image {
+            study_uid: "1.1",
+            ..Image::default()
+        },
+    );
+    for (n, folder) in [
+        ".Trashes/501",
+        ".Trash-1000/files/exam",
+        "archive/$RECYCLE.BIN/S-1-5-21",
+    ]
+    .iter()
+    .enumerate()
+    {
+        disk.image(
+            &format!("{folder}/IM1"),
+            Image {
+                study_uid: &format!("1.7.{n}"),
+                ..Image::default()
+            },
+        );
+    }
+    let result = disk.scan();
+    assert_eq!(
+        result.records.len(),
+        1,
+        "exams, of which three are in the trash"
+    );
+    let said = warnings(&result);
+    assert!(
+        said.contains(": 3."),
+        "how many files were left out: {said:?}"
+    );
+    // Someone who opens the trash wants to see what is in it.
+    let opened =
+        dicom_to_excel::scan::scan(&disk.path(".Trashes"), &AtomicBool::new(false), &mut |_| {})
+            .unwrap();
+    assert_eq!(opened.records.len(), 1, "exams in the trash folder itself");
+}
+// <<< DR-12
 
 // Further checks of the fixes, beyond the audit's own reproductions.
 
@@ -2590,4 +2708,17 @@ fn f43_the_files_of_an_exam_must_agree_on_the_date_of_birth() {
     // The same day written the old way, and a file that gives none.
     assert_eq!(age(["19800101", "1980.01.01"]), Some(AgeGroup::From17To60));
     assert_eq!(age(["", "19800101"]), Some(AgeGroup::From17To60));
+}
+
+#[cfg(unix)]
+#[test]
+fn f39_a_link_within_the_chosen_folder_is_no_loss() {
+    use std::os::unix::fs::symlink;
+    let exam = Folder::new();
+    exam.image("10000/1.dcm", Image::default());
+    symlink(exam.path(""), exam.path("10000/loop")).unwrap();
+    symlink(exam.path("10000"), exam.path("again")).unwrap();
+    let result = exam.scan();
+    assert_eq!(result.records.len(), 1);
+    assert_eq!(warnings(&result), "");
 }

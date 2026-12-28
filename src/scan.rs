@@ -1,8 +1,10 @@
 //! Folder walk and study grouping: one record per `StudyInstanceUID`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fmt;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -218,6 +220,12 @@ pub struct ScanReport {
     pub unreadable_files: u64,
     pub unreadable_examples: Vec<(PathBuf, String)>,
     pub unreadable_dirs: u64,
+    /// Links that are not followed and lead out of the folder, or to nothing.
+    pub unfollowed_links: u64,
+    /// The first few of them.
+    pub link_examples: Vec<PathBuf>,
+    /// Files in the trash folders of a disk, which are not read.
+    pub trashed_files: u64,
     /// Files that end early and were only partly read.
     pub truncated_files: u64,
     pub studies_found: usize,
@@ -280,6 +288,13 @@ pub struct ScanReport {
 }
 
 impl ScanReport {
+    fn note_unreadable(&mut self, path: &Path, reason: String) {
+        self.unreadable_files += 1;
+        if self.unreadable_examples.len() < MAX_EXAMPLES {
+            self.unreadable_examples.push((path.to_path_buf(), reason));
+        }
+    }
+
     /// Count a dose report of which not everything could be read.
     fn note_unread(&mut self, path: Option<&Path>) {
         self.unread_reports += 1;
@@ -341,6 +356,8 @@ impl ScanReport {
         let choice = choice.into();
         [
             self.unreadable_dirs > 0,
+            self.unfollowed_links > 0,
+            self.trashed_files > 0,
             self.unreadable_files > 0,
             self.truncated_files > 0,
             self.studies_without_date > 0,
@@ -427,6 +444,15 @@ impl ScanReport {
         if self.truncated_files > 0 {
             out.push(ui.warn_truncated_files(self.truncated_files));
         }
+        if self.unfollowed_links > 0 {
+            out.push(ui.warn_links(self.unfollowed_links));
+            for path in &self.link_examples {
+                out.push(domain::printable(&format!("    {}", path.display())));
+            }
+        }
+        if self.trashed_files > 0 {
+            out.push(ui.warn_trash(self.trashed_files));
+        }
         if self.studies_without_date > 0 {
             out.push(ui.warn_no_date(self.studies_without_date));
         }
@@ -483,16 +509,86 @@ fn check(cancel: &AtomicBool) -> Result<(), Cancelled> {
 pub struct Walk {
     pub files: Vec<PathBuf>,
     pub unreadable_dirs: u64,
+    /// Links to folders that are not followed and lead out of the chosen
+    /// folder, and links that lead to nothing.
+    pub unfollowed_links: u64,
+    /// The first few of them.
+    pub link_examples: Vec<PathBuf>,
+    /// Files in the trash folders of a disk, which are not read.
+    pub trashed_files: u64,
+}
+
+/// A folder into which a disk or a desktop moves what is deleted.
+fn is_trash(name: &OsStr) -> bool {
+    let name = name.to_string_lossy().to_ascii_lowercase();
+    matches!(name.as_str(), ".trashes" | ".trash" | "$recycle.bin") || name.starts_with(".trash-")
+}
+
+/// How many files a folder holds, hidden ones aside. None is opened.
+fn count_files(folder: PathBuf, cancel: &AtomicBool) -> Result<u64, Cancelled> {
+    let mut count = 0;
+    let mut pending = vec![folder];
+    while let Some(dir) = pending.pop() {
+        check(cancel)?;
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => pending.push(entry.path()),
+                Ok(kind) if kind.is_file() => {
+                    let hidden = entry.file_name().to_string_lossy().starts_with('.');
+                    count += u64::from(!hidden);
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(count)
+}
+
+/// Why a file that is not DICOM should have been an image, if its name or its
+/// lack of content says so. A copy that did not finish leaves such files.
+fn lost_image(path: &Path) -> Option<&'static str> {
+    let name = path.file_name()?.to_string_lossy();
+    // macOS writes "._IM1" beside each file on many USB sticks.
+    if name.starts_with('.') {
+        return None;
+    }
+    let named_so = path.extension().is_some_and(|extension| {
+        ["dcm", "dicom", "ima"]
+            .iter()
+            .any(|known| extension.eq_ignore_ascii_case(known))
+    });
+    // Empty, or only zeros where the preamble and magic code would be.
+    let mut head = Vec::with_capacity(132);
+    File::open(path)
+        .ok()?
+        .take(132)
+        .read_to_end(&mut head)
+        .ok()?;
+    let blank = head.iter().all(|&byte| byte == 0);
+    if blank && (named_so || name.bytes().any(|byte| byte.is_ascii_digit())) {
+        Some(if head.is_empty() {
+            "empty file"
+        } else {
+            "holds only zeros"
+        })
+    } else {
+        named_so.then_some("no DICOM data, although its name says so")
+    }
 }
 
 /// Files below `root` in `os.walk` order (a folder's files, then its
 /// subfolders), with names sorted so results do not depend on the filesystem.
-/// Symlinked folders are not followed and special files are ignored.
+/// Symlinked folders are not followed, the trash folders below `root` are not
+/// read, and special files are ignored.
 pub fn walk_files(root: &Path, cancel: &AtomicBool) -> Result<Walk, Cancelled> {
     let mut walk = Walk {
         files: Vec::new(),
         unreadable_dirs: 0,
+        unfollowed_links: 0,
+        link_examples: Vec::new(),
+        trashed_files: 0,
     };
+    let real_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut pending = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {
         check(cancel)?;
@@ -502,6 +598,7 @@ pub fn walk_files(root: &Path, cancel: &AtomicBool) -> Result<Walk, Cancelled> {
         };
         let mut files = Vec::new();
         let mut dirs = Vec::new();
+        let mut links = Vec::new();
         for entry in entries {
             let Ok((entry, kind)) = entry.and_then(|e| e.file_type().map(|k| (e, k))) else {
                 walk.unreadable_dirs += 1;
@@ -509,13 +606,28 @@ pub fn walk_files(root: &Path, cancel: &AtomicBool) -> Result<Walk, Cancelled> {
             };
             let path = entry.path();
             if kind.is_dir() {
-                dirs.push(path);
+                if is_trash(&entry.file_name()) {
+                    walk.trashed_files += count_files(path, cancel)?;
+                } else {
+                    dirs.push(path);
+                }
             } else if kind.is_file()
                 || (kind.is_symlink() && fs::metadata(&path).is_ok_and(|m| m.is_file()))
             {
                 files.push(path);
+            } else if kind.is_symlink()
+                // A link to a folder is not followed: a loop would never end,
+                // and files would be read twice. What it leads to inside the
+                // chosen folder is read where it is.
+                && !fs::canonicalize(&path).is_ok_and(|target| target.starts_with(&real_root))
+            {
+                links.push(path);
             }
         }
+        walk.unfollowed_links += links.len() as u64;
+        links.sort();
+        links.truncate(MAX_EXAMPLES - walk.link_examples.len());
+        walk.link_examples.append(&mut links);
         files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
         dirs.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
         walk.files.append(&mut files);
@@ -968,6 +1080,9 @@ pub fn scan(
     let total = walk.files.len() as u64;
     let mut report = ScanReport {
         unreadable_dirs: walk.unreadable_dirs,
+        unfollowed_links: walk.unfollowed_links,
+        link_examples: walk.link_examples,
+        trashed_files: walk.trashed_files,
         ..ScanReport::default()
     };
 
@@ -1001,13 +1116,12 @@ pub fn scan(
                     _ => add_file(path, &header, &mut found, &mut report),
                 }
             }
-            Err(ReadError::NotDicom) => {}
-            Err(ReadError::Unreadable(reason)) => {
-                report.unreadable_files += 1;
-                if report.unreadable_examples.len() < MAX_EXAMPLES {
-                    report.unreadable_examples.push((path.clone(), reason));
+            Err(ReadError::NotDicom) => {
+                if let Some(reason) = lost_image(path) {
+                    report.note_unreadable(path, reason.to_string());
                 }
             }
+            Err(ReadError::Unreadable(reason)) => report.note_unreadable(path, reason),
         }
         on_progress(ScanProgress {
             done: report.files_scanned,

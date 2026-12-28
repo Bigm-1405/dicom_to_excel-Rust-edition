@@ -326,6 +326,7 @@ pub fn build_workbook(
             (scan.unreadable_files > 0).then(|| lang.note_unreadable_files(scan.unreadable_files)),
         )
         .chain((scan.unreadable_dirs > 0).then(|| lang.note_unreadable_dirs(scan.unreadable_dirs)))
+        .chain((scan.unfollowed_links > 0).then(|| lang.note_links(scan.unfollowed_links)))
         .chain((scan.truncated_files > 0).then(|| lang.note_truncated_files(scan.truncated_files)))
         .collect();
     let notes = notes(records, lang, choice, suspicious, from_reports);
