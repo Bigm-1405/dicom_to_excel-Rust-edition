@@ -1,19 +1,5 @@
 # DICOM to Excel — Rust edition
 
-> [!WARNING]
-> **Do not rely on the doses from v0.1.0-rc.1: they can be wrong by a factor of
-> 100,000.** It takes a raw value under 0.1 as already being in Gy·m², and puts
-> the entrance dose in the DAP column when there is no dose-area product. Use
-> [v0.1.0-rc.2](https://github.com/Bigm-1405/dicom_to_excel-Rust-edition/releases/tag/v0.1.0-rc.2) or later and export again.
-> Up to rc.4 the dose unit had to be chosen by hand; from rc.5 the program
-> [works it out](#the-dose-unit).
->
-> **Non affidarsi alle dosi di v0.1.0-rc.1: possono essere sbagliate di 100 000
-> volte.** Un valore grezzo sotto 0,1 è considerato già in Gy·m² e, senza un
-> prodotto dose-area, nella colonna DAP finisce la dose di ingresso. Usare la
-> v0.1.0-rc.2 o successiva e rifare le esportazioni. Fino alla rc.4 l'unità
-> della dose andava scelta a mano; dalla rc.5 la ricava il programma.
-
 Reads the DICOM headers in an OsiriX MD study folder and writes a formatted
 Excel archive of X-ray exams: one row per study, plus a summary by month or
 by day. One
@@ -23,6 +9,9 @@ by Bigm.
 
 *Legge i metadati DICOM di una cartella OsiriX MD e produce un archivio Excel
 degli esami RX. Interfaccia in italiano (predefinita) o in inglese.*
+
+**At the end of development the program was tested with real data.**
+*Al termine dello sviluppo il programma è stato provato con dati reali.*
 
 > **Not a medical device.** Read the [disclaimer](#avvertenza--disclaimer) first.
 
@@ -269,10 +258,11 @@ The application flags the affected studies where it can.
   0.001 read as dGy·cm², 0.01 or more read as Gy·m², and zero or negative
   values. The highlight does not catch every mistake.
 - **Check a few exams against the device.** Dose reports are read as the DICOM
-  standard describes them and tested with generated files, not with yours. Look
-  first at exams with a value that no image has, and at exams with no image at
-  all: a report filed under another study identifier than its images appears as
-  a second row.
+  standard describes them. The program was tested with generated files and, at
+  the end, with real data from one archive; other devices can write their files
+  differently. Look first at exams with a value that no image has, and at exams
+  with no image at all: a report filed under another study identifier than its
+  images appears as a second row.
 
 These behaviours of the original program are kept:
 
