@@ -401,6 +401,7 @@ mod tests {
             contradictory: false,
             mixed_names: false,
             indistinct_doses: false,
+            report_conflict: false,
             shots: Vec::new(),
             images_taken: 0,
         }

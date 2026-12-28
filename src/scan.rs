@@ -13,9 +13,9 @@ use crate::dicom_read::{DicomHeader, ReadError, read_header};
 use crate::domain::{
     self, AgeGroup, DapChoice, DapUnit, OTHER_IMAGING_MODALITIES, XRAY_MODALITIES,
 };
-use crate::dose_report::{self, DoseReport, ReportDose, Source, read_dose_report};
+use crate::dose_report::{self, DoseReport, ReportDose, read_dose_report};
 use crate::i18n::UiLang;
-use crate::matching;
+use crate::matching::{self, Pictured, Source};
 use crate::names::{self, Name};
 
 /// Exam description tags, highest priority first.
@@ -80,6 +80,9 @@ pub struct StudyRecord {
     pub mixed_names: bool,
     /// It lists equal doses that may be two exposures or one saved twice.
     pub indistinct_doses: bool,
+    /// Image and dose report give different values for one exposure, or an
+    /// exposure may be listed twice.
+    pub report_conflict: bool,
 }
 
 /// What automatic mode goes by, best first.
@@ -836,20 +839,28 @@ fn images_taken(with_value: usize, without: usize, report_only: usize, unrelated
     }
 }
 
-/// The images' values in `unit`, with when each was taken, as matching needs them.
-fn in_unit(images: &[Dose], unit: DapUnit) -> Vec<(f64, (&str, &str))> {
+/// The images as matching needs them, their values read in `unit`.
+fn for_matching(images: &[Dose], unit: DapUnit) -> Vec<Pictured<'_>> {
     images
         .iter()
-        .map(|dose| {
-            let taken = (dose.taken.0.as_str(), dose.taken.1.as_str());
-            (unit.in_gym2(dose.value), taken)
+        .map(|dose| Pictured {
+            value: unit.in_gym2(dose.value),
+            step: unit.in_gym2(dose.step),
+            taken: (&dose.taken.0, &dose.taken.1),
+            event: &dose.event,
         })
         .collect()
 }
 
 /// A study's values as the workbook lists them, the images' read in `unit`.
-fn list(images: &[Dose], reported: &[ReportDose], unit: DapUnit) -> Vec<Dap> {
-    dose_report::listing(&in_unit(images, unit), reported)
+/// `settled` is false while the unit is being decided.
+fn list(images: &[Dose], reported: &[ReportDose], unit: DapUnit, settled: bool) -> Vec<Dap> {
+    let of_report = |r: usize, from_report| Dap {
+        cell: domain::format_gym2(reported[r].value),
+        suspicious: domain::report_dose_is_suspicious(reported[r].value),
+        from_report,
+    };
+    matching::listing(&for_matching(images, unit), reported, settled)
         .into_iter()
         .map(|source| match source {
             Source::Image(i) => Dap {
@@ -857,11 +868,9 @@ fn list(images: &[Dose], reported: &[ReportDose], unit: DapUnit) -> Vec<Dap> {
                 suspicious: domain::dose_is_suspicious(&images[i].raw, unit),
                 from_report: false,
             },
-            Source::Report(r) => Dap {
-                cell: domain::format_gym2(reported[r].value),
-                suspicious: domain::report_dose_is_suspicious(reported[r].value),
-                from_report: true,
-            },
+            // The report's value of a shot that has an image: it is the image's.
+            Source::Instead(r) => of_report(r, false),
+            Source::Report(r) => of_report(r, true),
         })
         .collect()
 }
@@ -1003,8 +1012,8 @@ pub fn scan(
         report.no_dose_studies += usize::from(no_dose);
         report.nested_dose_studies += usize::from(nested_dose);
         report.contradictory_studies += usize::from(contradictory);
-        let daps_dgycm2 = list(&images, &study.reported, DapUnit::DGyCm2);
-        let daps_gym2 = list(&images, &study.reported, DapUnit::GyM2);
+        let daps_dgycm2 = list(&images, &study.reported, DapUnit::DGyCm2, true);
+        let daps_gym2 = list(&images, &study.reported, DapUnit::GyM2, true);
         let entrance_only = daps_dgycm2.is_empty() && study.has_entrance_dose;
         report.unit_doubt_dgycm2 += usize::from(proven == Some(DapUnit::GyM2));
         report.unit_doubt_gym2 += usize::from(proven == Some(DapUnit::DGyCm2));
@@ -1030,8 +1039,8 @@ pub fn scan(
             && disagrees_in(&images, &study.reported, DapUnit::DGyCm2)
             && disagrees_in(&images, &study.reported, DapUnit::GyM2);
         let images_taken = images_taken(pictured, silent, report_only, unrelated);
-        let stated = dose_report::stated(&in_unit(&images, auto_unit), &study.reported);
-        let indistinct_doses = indistinct(&images, &stated);
+        let pairs = matching::pair(&for_matching(&images, auto_unit), &study.reported, true);
+        let indistinct_doses = indistinct(&images, &pairs.stated);
         records.push(StudyRecord {
             date: domain::format_date(&date),
             age,
@@ -1053,6 +1062,7 @@ pub fn scan(
             contradictory,
             mixed_names,
             indistinct_doses,
+            report_conflict: pairs.contradict,
         });
     }
     report.shared_shots = same_shots(&records.iter().collect::<Vec<_>>())
@@ -1170,8 +1180,8 @@ struct Decided {
 }
 
 /// How many of the report's `doses` the images stand for when read in `unit`.
-fn agreed(images: &[Dose], doses: &[ReportDose], unit: DapUnit) -> usize {
-    let listed = list(images, doses, unit);
+fn agreed(images: &[Dose], doses: &[ReportDose], unit: DapUnit, settled: bool) -> usize {
+    let listed = list(images, doses, unit, settled);
     doses.len() - listed.iter().filter(|dap| dap.from_report).count()
 }
 
@@ -1183,8 +1193,10 @@ fn judge(images: &[Dose], reported: &[ReportDose]) -> Option<DapUnit> {
         .filter(|dose| domain::report_dose_proves_unit(dose.value))
         .cloned()
         .collect();
-    let dgycm2 = agreed(images, &telling, DapUnit::DGyCm2);
-    match dgycm2.cmp(&agreed(images, &telling, DapUnit::GyM2)) {
+    // Only the values are evidence: by time or identifier the two would agree
+    // in either unit.
+    let dgycm2 = agreed(images, &telling, DapUnit::DGyCm2, false);
+    match dgycm2.cmp(&agreed(images, &telling, DapUnit::GyM2, false)) {
         std::cmp::Ordering::Greater => Some(DapUnit::DGyCm2),
         std::cmp::Ordering::Less => Some(DapUnit::GyM2),
         std::cmp::Ordering::Equal => None,
@@ -1199,7 +1211,7 @@ fn disagrees_in(images: &[Dose], reported: &[ReportDose], unit: DapUnit) -> bool
         .filter(|dose| dose.value != 0.0)
         .cloned()
         .collect();
-    !images.is_empty() && !stated.is_empty() && agreed(images, &stated, unit) == 0
+    !images.is_empty() && !stated.is_empty() && agreed(images, &stated, unit, true) == 0
 }
 
 /// The unit automatic mode reads each study's images in, and why.

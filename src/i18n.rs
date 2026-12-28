@@ -335,6 +335,18 @@ impl ExcelLang {
     }
 
     /// `named` tells which exams they are.
+    pub fn note_report_conflict(self, studies: usize, named: &str) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: in alcuni esami le immagini e il report di dose non concordano: la stessa esposizione ha due valori diversi, oppure può essere elencata due volte. Controllarli. Esami: {studies} ({named})."
+            ),
+            Lang::En => format!(
+                "ATTENTION: in some exams the pictures and the dose report do not agree: one exposure has two different values, or may be listed twice. Check them. Exams: {studies} ({named})."
+            ),
+        }
+    }
+
+    /// `named` tells which exams they are.
     pub fn note_equal_doses(self, studies: usize, named: &str) -> String {
         match self.0 {
             Lang::It => format!(

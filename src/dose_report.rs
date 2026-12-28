@@ -92,7 +92,7 @@ pub struct ReportDose {
 impl ReportDose {
     /// Whether an image's value, in Gy·m², is written like this one, to the
     /// digits the report wrote.
-    fn writes(&self, image: f64) -> bool {
+    pub(crate) fn writes(&self, image: f64) -> bool {
         let written = |v: f64| format!("{v:.*e}", self.digits.saturating_sub(1));
         self.digits >= 2
             && (self.value - image).abs() <= 0.06 * self.value
@@ -100,7 +100,7 @@ impl ReportDose {
     }
 
     /// Whether an image's value agrees with this one to half a percent.
-    fn near(&self, image: f64) -> bool {
+    pub(crate) fn near(&self, image: f64) -> bool {
         (self.value - image).abs() <= 0.005 * self.value.abs().max(image.abs())
     }
 }
@@ -216,76 +216,6 @@ fn clock(dose: &ReportDose) -> Option<&str> {
     let digits = time.bytes().take_while(u8::is_ascii_digit).count();
     let at = &time[..digits.min(6)];
     at.bytes().any(|b| matches!(b, b'1'..=b'9')).then_some(at)
-}
-
-/// Where a listed value comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Source {
-    /// The image at this position.
-    Image(usize),
-    /// The report's dose at this position, which no image has.
-    Report(usize),
-}
-
-/// For each image, whether a line of the report is its own.
-pub fn stated(images: &[(f64, (&str, &str))], report: &[ReportDose]) -> Vec<bool> {
-    pairs(images, report).1
-}
-
-/// Which report doses stand for an image, and which images have one.
-fn pairs(images: &[(f64, (&str, &str))], report: &[ReportDose]) -> (Vec<bool>, Vec<bool>) {
-    // Each report dose stands for at most one image: first one it is written
-    // like, then one within half a percent; of several, the closest. The most
-    // precise doses choose first, so that "1.4" cannot take the image that
-    // "1.45" means.
-    let mut precise_first: Vec<usize> = (0..report.len()).collect();
-    precise_first.sort_by_key(|&r| std::cmp::Reverse(report[r].digits));
-    let mut on_image = vec![false; report.len()];
-    let mut stated = vec![false; images.len()];
-    for agrees in [ReportDose::writes, ReportDose::near] {
-        for &r in &precise_first {
-            let dose = &report[r];
-            if on_image[r] {
-                continue;
-            }
-            let distance = |i: usize| (dose.value - images[i].0).abs();
-            let closest = (0..images.len())
-                .filter(|&i| !stated[i] && agrees(dose, images[i].0))
-                .min_by(|&a, &b| distance(a).total_cmp(&distance(b)));
-            if let Some(i) = closest {
-                on_image[r] = true;
-                stated[i] = true;
-            }
-        }
-    }
-    (on_image, stated)
-}
-
-/// The order in which a study's values are listed. `images` gives each image's
-/// value in Gy·m² and when it was taken, first taken first. Every image is
-/// listed; a report dose is added only if no image stands for it, where its
-/// time puts it, or at the end if it has none.
-pub fn listing(images: &[(f64, (&str, &str))], report: &[ReportDose]) -> Vec<Source> {
-    let (on_image, _) = pairs(images, report);
-    let mut listed: Vec<((&str, &str), Source)> = images
-        .iter()
-        .enumerate()
-        .map(|(i, (_, taken))| (*taken, Source::Image(i)))
-        .collect();
-    for (r, dose) in report.iter().enumerate() {
-        if on_image[r] {
-            continue;
-        }
-        let started = dose
-            .started
-            .as_ref()
-            .map(|(date, time)| (date.as_str(), time.as_str()));
-        let at = started
-            .and_then(|started| listed.iter().position(|(taken, _)| *taken > started))
-            .unwrap_or(listed.len());
-        listed.insert(at, (started.unwrap_or_default(), Source::Report(r)));
-    }
-    listed.into_iter().map(|(_, source)| source).collect()
 }
 
 /// A number and its unit as a dose, if both make sense.
@@ -566,6 +496,22 @@ impl Visitor for Collector {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::matching::{Pictured, Source};
+
+    /// `matching::listing` for images of which only value and time are known,
+    /// once the unit has been chosen.
+    fn listing(images: &[(f64, (&str, &str))], report: &[ReportDose]) -> Vec<Source> {
+        let images: Vec<Pictured> = images
+            .iter()
+            .map(|&(value, taken)| Pictured {
+                value,
+                step: 0.0,
+                taken,
+                event: "",
+            })
+            .collect();
+        matching::listing(&images, report, true)
+    }
 
     fn gym2(value: f64, started: Option<&str>) -> ReportDose {
         ReportDose {

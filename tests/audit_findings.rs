@@ -268,6 +268,129 @@ fn f02_a_slash_does_not_cut_the_exam_name() {
 }
 // <<< F-02
 
+// >>> F-03
+#[test]
+fn f03_a_rounded_image_value_is_the_same_exposure() {
+    let mut wrong = Vec::new();
+    for (image, report) in [
+        ("0.8", "8.21e-06"),
+        ("0.13", "1.25e-06"),
+        ("0.08", "7.6e-07"),
+        ("0.825", "8.2e-06"),
+        ("0.02", "2.42e-07"),
+    ] {
+        // Two exposures, two saved images, one report that lists both.
+        let exam = Folder::new();
+        exam.image(
+            "IM1",
+            Image {
+                dose: "1.5",
+                time: "101500",
+                ..Image::default()
+            },
+        );
+        exam.image(
+            "IM2",
+            Image {
+                dose: image,
+                time: "101600",
+                ..Image::default()
+            },
+        );
+        exam.report(
+            "SR",
+            Report {
+                doses: &[("1.5e-05", "101500"), (report, "101600")],
+                ..Report::default()
+            },
+        );
+        let result = exam.scan();
+        // Rounding is no contradiction, so there is nothing to report about this exam either.
+        let named = notes(&result).contains("15/01/2023");
+        if (
+            doses(&result.records[0]).len(),
+            result.records[0].images_taken,
+            named,
+        ) != (2, 2, false)
+        {
+            wrong.push(format!(
+                "image {image}, report {report}: {}, named in the notes: {named}",
+                rows(&result)[0]
+            ));
+        }
+    }
+    // Already right, and must stay so: rounding says nothing about the unit. Read in Gy·m2, "0.0" can be anything up
+    // to 0.05, so it would agree with every report, and this exam would come out 100,000 times too high.
+    let exam = Folder::new();
+    exam.image(
+        "IM1",
+        Image {
+            dose: "0.0102",
+            time: "101500",
+            ..Image::default()
+        },
+    );
+    exam.image(
+        "IM2",
+        Image {
+            dose: "0.0",
+            time: "101600",
+            ..Image::default()
+        },
+    );
+    exam.report(
+        "SR",
+        Report {
+            doses: &[("7.15e-03", "101900")],
+            ..Report::default()
+        },
+    );
+    let result = exam.scan();
+    if !doses(&result.records[0])[0].starts_with("1.02e-07") {
+        wrong.push(format!(
+            "image 0.0 taken as proof of Gy·m2: {}",
+            rows(&result)[0]
+        ));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn f03_a_zero_on_an_image_does_not_hide_the_reports_value() {
+    // The second image says 0, the report 8.21e-06 for the same second: one exposure, 8.21e-06.
+    let exam = Folder::new();
+    exam.image(
+        "IM1",
+        Image {
+            dose: "1.5",
+            time: "101500",
+            ..Image::default()
+        },
+    );
+    exam.image(
+        "IM2",
+        Image {
+            dose: "0",
+            time: "101600",
+            ..Image::default()
+        },
+    );
+    exam.report(
+        "SR",
+        Report {
+            doses: &[("1.5e-05", "101500"), ("8.21e-06", "101600")],
+            ..Report::default()
+        },
+    );
+    let result = exam.scan();
+    let listed = doses(&result.records[0]);
+    let right = listed.len() == 2
+        && listed[1].starts_with("8.21e-06")
+        && result.records[0].images_taken == 2;
+    assert!(right, "{}", rows(&result)[0]);
+}
+// <<< F-03
+
 // >>> F-04
 #[test]
 fn f04_a_first_file_without_a_date_does_not_drop_the_exam() {
@@ -554,6 +677,90 @@ fn f06_a_composite_that_names_its_shots_is_not_an_exposure() {
     );
 }
 // <<< F-06
+
+// >>> F-08
+#[test]
+fn f08_fluoroscopy_is_not_counted_twice() {
+    // By the DICOM definition an image's value includes the screening before it (here 1e-05).
+    let picture = Image {
+        modality: "RF",
+        class: "1.2.840.10008.5.1.4.1.1.12.2",
+        description: "ESOPHAGUS",
+        ..Image::default()
+    };
+    let screening = ("1e-05", "101500");
+    let (shot, second) = (("2e-05", "101510"), ("2.5e-05", "101600"));
+    let (image, last) = (("3", "101510"), ("2.5", "101600"));
+    let mut wrong = Vec::new();
+    for (what, images, lines, expected, contradiction) in [
+        (
+            "screening and two shots",
+            vec![image, last],
+            vec![screening, shot, second],
+            (5.5e-5, 3),
+            false,
+        ),
+        (
+            "screening and one shot",
+            vec![image],
+            vec![screening, shot],
+            (3e-5, 2),
+            false,
+        ),
+        // This report leaves out the screening, so its value for the shot is too low.
+        (
+            "a report without the screening",
+            vec![image, last],
+            vec![shot, second],
+            (5.5e-5, 2),
+            true,
+        ),
+        // Nothing ties the first image to a line. The sum may be chance: list every value, and name the exam.
+        (
+            "images without a time",
+            vec![("3", ""), ("2.5", "")],
+            vec![screening, shot, second],
+            (8.5e-5, 4),
+            true,
+        ),
+    ] {
+        let exam = Folder::new();
+        for (n, (dose, time)) in images.into_iter().enumerate() {
+            exam.image(
+                &format!("IM{n}"),
+                Image {
+                    dose,
+                    time,
+                    ..picture
+                },
+            );
+        }
+        exam.report(
+            "SR",
+            Report {
+                doses: &lines,
+                totals: &["5.5e-05"],
+                ..Report::default()
+            },
+        );
+        let result = exam.scan();
+        let value = |cell: &String| cell.split(' ').next().unwrap().parse::<f64>().unwrap();
+        let sum: f64 = doses(&result.records[0]).iter().map(value).sum();
+        // The last two exams have something to be checked, and have to be named.
+        let named = notes(&result).contains("15/01/2023");
+        if (sum - expected.0).abs() > 1e-9
+            || result.records[0].images_taken != expected.1
+            || named != contradiction
+        {
+            wrong.push(format!(
+                "{what}: {}, named in the notes: {named}",
+                rows(&result)[0]
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+// <<< F-08
 
 // >>> F-09
 #[test]
