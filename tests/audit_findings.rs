@@ -950,6 +950,26 @@ fn f10_one_exposure_in_two_reports_is_listed_once() {
 }
 // <<< F-10
 
+// >>> F-14
+#[test]
+fn f14_an_impossible_report_value_is_highlighted() {
+    // A report that writes dGy·cm² numbers under the unit Gy.m2: 1.5 Gy·m² is 15,000 Gy·cm².
+    let exam = Folder::new();
+    exam.report(
+        "SR",
+        Report {
+            protocol: "CHEST PA",
+            doses: &[("1.5", "101500")],
+            ..Report::default()
+        },
+    );
+    assert_eq!(
+        doses(&exam.scan().records[0]),
+        ["1.50e+00 (report) HIGHLIGHTED"]
+    );
+}
+// <<< F-14
+
 // >>> F-17
 #[test]
 fn f17_a_report_of_another_procedure_is_not_an_xray_exam() {
@@ -1240,6 +1260,38 @@ fn f33_a_folder_index_is_not_an_exam_without_a_date() {
     );
 }
 // <<< F-33
+
+// >>> DR-1
+#[test]
+fn dr1_one_large_exposure_does_not_change_the_unit_of_a_device() {
+    // A device that writes Gy·m² and has no reports: five radiographs and one of 12 Gy·cm².
+    let device = ["FUJIFILM", "CALNEO", "R1", "1"];
+    let archive = Folder::new();
+    for (n, dose) in [
+        "0.00001", "0.00002", "0.000015", "0.00012", "0.00008", "0.0012",
+    ]
+    .iter()
+    .enumerate()
+    {
+        archive.image(
+            &format!("{n}/IM1"),
+            Image {
+                study_uid: &format!("1.7.{n}"),
+                dose,
+                device,
+                ..Image::default()
+            },
+        );
+    }
+    let shown: Vec<String> = archive.scan().records.iter().flat_map(doses).collect();
+    assert_eq!(
+        shown,
+        [
+            "1.00e-05", "2.00e-05", "1.50e-05", "1.20e-04", "8.00e-05", "1.20e-03"
+        ]
+    );
+}
+// <<< DR-1
 
 // >>> DR-10
 #[test]

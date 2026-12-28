@@ -282,28 +282,28 @@ pub fn format_gym2(value: f64) -> String {
     format!("{} Gy.m2", python_exponential(value))
 }
 
-/// A dose report's value that an X-ray exam can hardly give. The report names
-/// its unit, so such a value is nonsense rather than in the wrong unit.
+/// A dose report's value that an X-ray exam can hardly give: the same limits as
+/// for an image. A report names its unit, but some write dGy·cm² numbers under
+/// "Gy·m²", which is 100,000 times too high.
 pub fn report_dose_is_suspicious(gym2: f64) -> bool {
-    !(1e-8..10.0).contains(&gym2)
+    !(1e-8..1e-2).contains(&gym2)
 }
 
-/// Whether a dose report's value can show which unit the images are written
-/// in. Stricter than [`report_dose_is_suspicious`]: a report that put dGy·cm²
-/// numbers under "Gy·m²" must not decide it.
+/// Whether a dose report's value can show which unit the images are written in:
+/// a value that is doubtful itself cannot.
 pub fn report_dose_proves_unit(gym2: f64) -> bool {
-    (1e-8..1e-2).contains(&gym2)
+    !report_dose_is_suspicious(gym2)
 }
 
 /// Whether the values of one device, with no dose report to go by, can only be
-/// Gy·m²: read as dGy·cm² every one would be impossibly small. At least three
-/// are wanted, so that a stray exposure decides nothing. Zero and nonsense tell
-/// neither way.
+/// Gy·m²: at least three are possible only so, and not one only as dGy·cm². A
+/// value possible in both units, or in neither, tells neither way. Three, so
+/// that a stray exposure decides nothing.
 pub fn only_gym2_fits<'a>(raws: impl IntoIterator<Item = &'a str>) -> bool {
     let mut telling = 0;
     for raw in raws {
         let odd_dgycm2 = dose_is_suspicious(raw, DapUnit::DGyCm2);
-        if odd_dgycm2 && dose_is_suspicious(raw, DapUnit::GyM2) {
+        if odd_dgycm2 == dose_is_suspicious(raw, DapUnit::GyM2) {
             continue;
         }
         if !odd_dgycm2 {
