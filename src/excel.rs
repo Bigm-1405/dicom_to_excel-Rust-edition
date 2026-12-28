@@ -52,6 +52,12 @@ const COL_DOSE: u16 = 6;
 /// workbook must still be written if one claims to.
 const MAX_DOSE_COLUMNS: usize = 16_000;
 
+/// How many dose columns get a bordered cell in every row, with a value or not.
+const BORDERED_DOSE_COLUMNS: u16 = 40;
+
+/// The largest summary table, in cells, whose empty cells are drawn too.
+const MAX_TABLE_WITH_BLANKS: usize = 200_000;
+
 fn base_format(size: u32) -> Format {
     Format::new()
         .set_font_name("Arial")
@@ -196,6 +202,11 @@ pub fn build_workbook(
         let mut doses = daps[..shown].iter();
         for col in COL_DOSE..=last_col {
             let dap = doses.next();
+            // One exam with thousands of values must not fill every row with
+            // thousands of bordered empty cells.
+            if dap.is_none() && col - COL_DOSE >= BORDERED_DOSE_COLUMNS {
+                break;
+            }
             suspicious += usize::from(dap.is_some_and(|dap| dap.suspicious));
             let highlighted = dap.is_some_and(|dap| dap.suspicious || dap.doubtful);
             let format = if highlighted { &flagged } else { &wrapped };
@@ -525,16 +536,17 @@ fn write_month_block(
 
     let label = base_format(9).set_align(FormatAlign::Left);
     let value = base_format(9).set_align(FormatAlign::Center);
+    let blanks = table.rows.len() * table.periods.len() <= MAX_TABLE_WITH_BLANKS;
     let mut row = top + 2;
     for type_row in &table.rows {
         write_text(sheet, row, 0, &type_row.exam_type, &label)?;
         let counts = type_row.counts.iter().copied().chain([type_row.total]);
         for (index, count) in counts.enumerate() {
             let col = index as u16 + 1;
-            if count == 0 {
-                sheet.write_blank(row, col, &value)?;
-            } else {
+            if count > 0 {
                 sheet.write_number_with_format(row, col, count as f64, &value)?;
+            } else if blanks {
+                sheet.write_blank(row, col, &value)?;
             }
         }
         sheet.set_row_height(row, 15)?;
@@ -624,6 +636,7 @@ fn write_day_block(
     let label = base_format(9).set_align(FormatAlign::Left);
     let date = label.clone().set_num_format("dd/mm/yyyy");
     let value = base_format(9).set_align(FormatAlign::Center);
+    let blanks = table.rows.len() * table.periods.len() <= MAX_TABLE_WITH_BLANKS;
     let mut row = top + 2;
     for (day, key) in table.period_keys.iter().enumerate() {
         match excel_date(key) {
@@ -632,10 +645,12 @@ fn write_day_block(
         };
         for (index, type_row) in table.rows.iter().enumerate() {
             let col = index as u16 + 1;
-            match type_row.counts[day] {
-                0 => sheet.write_blank(row, col, &value)?,
-                count => sheet.write_number_with_format(row, col, count as f64, &value)?,
-            };
+            let count = type_row.counts[day];
+            if count > 0 {
+                sheet.write_number_with_format(row, col, count as f64, &value)?;
+            } else if blanks {
+                sheet.write_blank(row, col, &value)?;
+            }
         }
         sheet.write_number_with_format(row, total_col, table.period_totals[day] as f64, &value)?;
         sheet.set_row_height(row, 15)?;

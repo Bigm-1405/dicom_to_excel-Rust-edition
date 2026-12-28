@@ -1542,6 +1542,50 @@ fn f19_a_folder_names_no_exam() {
 }
 // <<< F-19
 
+// >>> F-20
+#[test]
+fn f20_one_exam_with_many_values_does_not_inflate_every_row() {
+    let archive = Folder::new();
+    for n in 0..500 {
+        archive.image(
+            &format!("{n}/IM1"),
+            Image {
+                study_uid: &format!("1.7.{n}"),
+                ..Image::default()
+            },
+        );
+    }
+    // One small report of 1,000 values.
+    let times: Vec<String> = (0..1000)
+        .map(|s| format!("{:02}{:02}{:02}", 8 + s / 3600, s / 60 % 60, s % 60))
+        .collect();
+    let values: Vec<(&str, &str)> = times
+        .iter()
+        .map(|time| ("1.5e-05", time.as_str()))
+        .collect();
+    archive.report(
+        "SR",
+        Report {
+            study_uid: "1.8",
+            protocol: "CHEST PA",
+            doses: &values,
+            ..Report::default()
+        },
+    );
+    let target = archive.path("out.xlsx");
+    assert!(run(&archive.path(""), &target).status.success());
+    let mut book = zip::ZipArchive::new(std::fs::File::open(target).unwrap()).unwrap();
+    let mut sheet = String::new();
+    std::io::Read::read_to_string(
+        &mut book.by_name("xl/worksheets/sheet1.xml").unwrap(),
+        &mut sheet,
+    )
+    .unwrap();
+    let cells = sheet.matches("<c ").count();
+    assert!(cells < 50_000, "{cells} cells written for 1,500 values");
+}
+// <<< F-20
+
 // >>> F-22
 #[test]
 fn f22_figures_in_words_are_read_whole_or_reported() {
