@@ -334,6 +334,18 @@ impl ExcelLang {
         }
     }
 
+    /// `named` tells which exams they are.
+    pub fn note_mixed_names(self, studies: usize, named: &str) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: in alcuni esami le immagini descrivono cose diverse (per esempio torace e ginocchio), quindi un solo tipo non le descrive tutte. L'esame prende il nome dalla prima immagine: {studies} ({named})."
+            ),
+            Lang::En => format!(
+                "ATTENTION: in some exams the pictures are described as different things (such as a chest and a knee), so one type cannot describe them all. The exam is named after the earliest picture: {studies} ({named})."
+            ),
+        }
+    }
+
     pub fn note_other_procedure_reports(self, reports: u64) -> String {
         match self.0 {
             Lang::It => format!(
@@ -914,11 +926,11 @@ impl UiLang {
 
     pub fn warn_no_type(self, n: usize) -> String {
         match self.0 {
-            Lang::It => {
-                format!("Studi senza tipo d'esame: {n}. Sono nell'archivio ma non nei riepiloghi.")
-            }
+            Lang::It => format!(
+                "Esami i cui file non dicono di che esame si tratta: {n}. Compaiono come «senza descrizione», anche nei riepiloghi."
+            ),
             Lang::En => format!(
-                "Studies without an exam type: {n}. Listed in the archive but not counted in the summaries."
+                "Exams whose files do not say what they are: {n}. They are listed as \"no description\", in the summaries too."
             ),
         }
     }

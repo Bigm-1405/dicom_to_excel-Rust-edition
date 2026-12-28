@@ -3,11 +3,270 @@
 mod audit_support;
 mod common;
 
+use std::collections::BTreeSet;
+use std::sync::atomic::AtomicBool;
+
 use audit_support::*;
-use common::{Image, Report};
+use common::{Image, Report, SECONDARY_CAPTURE};
 use dicom_core::{Tag, VR};
 use dicom_object::InMemDicomObject;
 use dicom_to_excel::domain::AgeGroup;
+use dicom_to_excel::i18n::Lang;
+
+// >>> F-01
+#[test]
+fn f01_exam_type_does_not_depend_on_file_names() {
+    // Ten identical two-view chest exams; in every second one the names are swapped.
+    let archive = Folder::new();
+    for n in 0..10 {
+        let study_uid = &format!("1.7.{n}");
+        let (pa, lat) = if n % 2 == 0 {
+            ("IM1", "IM2")
+        } else {
+            ("IM2", "IM1")
+        };
+        let exam = Image {
+            study_uid,
+            ..Image::default()
+        };
+        archive.image(
+            &format!("{n}/{pa}"),
+            Image {
+                description: "CHEST PA",
+                dose: "1.5",
+                time: "101500",
+                ..exam
+            },
+        );
+        archive.image(
+            &format!("{n}/{lat}"),
+            Image {
+                description: "CHEST LAT",
+                dose: "4",
+                time: "101600",
+                ..exam
+            },
+        );
+    }
+    let result = archive.scan();
+    let types: BTreeSet<&str> = result
+        .records
+        .iter()
+        .map(|r| r.exam_type.as_str())
+        .collect();
+    assert_eq!(types.len(), 1, "one kind of exam, counted as {types:?}");
+}
+
+#[test]
+fn f01_only_a_projection_that_all_pictures_share_is_part_of_the_name() {
+    let cases: [(&[&str], &str); 8] = [
+        (&["CHEST PA", "CHEST LAT"], "RX TORACE"),
+        (&["CHEST LAT", "CHEST PA"], "RX TORACE"),
+        (&["TORACE 2 PROIEZIONI PA"], "RX TORACE"),
+        (&["CHEST PA", "CHEST PA"], "RX TORACE PA"),
+        // The side stays, and so does everything else that the pictures have in common.
+        (&["HAND RIGHT AP", "HAND RIGHT OBL"], "RX MANO DX"),
+        (&["HAND RIGHT AP", "HAND LEFT AP"], "RX MANO DX/SX AP"),
+        (
+            &["KNEE AP", "KNEE LAT", "KNEE PATELLA SKYLINE"],
+            "RX GINOCCHIO",
+        ),
+        // The side is that of the hip.
+        (
+            &["LUMBAR SPINE/HIP RIGHT", "LUMBAR SPINE"],
+            "RX COLONNA LOMBARE",
+        ),
+    ];
+    let wrong: Vec<String> = cases
+        .iter()
+        .map(|(pictures, right)| (pictures, right, named(pictures)))
+        .filter(|(_, right, found)| found != *right)
+        .map(|(pictures, _, found)| format!("{pictures:?} -> {found}"))
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn f01_a_screenshot_or_a_folder_does_not_name_a_described_exam() {
+    let (screenshot, folder, report) = (Folder::new(), Folder::new(), Folder::new());
+    screenshot.image(
+        "IM1",
+        Image {
+            class: SECONDARY_CAPTURE,
+            description: "DOSE SUMMARY",
+            dose: "",
+            ..Image::default()
+        },
+    );
+    screenshot.image(
+        "IM2",
+        Image {
+            time: "101500",
+            ..Image::default()
+        },
+    );
+    folder.image(
+        "RX 2024/IM1",
+        Image {
+            description: "",
+            time: "101500",
+            ..Image::default()
+        },
+    );
+    folder.image(
+        "RX 2024/IM2",
+        Image {
+            description: "CHEST PA",
+            time: "101600",
+            ..Image::default()
+        },
+    );
+    // The exam's own dose report knows better than the folder.
+    report.image(
+        "RX MANO/IM1",
+        Image {
+            description: "",
+            ..Image::default()
+        },
+    );
+    report.report(
+        "SR",
+        Report {
+            protocol: "CHEST PA",
+            doses: &[("1.5e-5", "")],
+            ..Report::default()
+        },
+    );
+    let types = [screenshot, folder, report].map(|f| f.scan().records[0].exam_type.clone());
+    assert_eq!(types, ["RX TORACE PA"; 3]);
+}
+
+#[test]
+fn f01_an_exam_of_two_body_parts_is_named_in_the_notes() {
+    let archive = Folder::new();
+    for (name, study_uid, date, description, time) in [
+        ("IM1", "1.1", "20240105", "CHEST PA", "101500"),
+        ("IM2", "1.1", "20240105", "KNEE AP", "101600"),
+        // Two views of one chest are nothing special.
+        ("IM3", "1.2", "20240106", "CHEST PA", "101500"),
+        ("IM4", "1.2", "20240106", "CHEST LAT", "101600"),
+    ] {
+        archive.image(
+            name,
+            Image {
+                study_uid,
+                date,
+                description,
+                time,
+                ..Image::default()
+            },
+        );
+    }
+    let notes = notes(&archive.scan());
+    let named = ["05/01/2024", "06/01/2024"].map(|date| notes.contains(date));
+    assert_eq!(named, [true, false], "exams named in the notes");
+}
+// <<< F-01
+
+// >>> ORDER
+#[test]
+fn order_renaming_the_files_changes_nothing() {
+    // Some are equal, and some files have none.
+    const TIMES: [&str; 8] = [
+        "080000", "081500", "101500", "101500", "101500", "113000", "", "",
+    ];
+    const SOPS: [&str; 8] = [
+        "1.5.1", "1.5.2", "1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.5.7", "1.5.8",
+    ];
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut below = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    let (mut changed, mut example) = (0, String::new());
+    for _ in 0..200 {
+        // Up to three exams. Some files lack the date, the age, the name or the dose.
+        let count = 2 + below(7);
+        let pictures: Vec<Image> = (0..count)
+            .map(|i| Image {
+                study_uid: ["1.1", "1.2", "1.3"][below(3)],
+                date: ["20240105", "20240105", ""][below(3)],
+                description: ["CHEST PA", "CHEST LAT", "HAND AP", ""][below(4)],
+                age: ["045Y", ""][below(2)],
+                dose: ["1.5", "0.4", "2", ""][below(4)],
+                time: TIMES[i],
+                sop_instance: SOPS[i],
+                ..Image::default()
+            })
+            .collect();
+        let mut names: Vec<usize> = (0..count).collect();
+        let scan_as_named = |names: &[usize]| {
+            let archive = Folder::new();
+            for (picture, name) in pictures.iter().zip(names) {
+                archive.image(&format!("IM{name}"), *picture);
+            }
+            // One exam has two dose reports that do not say when the exposures started.
+            for (value, name) in ["3e-05", "4e-05"].iter().zip(names) {
+                let report = Report {
+                    study_uid: "1.1",
+                    date: "20240105",
+                    doses: &[(value, "")],
+                    ..Report::default()
+                };
+                archive.report(&format!("SR{name}"), report);
+            }
+            rows(&archive.scan())
+        };
+        let before = scan_as_named(&names);
+        for i in (1..count).rev() {
+            names.swap(i, below(i + 1));
+        }
+        let after = scan_as_named(&names);
+        if before != after {
+            changed += 1;
+            example = format!("{before:#?}\nbecame\n{after:#?}");
+        }
+    }
+    assert_eq!(
+        changed, 0,
+        "of 200 archives changed when their files were renamed, such as:\n{example}"
+    );
+}
+// <<< ORDER
+
+// >>> F-02
+#[test]
+fn f02_a_slash_does_not_cut_the_exam_name() {
+    let cases = [
+        ("RX MANO DX/SX", "RX MANO DX/SX"),
+        (
+            "RX GINOCCHIO DX/SX SOTTO CARICO",
+            "RX GINOCCHIO SOTTO CARICO DX/SX",
+        ),
+        ("RX TORACE AP/LL", "RX TORACE"),
+        ("RX BACINO/ANCHE", "RX BACINO + ANCA DX/SX"),
+        (
+            "RX COLONNA CERVICALE/LOMBARE AP",
+            "RX COLONNA CERVICALE + COLONNA LOMBARE AP",
+        ),
+        // Already right, and must stay so: parts that repeat each other, also in two languages.
+        ("FOOT/FOOT AP/STYLE_M", "RX PIEDE AP"),
+        ("LOWER EXTREMITY/ANKLE LAT/STYLE_M", "RX CAVIGLIA LL"),
+        ("SPINE/CERVICAL SPINE LAT", "RX COLONNA CERVICALE LL"),
+        ("TORACE/CHEST PA", "RX TORACE PA"),
+        ("RX TORACE/TORACE PA", "RX TORACE PA"),
+    ];
+    let wrong: Vec<String> = cases
+        .iter()
+        .map(|(raw, right)| (raw, right, named(&[raw])))
+        .filter(|(_, right, found)| found != *right)
+        .map(|(raw, _, found)| format!("{raw} -> {found}"))
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+// <<< F-02
 
 // >>> F-04
 #[test]
@@ -262,6 +521,136 @@ fn f17_a_report_of_another_procedure_is_not_an_xray_exam() {
 }
 // <<< F-17
 
+// >>> F-19
+#[test]
+fn f19_no_patient_name_from_a_folder_or_file_reaches_the_workbook() {
+    let archive = Folder::new();
+    archive.image(
+        "RX ROSSI MARIO 1950/IM1",
+        Image {
+            study_uid: "1.1",
+            description: "",
+            ..Image::default()
+        },
+    );
+    archive.image(
+        "b/RX BIANCHI ANNA 12345.dcm",
+        Image {
+            study_uid: "1.2",
+            description: "",
+            ..Image::default()
+        },
+    );
+    archive.image(
+        "ECO addome/IM1",
+        Image {
+            study_uid: "1.3",
+            description: "",
+            ..Image::default()
+        },
+    );
+    let text = format!("{:?}", workbook(&archive.scan(), Lang::It));
+    let leaked: Vec<&str> = ["ROSSI", "BIANCHI"]
+        .into_iter()
+        .filter(|name| text.contains(name))
+        .collect();
+    assert!(leaked.is_empty(), "in the workbook: {leaked:?}");
+    assert!(
+        !text.contains("\"RX ADDOME\""),
+        "a folder of ultrasounds became a radiograph"
+    );
+}
+
+#[test]
+fn f19_a_folder_names_no_exam() {
+    let disk = Folder::new();
+    disk.image(
+        "RX MANO/archive/RX PIEDE/IM1",
+        Image {
+            description: "",
+            ..Image::default()
+        },
+    );
+    let name = |chosen: &str| {
+        let result =
+            dicom_to_excel::scan::scan(&disk.path(chosen), &AtomicBool::new(false), &mut |_| {})
+                .unwrap();
+        result.records[0].exam_type.clone()
+    };
+    // Neither a folder above the chosen one nor one inside it.
+    let names = ["RX MANO/archive/RX PIEDE", "RX MANO/archive"].map(name);
+    assert_eq!(names, ["RX (senza descrizione)"; 2]);
+}
+// <<< F-19
+
+// >>> F-42
+#[test]
+fn f42_the_kind_of_processing_does_not_name_an_exam() {
+    const PROCESSING: Tag = Tag(0x0018, 0x1400);
+    const BODY_PART: Tag = Tag(0x0018, 0x0015);
+    let mut wrong = Vec::new();
+    for (processing, description, body_part, right) in [
+        ("STYLE_M", "CHEST PA", "", "RX TORACE PA"),
+        ("ERECT", "CHEST PA", "", "RX TORACE PA"),
+        ("STANDARD", "CHEST PA", "", "RX TORACE PA"),
+        ("STANDARD", "", "CHEST", "RX TORACE"),
+        ("STYLE_M", "", "", "RX (senza descrizione)"),
+        // Where it names a body part, it still is the best name there is.
+        ("FOOT/FOOT AP/STYLE_M", "DX", "", "RX PIEDE AP"),
+        // The name of an exam says more than the body part.
+        ("STANDARD", "CLISMA OPACO", "ABDOMEN", "RX CLISMA OPACO"),
+        ("MUSICA", "CLISMA OPACO", "", "RX CLISMA OPACO"),
+    ] {
+        let exam = Folder::new();
+        exam.image(
+            "IM1",
+            Image {
+                description,
+                ..Image::default()
+            },
+        );
+        exam.edit("IM1", |object| {
+            object.put(words(PROCESSING, VR::LO, processing));
+            object.put(words(BODY_PART, VR::CS, body_part));
+        });
+        let found = exam.scan().records[0].exam_type.clone();
+        if found != right {
+            wrong.push(format!(
+                "{processing}, {description}, {body_part} -> {found:?}, not {right:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+// <<< F-42
+
+// >>> F-31
+#[test]
+fn f31_one_exam_under_two_spellings_is_one_type() {
+    let archive = Folder::new();
+    for (n, description) in ["CHEST PA", "XR CHEST PA", "X-RAY CHEST PA", "RX TORACE PA"]
+        .iter()
+        .enumerate()
+    {
+        archive.image(
+            &format!("{n}/IM1"),
+            Image {
+                study_uid: &format!("1.7.{n}"),
+                description,
+                ..Image::default()
+            },
+        );
+    }
+    let result = archive.scan();
+    let types: BTreeSet<&str> = result
+        .records
+        .iter()
+        .map(|r| r.exam_type.as_str())
+        .collect();
+    assert_eq!(types.len(), 1, "{types:?}");
+}
+// <<< F-31
+
 // >>> F-33
 #[test]
 fn f33_a_folder_index_is_not_an_exam_without_a_date() {
@@ -295,6 +684,191 @@ fn f33_a_folder_index_is_not_an_exam_without_a_date() {
     );
 }
 // <<< F-33
+
+// >>> DR-10
+#[test]
+fn dr10_one_kind_of_exam_has_one_name() {
+    let cases: [(&str, &[&str]); 16] = [
+        (
+            "RX TORACE LL",
+            &[
+                "CHEST LAT",
+                "CHEST LATERAL",
+                "THORAX LAT",
+                "TORACE LATERALE",
+                "CHEST L LAT",
+                "CHEST_LAT",
+                "RXTORACE L.L.",
+                "CHEST RL",
+            ],
+        ),
+        (
+            "RX MANO SX AP",
+            &[
+                "LEFT HAND AP",
+                "HAND L AP",
+                "MANO SX AP",
+                "MANO SINISTRA AP",
+                "HAND_LEFT_AP",
+                "HAND, LEFT, AP",
+            ],
+        ),
+        (
+            "RX GINOCCHIO DX/SX AP",
+            &[
+                "KNEES AP",
+                "BOTH KNEES AP",
+                "KNEE BILATERAL AP",
+                "GINOCCHIA AP",
+                "KNEE RIGHT/KNEE LEFT AP",
+            ],
+        ),
+        (
+            "RX COLONNA CERVICALE AP",
+            &[
+                "CERVICAL SPINE AP",
+                "C-SPINE AP",
+                "CSPINE AP",
+                "XR SPINE CERVICAL AP",
+                "RACHIDE CERVICALE AP",
+            ],
+        ),
+        (
+            "RX COLONNA LOMBOSACRALE",
+            &[
+                "LUMBOSACRAL SPINE",
+                "LS SPINE",
+                "COLONNA_L/S",
+                "RACHIDE LOMBO-SACRALE",
+            ],
+        ),
+        (
+            "RX COLONNA DORSOLOMBARE",
+            &[
+                "THORACOLUMBAR SPINE",
+                "COLONNA DORSO-LOMBARE",
+                "RACHIDE DORSOLOMBARE",
+            ],
+        ),
+        (
+            "RX TIBIA + PERONE AP",
+            &[
+                "TIB/FIB AP",
+                "TIBIA FIBULA AP",
+                "FIBULA + TIBIA AP",
+                "TIBIA E PERONE AP",
+            ],
+        ),
+        (
+            "RX TESTA FEMORE",
+            &["FEMUR HEAD", "FEMORAL HEAD", "TESTA DEL FEMORE"],
+        ),
+        // The maintainer has confirmed these names, and those of CHEST RL and THORACOLUMBAR SPINE.
+        ("RX TORACE", &["CHEST WALL"]),
+        ("RX COLLO PIEDE", &["COLLO DEL PIEDE", "INSTEP"]),
+        ("RX COSTOLE", &["COSTOLA", "COSTOLE", "RIB", "RIBS"]),
+        ("RX DITO", &["DITA", "DITO", "FINGERS", "FINGER"]),
+        (
+            "RX DITO PIEDE",
+            &["DITA PIEDE", "DITO PIEDE", "TOES", "TOE"],
+        ),
+        (
+            "RX COLONNA DORSALE",
+            &["COLONNA TORACICA", "DORSAL SPINE", "THORACIC SPINE"],
+        ),
+        ("RX ROTULA AX", &["PATELLA SKYLINE", "PATELLA AX"]),
+        ("RX MANO DX", &["DX HAND", "HAND RIGHT", "MANO DX"]),
+    ];
+    let mut wrong = Vec::new();
+    for (right, spellings) in cases {
+        for spelling in spellings {
+            let found = named(&[spelling]);
+            if found != right {
+                wrong.push(format!("{spelling} -> {found}, not {right}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn dr10_words_that_look_alike_stay_apart() {
+    let cases = [
+        ("L SPINE LAT", "RX COLONNA LOMBARE LL"),
+        ("TORACE IN PIEDI", "RX TORACE"),
+        ("DITA DEI PIEDI", "RX DITO PIEDE DX/SX"),
+        ("PIEDE SX V DITO", "RX DITO PIEDE SX"),
+        ("COLLO DEL PIEDE DX", "RX COLLO PIEDE DX"),
+        ("NECK OF FEMUR RIGHT", "RX COLLO FEMORE DX"),
+        ("COLLO E FEMORE DX", "RX COLLO + FEMORE DX"),
+        ("RADIUS HEAD", "RX CAPITELLO RADIALE"),
+        ("C-ARM ERCP", "RX ERCP"),
+        ("DX HAND LEFT", "RX MANO SX"),
+        ("BACINO E ANCA DX", "RX BACINO + ANCA DX"),
+        // What nobody can know stays as it is.
+        ("FIBULAR HEAD SX", "RX FIBULAR HEAD SX"),
+        ("COLLO OMERO SX", "RX OMERO COLLO SX"),
+        ("MANO DORSALE", "RX MANO DORSALE"),
+        ("GOMITO DX L", "RX GOMITO L DX"),
+        ("THORACIC OUTLET", "RX THORACIC OUTLET"),
+    ];
+    let found = cases.map(|(description, _)| named(&[description]));
+    assert_eq!(found, cases.map(|(_, right)| right));
+}
+
+#[test]
+fn dr10_both_languages_have_the_same_types() {
+    let archive = Folder::new();
+    let descriptions = [
+        "CHEST LAT",
+        "TORACE LL",
+        "HANDS",
+        "RX MANI",
+        "C-SPINE",
+        "COLONNA CERVICALE",
+        "CLISMA OPACO",
+        "",
+    ];
+    for (n, description) in descriptions.iter().enumerate() {
+        archive.image(
+            &format!("{n}/IM1"),
+            Image {
+                study_uid: &format!("1.7.{n}"),
+                description,
+                ..Image::default()
+            },
+        );
+    }
+    let [italian, english] = [Lang::It, Lang::En].map(|lang| {
+        let mut rows = workbook(&archive.scan(), lang)[1].1[2..].to_vec();
+        rows.truncate(5);
+        rows.sort();
+        rows.into_iter()
+            .map(|row| format!("{} {}", row[0], row[1]))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        italian,
+        [
+            "RX (senza descrizione) 1",
+            "RX CLISMA OPACO 1",
+            "RX COLONNA CERVICALE 2",
+            "RX MANO DX/SX 2",
+            "RX TORACE LL 2"
+        ]
+    );
+    assert_eq!(
+        english,
+        [
+            "XR (no description) 1",
+            "XR CERVICAL SPINE 2",
+            "XR CHEST LAT 2",
+            "XR CLISMA OPACO 1",
+            "XR HAND RIGHT/LEFT 2"
+        ]
+    );
+}
+// <<< DR-10
 
 // Further checks of the fixes, beyond the audit's own reproductions.
 

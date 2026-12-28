@@ -261,6 +261,7 @@ pub fn build_workbook(
     };
     let no_dose = picked(|r| r.no_dose);
     let contradictory = picked(|r| r.contradictory);
+    let mixed = picked(|r| r.mixed_names);
     let uncounted = picked(|r| r.images_taken == 0 && !r.exam_type.is_empty());
     let nested = picked(|r| r.nested_dose);
     let other_dates: Vec<String> = scan
@@ -277,6 +278,7 @@ pub fn build_workbook(
             (!contradictory.is_empty())
                 .then(|| lang.note_contradictory(contradictory.len(), &listed(&contradictory))),
         )
+        .chain((!mixed.is_empty()).then(|| lang.note_mixed_names(mixed.len(), &listed(&mixed))))
         .chain((!odd.is_empty()).then(|| lang.note_report_disagrees(odd.len(), &listed(&odd))))
         .chain((unread > 0).then(|| lang.note_unread_reports(unread)))
         .chain((!shared.is_empty()).then(|| lang.note_shared_shots(&listed(&shared))))

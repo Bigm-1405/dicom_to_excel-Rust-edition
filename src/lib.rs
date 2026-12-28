@@ -9,6 +9,7 @@ pub mod excel;
 pub mod gui;
 pub mod i18n;
 pub mod licenses;
+pub mod names;
 pub mod platform;
 pub mod scan;
 pub mod summary;

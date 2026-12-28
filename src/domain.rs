@@ -1,15 +1,15 @@
-//! Domain rules, ported from `dicom_to_excel.py` and kept behaviour-compatible.
+//! Domain rules: which files are X-rays, how doses, ages and dates are read and written.
 //!
-//! The exam type is always computed exactly as the original does (Italian).
-//! An English workbook is a relabelling of that result (see
-//! [`exam_type_for`]), so both languages group studies the same way.
+//! What an exam is called is in [`crate::names`]. The exam type is kept in Italian; an
+//! English workbook translates it (see [`exam_type_for`]), so both languages group exams
+//! the same way.
 
-use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
 use crate::i18n::{ExcelLang, Lang};
+use crate::names::Name;
 
 /// Modalities that produce rows. An empty modality is accepted too.
 pub const XRAY_MODALITIES: [&str; 9] = ["DX", "CR", "RF", "XA", "MG", "DR", "PX", "IO", "OP"];
@@ -141,209 +141,11 @@ impl std::str::FromStr for DapValues {
 
 pub const AGE_LABELS: [&str; 4] = ["0 - 1", "1 - 16", "16 - 60", "> 60"];
 
-/// English → Italian body parts, in the original script's order.
-const BODY_PART_IT: &[(&str, &str)] = &[
-    ("CERVICAL SPINE", "COLONNA CERVICALE"),
-    ("THORACIC SPINE", "COLONNA DORSALE"),
-    ("LUMBAR SPINE", "COLONNA LOMBARE"),
-    ("LUMBOSACRAL SPINE", "COLONNA LOMBOSACRALE"),
-    ("WHOLE SPINE", "COLONNA IN TOTO"),
-    ("FULL SPINE", "COLONNA IN TOTO"),
-    ("C SPINE", "COLONNA CERVICALE"),
-    ("T SPINE", "COLONNA DORSALE"),
-    ("L SPINE", "COLONNA LOMBARE"),
-    ("FACIAL BONES", "OSSA FACCIALI"),
-    ("NASAL BONES", "OSSA NASALI"),
-    ("FOOT", "PIEDE"),
-    ("FEET", "PIEDI"),
-    ("HAND", "MANO"),
-    ("HANDS", "MANI"),
-    ("CHEST", "TORACE"),
-    ("RIB", "COSTOLA"),
-    ("RIBS", "COSTOLE"),
-    ("SKULL", "CRANIO"),
-    ("HEAD", "CRANIO"),
-    ("KNEE", "GINOCCHIO"),
-    ("HIP", "ANCA"),
-    ("SHOULDER", "SPALLA"),
-    ("ELBOW", "GOMITO"),
-    ("WRIST", "POLSO"),
-    ("ANKLE", "CAVIGLIA"),
-    ("PELVIS", "BACINO"),
-    ("ABDOMEN", "ADDOME"),
-    ("FINGER", "DITO"),
-    ("FINGERS", "DITA"),
-    ("THUMB", "POLLICE"),
-    ("TOE", "DITO PIEDE"),
-    ("TOES", "DITA PIEDE"),
-    ("FEMUR", "FEMORE"),
-    ("TIBIA", "TIBIA"),
-    ("FIBULA", "PERONE"),
-    ("HUMERUS", "OMERO"),
-    ("RADIUS", "RADIO"),
-    ("ULNA", "ULNA"),
-    ("CLAVICLE", "CLAVICOLA"),
-    ("SCAPULA", "SCAPOLA"),
-    ("SPINE", "COLONNA"),
-    ("FOREARM", "AVAMBRACCIO"),
-    ("LEG", "GAMBA"),
-    ("ARM", "BRACCIO"),
-    ("NECK", "COLLO"),
-    ("CALCANEUS", "CALCAGNO"),
-    ("PATELLA", "ROTULA"),
-    ("STERNUM", "STERNO"),
-    ("MANDIBLE", "MANDIBOLA"),
-    ("JAW", "MANDIBOLA"),
-    ("SACRUM", "SACRO"),
-    ("COCCYX", "COCCIGE"),
-    ("THIGH", "COSCIA"),
-    ("ORBIT", "ORBITA"),
-];
-
-/// Italian → canonical English, used only for English workbooks.
-const BODY_PART_EN: &[(&str, &str)] = &[
-    ("COLONNA CERVICALE", "CERVICAL SPINE"),
-    ("COLONNA DORSALE", "THORACIC SPINE"),
-    ("COLONNA LOMBARE", "LUMBAR SPINE"),
-    ("COLONNA LOMBOSACRALE", "LUMBOSACRAL SPINE"),
-    ("COLONNA IN TOTO", "WHOLE SPINE"),
-    ("OSSA FACCIALI", "FACIAL BONES"),
-    ("OSSA NASALI", "NASAL BONES"),
-    ("DITO PIEDE", "TOE"),
-    ("DITA PIEDE", "TOES"),
-    ("PIEDE", "FOOT"),
-    ("PIEDI", "FEET"),
-    ("MANO", "HAND"),
-    ("MANI", "HANDS"),
-    ("TORACE", "CHEST"),
-    ("COSTOLA", "RIB"),
-    ("COSTOLE", "RIBS"),
-    ("CRANIO", "SKULL"),
-    ("GINOCCHIO", "KNEE"),
-    ("ANCA", "HIP"),
-    ("SPALLA", "SHOULDER"),
-    ("GOMITO", "ELBOW"),
-    ("POLSO", "WRIST"),
-    ("CAVIGLIA", "ANKLE"),
-    ("BACINO", "PELVIS"),
-    ("ADDOME", "ABDOMEN"),
-    ("DITO", "FINGER"),
-    ("DITA", "FINGERS"),
-    ("POLLICE", "THUMB"),
-    ("FEMORE", "FEMUR"),
-    ("PERONE", "FIBULA"),
-    ("OMERO", "HUMERUS"),
-    ("RADIO", "RADIUS"),
-    ("CLAVICOLA", "CLAVICLE"),
-    ("SCAPOLA", "SCAPULA"),
-    ("COLONNA", "SPINE"),
-    ("AVAMBRACCIO", "FOREARM"),
-    ("GAMBA", "LEG"),
-    ("BRACCIO", "ARM"),
-    ("COLLO", "NECK"),
-    ("CALCAGNO", "CALCANEUS"),
-    ("ROTULA", "PATELLA"),
-    ("STERNO", "STERNUM"),
-    ("MANDIBOLA", "MANDIBLE"),
-    ("SACRO", "SACRUM"),
-    ("COCCIGE", "COCCYX"),
-    ("COSCIA", "THIGH"),
-    ("ORBITA", "ORBIT"),
-];
-
-const PROJECTIONS: [&str; 11] = [
-    "AP",
-    "PA",
-    "LAT",
-    "LL",
-    "RL",
-    "OBL",
-    "AX",
-    "AXIAL",
-    "OBLIQUE",
-    "LATERAL",
-    "TANGENTIAL",
-];
-const PROJECTION_SKYLINE: &str = "SKYLINE";
-
-const STRIP_WORDS: [&str; 12] = [
-    "ORTO", "ORTHO", "CLINO", "ERECT", "SUPINE", "PRONE", "GRID", "TABLE", "WALL", "BUCKY",
-    "UPRIGHT", "STANDING",
-];
-const STRIP_WORDS_EXTRA: [&str; 2] = ["RECUMBENT", "DECUBITUS"];
-
 fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).expect("built-in pattern is valid")
 }
 
-/// `(word-bounded pattern, replacement)`, longest source phrase first.
-/// The sort is stable, matching Python's `sorted(key=len, reverse)`.
-fn translation_table(pairs: &[(&str, &'static str)]) -> Vec<(Regex, &'static str)> {
-    let mut sorted: Vec<&(&str, &'static str)> = pairs.iter().collect();
-    sorted.sort_by_key(|(from, _)| std::cmp::Reverse(from.chars().count()));
-    sorted
-        .into_iter()
-        .map(|(from, to)| (regex(&format!(r"\b{}\b", regex::escape(from))), *to))
-        .collect()
-}
-
-static TO_ITALIAN: LazyLock<Vec<(Regex, &'static str)>> =
-    LazyLock::new(|| translation_table(BODY_PART_IT));
-static TO_ENGLISH: LazyLock<Vec<(Regex, &'static str)>> =
-    LazyLock::new(|| translation_table(BODY_PART_EN));
-static PROCESSING_SEGMENT: LazyLock<Regex> =
-    LazyLock::new(|| regex(r"^(STYLE|PROC|MENU|MODE|FILTER)[_\s\-]"));
-static LAT_WORD: LazyLock<Regex> = LazyLock::new(|| regex(r"\bLAT\b"));
-static LL_WORD: LazyLock<Regex> = LazyLock::new(|| regex(r"\bLL\b"));
-static FOLDER_EXAM: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)^(RX|ECO|TC|RM|MX)\b"));
-static FOLDER_NUMBER_PREFIX: LazyLock<Regex> = LazyLock::new(|| regex(r"^\d+[-_\s]*"));
-static OSIRIX_NUMBER_PREFIX: LazyLock<Regex> = LazyLock::new(|| regex(r"^\d+[-_\s]+"));
-static STARTS_WITH_RX: LazyLock<Regex> = LazyLock::new(|| regex(r"^RX\b"));
 static AGE: LazyLock<Regex> = LazyLock::new(|| regex(r"^([0-9]+)([YMWDymwd])"));
-static REPEATED_XR: LazyLock<Regex> = LazyLock::new(|| regex(r"^XR (?:(?:XR|X-RAY)\b ?)+"));
-
-fn is_projection(word: &str) -> bool {
-    PROJECTIONS.contains(&word) || word == PROJECTION_SKYLINE
-}
-
-fn is_strip_word(word: &str) -> bool {
-    STRIP_WORDS.contains(&word) || STRIP_WORDS_EXTRA.contains(&word)
-}
-
-/// Clean a scanner description such as `FOOT/FOOT AP/STYLE_M` and translate
-/// English body parts into Italian. Expects upper-case input.
-pub fn clean_description(raw: &str) -> String {
-    let segments: Vec<&str> = raw
-        .split('/')
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !PROCESSING_SEGMENT.is_match(s))
-        .collect();
-    let Some(first) = segments.first() else {
-        return raw.to_string();
-    };
-
-    // Prefer the first segment that pairs a body part with a projection.
-    let best = segments
-        .iter()
-        .find(|s| {
-            let words: Vec<&str> = s.split_whitespace().collect();
-            words.len() > 1 && words.iter().any(|w| is_projection(w))
-        })
-        .unwrap_or(first);
-
-    let mut result = (*best).to_string();
-    for (pattern, italian) in TO_ITALIAN.iter() {
-        result = pattern.replace_all(&result, *italian).into_owned();
-    }
-
-    let result = result
-        .split_whitespace()
-        .filter(|w| !is_strip_word(w))
-        .collect::<Vec<_>>()
-        .join(" ");
-
-    LAT_WORD.replace_all(&result, "LL").into_owned()
-}
 
 /// Text from files or file names, made safe to print on a terminal.
 pub fn printable(text: &str) -> String {
@@ -352,64 +154,13 @@ pub fn printable(text: &str) -> String {
         .collect()
 }
 
-/// Exam name taken from the closest folder (or file) name that looks like one.
-fn exam_name_from_path(path: &Path) -> Option<String> {
-    path.components().rev().find_map(|part| {
-        let part = part.as_os_str().to_string_lossy();
-        let part = part.trim();
-        FOLDER_EXAM
-            .is_match(part)
-            .then(|| FOLDER_NUMBER_PREFIX.replace(part, "").trim().to_string())
-    })
-}
-
-/// The exam type label (`TIPO ESAME`) for one image.
-///
-/// `descriptions` are the candidate tags in priority order, already filtered to
-/// non-empty values. Structured reports never produce a label.
-pub fn build_exam_type<'a>(
-    sop_class_uid: &str,
-    descriptions: impl IntoIterator<Item = Option<&'a str>>,
-    path: &Path,
-) -> String {
-    if sop_class_uid.contains(".1.1.88.") {
-        return String::new();
-    }
-
-    let raw = descriptions
-        .into_iter()
-        .flatten()
-        .next()
-        .map(str::to_string)
-        .or_else(|| exam_name_from_path(path))
-        .unwrap_or_default();
-    if raw.is_empty() {
-        return String::new();
-    }
-
-    let raw = OSIRIX_NUMBER_PREFIX.replace(raw.trim(), "");
-    let cleaned = clean_description(&raw.trim().to_uppercase());
-    if STARTS_WITH_RX.is_match(&cleaned) {
-        cleaned
-    } else {
-        format!("RX {cleaned}")
-    }
-}
-
-/// The exam type as it appears in a workbook of the given language.
+/// The exam type as it appears in a workbook of the given language. `italian` is a name
+/// as [`Name::write`] makes it.
 pub fn exam_type_for(italian: &str, lang: ExcelLang) -> String {
     if lang.0 == Lang::It || italian.is_empty() {
         return italian.to_string();
     }
-    let mut result = italian.to_string();
-    if STARTS_WITH_RX.is_match(&result) {
-        result.replace_range(.."RX".len(), "XR");
-    }
-    for (pattern, english) in TO_ENGLISH.iter() {
-        result = pattern.replace_all(&result, *english).into_owned();
-    }
-    let result = LL_WORD.replace_all(&result, "LAT");
-    REPEATED_XR.replace(&result, "XR ").into_owned()
+    Name::read(italian).write(true)
 }
 
 /// Age in whole years from a DICOM `AS` value (`045Y`, `018M`, `003D`).
@@ -589,60 +340,9 @@ pub fn dose_is_suspicious(raw: &str, unit: DapUnit) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     const IT: ExcelLang = ExcelLang(Lang::It);
     const EN: ExcelLang = ExcelLang(Lang::En);
-
-    fn exam(descriptions: &[&str]) -> String {
-        build_exam_type(
-            "1.2.840.10008.5.1.4.1.1.1.1",
-            descriptions.iter().map(|d| Some(*d)),
-            Path::new("/data/x/IM1"),
-        )
-    }
-
-    #[test]
-    fn cleans_and_translates_scanner_descriptions() {
-        assert_eq!(exam(&["FOOT/FOOT AP/STYLE_M"]), "RX PIEDE AP");
-        assert_eq!(exam(&["chest pa erect"]), "RX TORACE PA");
-        assert_eq!(exam(&["CERVICAL SPINE LAT"]), "RX COLONNA CERVICALE LL");
-        assert_eq!(exam(&["FOREARM AP"]), "RX AVAMBRACCIO AP");
-        assert_eq!(exam(&["TOES"]), "RX DITA PIEDE");
-        assert_eq!(exam(&["0012_MANO"]), "RX MANO");
-        assert_eq!(exam(&["RX TORACE"]), "RX TORACE");
-    }
-
-    #[test]
-    fn processing_only_description_keeps_original_quirk() {
-        // Only a processing segment: the original returns the raw text.
-        assert_eq!(exam(&["STYLE_M"]), "RX STYLE_M");
-        // Only strip words: the original yields "RX " with a trailing space.
-        assert_eq!(exam(&["ERECT"]), "RX ");
-    }
-
-    #[test]
-    fn structured_reports_have_no_exam_type() {
-        let tipo = build_exam_type(
-            "1.2.840.10008.5.1.4.1.1.88.67",
-            [Some("CHEST")],
-            Path::new("/x"),
-        );
-        assert_eq!(tipo, "");
-    }
-
-    #[test]
-    fn falls_back_to_folder_names() {
-        let path = PathBuf::from("/archive/RX 2024/0007 rx polso dx/IM0001");
-        // Closest matching component wins.
-        assert_eq!(
-            build_exam_type("", [None, None], &PathBuf::from("/a/RX polso/IM1")),
-            "RX POLSO"
-        );
-        // "0007 rx …" starts with a digit, so it does not match the pattern.
-        assert_eq!(build_exam_type("", [None], &path), "RX 2024");
-        assert_eq!(build_exam_type("", [None], Path::new("/a/b/IM1")), "");
-    }
 
     #[test]
     fn english_workbook_relabels_the_italian_result() {
@@ -654,18 +354,7 @@ mod tests {
         );
         assert_eq!(exam_type_for("RX DITO PIEDE", EN), "XR TOE");
         assert_eq!(exam_type_for("RX XR TORACE PA", EN), "XR CHEST PA");
-        assert_eq!(exam_type_for("RX", EN), "XR");
-        assert_eq!(exam_type_for("RX ", EN), "XR ");
         assert_eq!(exam_type_for("", EN), "");
-    }
-
-    #[test]
-    fn every_translation_round_trips_to_a_stable_english_term() {
-        for (english, italian) in BODY_PART_IT {
-            let out = exam_type_for(&format!("RX {italian}"), EN);
-            let back = clean_description(out.trim_start_matches("XR "));
-            assert_eq!(back, *italian, "{english} -> {italian} -> {out}");
-        }
     }
 
     #[test]

@@ -399,6 +399,7 @@ mod tests {
             no_dose: false,
             nested_dose: false,
             contradictory: false,
+            mixed_names: false,
             shots: Vec::new(),
             images_taken: 0,
         }

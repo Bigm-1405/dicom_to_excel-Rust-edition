@@ -15,6 +15,7 @@ use crate::domain::{
 };
 use crate::dose_report::{self, DoseReport, ReportDose, Source, read_dose_report};
 use crate::i18n::UiLang;
+use crate::names::{self, Name};
 
 /// Exam description tags, highest priority first.
 const DESCRIPTION_TAGS: [dicom_core::Tag; 7] = [
@@ -36,7 +37,7 @@ pub struct StudyRecord {
     /// Raw `StudyDate`, used for ordering and for the year and month.
     pub sort_date: String,
     pub date: String,
-    /// Exam type as the original script computes it (Italian).
+    /// What the exam is called, in Italian; see [`crate::names`].
     pub exam_type: String,
     pub age: Option<AgeGroup>,
     /// The study's dose-area products with the images' values (0018,115E) read
@@ -73,6 +74,9 @@ pub struct StudyRecord {
     pub images_taken: usize,
     /// Its files give different dates or age groups, so one of them is wrong.
     pub contradictory: bool,
+    /// Its pictures are described as different things, such as a chest and a
+    /// knee, so one type cannot describe them all.
+    pub mixed_names: bool,
 }
 
 /// What automatic mode goes by, best first.
@@ -457,8 +461,8 @@ pub fn walk_files(root: &Path, cancel: &AtomicBool) -> Result<Walk, Cancelled> {
     Ok(walk)
 }
 
-/// Where a file's word about its exam comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Where a file's word about its exam comes from, the most telling first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Origin {
     Radiograph,
     /// A screenshot or another file that is not a radiograph.
@@ -466,22 +470,28 @@ enum Origin {
     Report,
 }
 
+/// When a file was made: date, time, instance number and SOP Instance UID.
+type Taken = (String, String, u64, String);
+
 /// What one file says of its exam.
 struct Said {
     origin: Origin,
     /// `StudyDate` as written.
     date: String,
     age: Option<AgeGroup>,
-    /// When it was made: date, time, instance number and SOP Instance UID.
-    taken: (String, String, u64, String),
+    taken: Taken,
 }
 
 #[derive(Default)]
 struct Study {
-    /// What each of its files says. The exam's date and age are decided only
-    /// when all files are read, so that the order of reading changes nothing.
+    /// What made its files one exam.
+    key: Option<Key>,
+    /// What each of its files says. The exam's date, age and name are decided
+    /// only when all files are read, so that the order of reading and the names
+    /// of the files change nothing.
     said: Vec<Said>,
-    exam_type: String,
+    /// What its files call it, each name with the first file that gives it.
+    names: BTreeMap<Name, (Origin, Taken)>,
     doses: Vec<Dose>,
     /// Pictures that state no value of their own.
     undosed: Vec<Undosed>,
@@ -492,6 +502,36 @@ struct Study {
     unread_report: bool,
     /// The device that wrote the first value found.
     device: Device,
+}
+
+impl Study {
+    fn take_name(&mut self, name: Name, origin: Origin, taken: Taken) {
+        if !name.is_empty() {
+            let origin = (origin, taken);
+            let first = self.names.entry(name).or_insert_with(|| origin.clone());
+            *first = origin.min(first.clone());
+        }
+    }
+
+    /// What the exam is called, and whether its pictures are described as
+    /// different things. Radiographs decide; without one that has a name, the
+    /// other pictures; then the dose reports.
+    fn name(&self) -> (Name, bool) {
+        let best = self.names.values().map(|(origin, _)| *origin).min();
+        let mut said: Vec<(&(Origin, Taken), &Name)> = self
+            .names
+            .iter()
+            .filter(|(_, (origin, _))| Some(*origin) == best)
+            .map(|(name, first)| (first, name))
+            .collect();
+        said.sort();
+        names::of_exam(
+            &said
+                .into_iter()
+                .map(|(_, name)| name.clone())
+                .collect::<Vec<_>>(),
+        )
+    }
 }
 
 /// What tells one X-ray device from another: manufacturer, model, station and
@@ -507,8 +547,7 @@ const DEVICE_TAGS: [dicom_core::Tag; 4] = [
 
 /// One image's dose-area product, with what tells its exposure from others.
 struct Dose {
-    /// When it was taken: date, time and instance number. Images that say
-    /// nothing keep the order in which they were found.
+    /// When it was taken: date, time and instance number.
     taken: (String, String, u64),
     /// Acquisition date and time; empty if the image has no acquisition time.
     acquired: String,
@@ -564,8 +603,8 @@ impl Dose {
 
 /// The images of a study's exposures, first taken first, each exposure once.
 fn exposures(mut doses: Vec<Dose>) -> Vec<Dose> {
-    // Stable: images that tie keep the order in which they were found.
-    doses.sort_by(|a, b| a.taken.cmp(&b.taken));
+    // Images of the same moment go by their identifier, never by file name.
+    doses.sort_by(|a, b| (&a.taken, &a.instance, &a.raw).cmp(&(&b.taken, &b.instance, &b.raw)));
     let mut seen = HashSet::new();
     doses
         .into_iter()
@@ -648,8 +687,11 @@ fn silent_shots(doses: &[Dose], others: &[Undosed]) -> usize {
         .filter(|picture| !(picture.copy && radiographs))
         .collect();
     // Those with an irradiation id first, so that a twin without one finds them
-    // in whatever order the files were read.
-    pictures.sort_by_key(|picture| picture.event.is_empty());
+    // in whatever order the files were read; the rest by their identifiers.
+    pictures.sort_by_key(|picture| {
+        let id = (&picture.acquired, &picture.instance);
+        (picture.event.is_empty(), &picture.event, id)
+    });
     let mut count = 0;
     for picture in pictures {
         let Undosed {
@@ -770,7 +812,8 @@ pub fn scan(
             continue;
         }
         let (age, other_ages) = exam_age(&study.said);
-        if study.exam_type.is_empty() {
+        let (name, mixed_names) = study.name();
+        if name.is_empty() {
             report.studies_without_type += 1;
         }
         let silent = silent_shots(&study.doses, &study.undosed);
@@ -784,8 +827,18 @@ pub fn scan(
             date,
             age,
             contradictory: other_dates || other_ages,
+            name,
+            mixed_names,
         });
     }
+    // By date; the exams of one day in the order in which they began, then by
+    // what made them one exam. No file name decides anything.
+    judged.sort_by(|a, b| {
+        let order = |exam: &Judged| (exam.date.clone(), began(&exam.study.said));
+        order(a)
+            .cmp(&order(b))
+            .then_with(|| a.study.key.cmp(&b.study.key))
+    });
     let units = decide_units(&judged);
     let mut records = Vec::with_capacity(judged.len());
     for (judged, decided) in judged.into_iter().zip(units) {
@@ -797,6 +850,8 @@ pub fn scan(
             date,
             age,
             contradictory,
+            name,
+            mixed_names,
         } = judged;
         let Decided {
             unit: auto_unit,
@@ -841,7 +896,7 @@ pub fn scan(
         records.push(StudyRecord {
             date: domain::format_date(&date),
             age,
-            exam_type: study.exam_type,
+            exam_type: name.write(false),
             sort_date: date,
             daps_dgycm2,
             daps_gym2,
@@ -857,10 +912,9 @@ pub fn scan(
             shots,
             images_taken,
             contradictory,
+            mixed_names,
         });
     }
-    // Stable: studies from the same day keep the order in which they were found.
-    records.sort_by(|a, b| a.sort_date.cmp(&b.sort_date));
     report.shared_shots = same_shots(&records.iter().collect::<Vec<_>>())
         .iter()
         .map(Vec::len)
@@ -960,6 +1014,8 @@ struct Judged {
     date: String,
     age: Option<AgeGroup>,
     contradictory: bool,
+    name: Name,
+    mixed_names: bool,
 }
 
 /// How automatic mode reads one study.
@@ -1075,7 +1131,7 @@ struct Found {
 }
 
 /// What makes files one exam.
-#[derive(PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Key {
     /// `StudyInstanceUID`.
     Study(String),
@@ -1092,7 +1148,7 @@ struct ReportFile {
     written: (String, String, String),
     said: Said,
     /// What its protocol or descriptions call the exam.
-    exam_type: String,
+    name: Name,
     doses: Vec<ReportDose>,
     unread: bool,
     path: PathBuf,
@@ -1113,12 +1169,15 @@ fn add_report(path: &Path, header: &DicomHeader, dose_report: DoseReport, found:
         Some(age) => domain::parse_age(age),
         None => domain::years_between(&dose_report.birth_date, &date),
     };
-    // A report's series is the report itself, so it does not name the exam.
+    // A report's series is the report itself: its protocol says what was done.
     let protocol = Some(dose_report.protocol.as_str()).filter(|name| !name.is_empty());
-    let described = DESCRIPTION_TAGS
-        .iter()
-        .filter(|tag| **tag != tags::SERIES_DESCRIPTION)
-        .map(|tag| header.value(*tag));
+    let texts = DESCRIPTION_TAGS.map(|tag| {
+        if tag == tags::SERIES_DESCRIPTION {
+            protocol
+        } else {
+            header.value(tag)
+        }
+    });
     let written = (
         text(tags::CONTENT_DATE),
         text(tags::CONTENT_TIME),
@@ -1132,7 +1191,7 @@ fn add_report(path: &Path, header: &DicomHeader, dose_report: DoseReport, found:
             taken: (written.0.clone(), written.1.clone(), 0, written.2.clone()),
         },
         written,
-        exam_type: domain::build_exam_type("", std::iter::once(protocol).chain(described), path),
+        name: names::of_file(&texts),
         doses: dose_report.doses,
         unread: dose_report.unread,
         path: path.to_path_buf(),
@@ -1144,7 +1203,18 @@ fn add_report(path: &Path, header: &DicomHeader, dose_report: DoseReport, found:
 /// to be another kind of procedure.
 fn attach_reports(found: &mut Found, report: &mut ScanReport) {
     for (uid, mut files) in std::mem::take(&mut found.reports) {
-        files.sort_by(|a, b| a.written.cmp(&b.written));
+        // Reports that do not say when they were written go by what they state.
+        files.sort_by(|a, b| {
+            let stated = |file: &ReportFile| {
+                let doses = file.doses.iter();
+                doses
+                    .map(|dose| (dose.started.clone(), dose.value.to_bits()))
+                    .collect::<Vec<_>>()
+            };
+            a.written
+                .cmp(&b.written)
+                .then_with(|| stated(a).cmp(&stated(b)))
+        });
         let index = match found.by_key.get(&Key::Study(uid.clone())) {
             Some(&index) => index,
             None if found.other_procedures.contains(&uid) => {
@@ -1153,6 +1223,7 @@ fn attach_reports(found: &mut Found, report: &mut ScanReport) {
             }
             None => {
                 found.studies.push(Study {
+                    key: Some(Key::Study(uid)),
                     report_only: true,
                     ..Study::default()
                 });
@@ -1161,11 +1232,8 @@ fn attach_reports(found: &mut Found, report: &mut ScanReport) {
         };
         let study = &mut found.studies[index];
         for file in files {
+            study.take_name(file.name, Origin::Report, file.said.taken.clone());
             study.said.push(file.said);
-            // A report names the exam only if no image was saved.
-            if study.report_only && study.exam_type.is_empty() {
-                study.exam_type = file.exam_type;
-            }
             if file.unread {
                 study.unread_report = true;
                 report.unread_reports += 1;
@@ -1189,6 +1257,18 @@ fn taken(header: &DicomHeader) -> (String, String, u64, String) {
         number.and_then(|n| n.parse().ok()).unwrap_or(0),
         text(&[tags::SOP_INSTANCE_UID]),
     )
+}
+
+/// When an exam began: the earliest date and time that its files give. A file
+/// that names no time counts as the latest.
+fn began(said: &[Said]) -> (bool, String, String) {
+    said.iter()
+        .map(|file| {
+            let (date, time, ..) = &file.taken;
+            (time.is_empty(), date.clone(), time.clone())
+        })
+        .min()
+        .unwrap_or((true, String::new(), String::new()))
 }
 
 /// The value most of the items have; of equally common ones, the one whose
@@ -1315,19 +1395,23 @@ fn add_file(path: &Path, header: &DicomHeader, found: &mut Found, report: &mut S
         }
     };
 
-    let index = *found.by_key.entry(key).or_insert_with(|| {
-        found.studies.push(Study::default());
+    let index = *found.by_key.entry(key.clone()).or_insert_with(|| {
+        found.studies.push(Study {
+            key: Some(key),
+            ..Study::default()
+        });
         found.studies.len() - 1
     });
     let study = &mut found.studies[index];
     let class = header.value(tags::SOP_CLASS_UID).unwrap_or("");
     let copy = not_a_radiograph(class);
+    let origin = if copy {
+        Origin::Picture
+    } else {
+        Origin::Radiograph
+    };
     study.said.push(Said {
-        origin: if copy {
-            Origin::Picture
-        } else {
-            Origin::Radiograph
-        },
+        origin,
         date: date.to_string(),
         age: header
             .value(tags::PATIENT_AGE)
@@ -1335,13 +1419,10 @@ fn add_file(path: &Path, header: &DicomHeader, found: &mut Found, report: &mut S
             .map(AgeGroup::from_age),
         taken: taken(header),
     });
-
-    if study.exam_type.is_empty() {
-        study.exam_type = domain::build_exam_type(
-            class,
-            DESCRIPTION_TAGS.iter().map(|t| header.value(*t)),
-            path,
-        );
+    // A report's title is not the name of an exam, with a modality or without.
+    if !dose_report::is_structured_report(header) {
+        let texts = DESCRIPTION_TAGS.map(|tag| header.value(tag));
+        study.take_name(names::of_file(&texts), origin, taken(header));
     }
 
     // Text that is not a number has nothing to export.
