@@ -598,10 +598,10 @@ impl ExcelLang {
     pub fn note_suspicious_doses(self, n: usize) -> String {
         match self.0 {
             Lang::It => format!(
-                "Celle di dose implausibili in questa unità, evidenziate in giallo e da controllare: {n}."
+                "Celle di dose implausibili in questa unità, evidenziate in giallo e da controllare: {n}. Una somma delle dosi le include."
             ),
             Lang::En => format!(
-                "Dose cells implausible in this unit, highlighted in yellow and to be checked: {n}."
+                "Dose cells implausible in this unit, highlighted in yellow and to be checked: {n}. A sum of the doses includes them."
             ),
         }
     }

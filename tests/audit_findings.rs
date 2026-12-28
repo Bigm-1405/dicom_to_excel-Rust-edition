@@ -2236,6 +2236,113 @@ fn dr4_what_counts_as_an_x_ray_exam() {
 }
 // <<< DR-4
 
+// >>> DR-5
+#[test]
+fn dr5_doses_are_numbers() {
+    use calamine::{Data, Reader, Xlsx, open_workbook};
+    // The first exam has three values, the second has one.
+    let archive = Folder::new();
+    let doses = [
+        ("1.7.1", "1.23456"),
+        ("1.7.1", "0.25"),
+        ("1.7.1", "nan"),
+        ("1.7.2", "3"),
+    ];
+    for (n, (study_uid, dose)) in doses.into_iter().enumerate() {
+        let (name, time, date) = (
+            &format!("IM{n}"),
+            &format!("10150{n}"),
+            &format!("2023011{}", &study_uid[4..]),
+        );
+        archive.image(
+            &format!("in/{name}"),
+            Image {
+                study_uid,
+                date,
+                time,
+                dose,
+                sop_instance: name,
+                ..Image::default()
+            },
+        );
+    }
+    let target = archive.path("out.xlsx");
+    assert!(run(&archive.path("in"), &target).status.success());
+    let mut book: Xlsx<_> = open_workbook(&target).unwrap();
+    let sheet = book.worksheet_range_at(0).unwrap().unwrap();
+    let rows: Vec<&[Data]> = sheet.rows().skip(2).map(|row| &row[6..]).collect();
+    // What SUM gives in Excel. The cells hold the full values, not the three digits that they show.
+    let sum = rows[0].iter().fold(0.0, |sum, cell| {
+        if let Data::Float(dose) = cell {
+            sum + dose
+        } else {
+            sum
+        }
+    });
+    assert!(
+        (sum - 1.48456e-5).abs() < 1e-12,
+        "the sum of the doses is {sum:e}: {:?}",
+        rows[0]
+    );
+    // A value that is no number stays visible as text. A cell without a dose stays empty: 0 would be a dose.
+    assert_eq!(rows[0][2], Data::String("nan Gy.m2".into()));
+    assert_eq!(rows[1][1..], [Data::Empty, Data::Empty]);
+    // The cells still show the unit: it is in their number format.
+    let mut book = zip::ZipArchive::new(std::fs::File::open(&target).unwrap()).unwrap();
+    let mut styles = String::new();
+    std::io::Read::read_to_string(&mut book.by_name("xl/styles.xml").unwrap(), &mut styles)
+        .unwrap();
+    assert!(styles.contains("Gy.m2"), "the doses do not show their unit");
+}
+
+#[test]
+fn dr5_dates_are_dates() {
+    use calamine::{Data, Reader, Xlsx, open_workbook};
+    let archive = Folder::new();
+    // The last three are no dates, or none that Excel can hold. They must not vanish.
+    for (n, date) in ["20230115", "2024.02.10", "20230230", "18991231", "UNKNOWN"]
+        .iter()
+        .enumerate()
+    {
+        archive.image(
+            &format!("in/{n}/IM1"),
+            Image {
+                study_uid: &format!("1.7.{n}"),
+                date,
+                ..Image::default()
+            },
+        );
+    }
+    let target = archive.path("out.xlsx");
+    let output = run(&archive.path("in"), &target);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut book: Xlsx<_> = open_workbook(&target).unwrap();
+    let sheet = book.sheet_names()[0].clone();
+    let range = book.worksheet_range(&sheet).unwrap();
+    let mut shown: Vec<String> = range
+        .rows()
+        .skip(2)
+        .map(|row| match &row[0] {
+            Data::DateTime(day) => format!("date {:?}", day.to_ymd_hms_milli()),
+            other => format!("text {other}"),
+        })
+        .collect();
+    shown.sort();
+    let right = [
+        "date (2023, 1, 15, 0, 0, 0, 0)",
+        "date (2024, 2, 10, 0, 0, 0, 0)",
+        "text 30/02/2023",
+        "text 31/12/1899",
+        "text UNKNOWN",
+    ];
+    assert_eq!(shown, right);
+}
+// <<< DR-5
+
 // >>> DR-10
 #[test]
 fn dr10_one_kind_of_exam_has_one_name() {

@@ -38,7 +38,7 @@ const MAX_MODALITIES: usize = 20;
 const MAX_MODALITY_NAME: usize = 16;
 
 /// One exam: one row of the archive sheet.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StudyRecord {
     /// Raw `StudyDate`, used for ordering and for the year and month.
     pub sort_date: String,
@@ -150,10 +150,13 @@ impl AutoUnits {
 }
 
 /// One dose-area product of a study, as the workbook lists it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Dap {
     /// In Gy·m², with the unit.
     pub cell: String,
+    /// The number itself, in full; `None` where the text holds none that a
+    /// spreadsheet can add up.
+    pub value: Option<f64>,
     /// It can hardly be right, so it is highlighted for checking.
     pub suspicious: bool,
     /// It is an image's value read in a unit that is not certain, so it is
@@ -1073,6 +1076,7 @@ fn list(
     // A report names its unit, so nothing about it is doubtful.
     let of_report = |r: usize, from_report| Dap {
         cell: domain::format_gym2(reported[r].value),
+        value: Some(reported[r].value).filter(|value| value.is_finite()),
         suspicious: domain::report_dose_is_suspicious(reported[r].value),
         doubtful: false,
         from_report,
@@ -1083,6 +1087,9 @@ fn list(
         .map(|source| match source {
             Source::Image(i) => Dap {
                 cell: domain::format_dose(&images[i].raw, units[i]),
+                value: domain::parse_dose(&images[i].raw)
+                    .map(|value| units[i].in_gym2(value))
+                    .filter(|value| value.is_finite()),
                 suspicious: domain::dose_is_suspicious(&images[i].raw, units[i]),
                 doubtful: doubtful[i],
                 from_report: false,

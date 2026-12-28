@@ -38,6 +38,12 @@ const AMBER: Color = Color::RGB(0xFFE699);
 /// A4 page, for people who print the sheet.
 const NOTES_WIDTH: u32 = 90;
 
+/// Doses are numbers, so that they can be added up; the unit is in their format.
+const DOSE_FORMAT: &str = "0.00E+00\" Gy.m2\"";
+
+/// Dates are real dates, so that they sort and filter by year.
+const DATE_FORMAT: &str = "dd/mm/yyyy";
+
 /// Excel's limit for the height of a row, in points.
 const MAX_ROW_HEIGHT: u32 = 409;
 
@@ -203,6 +209,9 @@ pub fn build_workbook(
         .set_align(FormatAlign::Center)
         .set_text_wrap();
     let flagged = wrapped.clone().set_background_color(AMBER);
+    let day = left.clone().set_num_format(DATE_FORMAT);
+    let dose = wrapped.clone().set_num_format(DOSE_FORMAT);
+    let flagged_dose = flagged.clone().set_num_format(DOSE_FORMAT);
     let mut suspicious = 0;
     // Studies that have more values than there are columns for.
     let mut cut_short = 0;
@@ -211,7 +220,16 @@ pub fn build_workbook(
 
     for (index, record) in records.iter().enumerate() {
         let row = index as u32 + 2;
-        write_text(sheet, row, COL_DATE, &record.date, &left)?;
+        // What no calendar has, or Excel cannot hold, stays as it is written.
+        match domain::real_date(&record.sort_date)
+            .as_deref()
+            .and_then(excel_date)
+        {
+            Some(when) => {
+                sheet.write_datetime_with_format(row, COL_DATE, &when, &day)?;
+            }
+            None => write_text(sheet, row, COL_DATE, &record.date, &left)?,
+        }
         let exam_type = domain::exam_type_for(&record.exam_type, lang);
         write_text(sheet, row, COL_TYPE, &exam_type, &left)?;
         let marked = record.age.map(|group| group.column() as u16);
@@ -233,8 +251,16 @@ pub fn build_workbook(
             }
             suspicious += usize::from(dap.is_some_and(|dap| dap.suspicious));
             let highlighted = dap.is_some_and(|dap| dap.suspicious || dap.doubtful);
-            let format = if highlighted { &flagged } else { &wrapped };
-            write_text(sheet, row, col, dap.map_or("", |dap| &dap.cell), format)?;
+            match dap.and_then(|dap| dap.value) {
+                Some(value) => {
+                    let format = if highlighted { &flagged_dose } else { &dose };
+                    sheet.write_number_with_format(row, col, value, format)?;
+                }
+                None => {
+                    let format = if highlighted { &flagged } else { &wrapped };
+                    write_text(sheet, row, col, dap.map_or("", |dap| &dap.cell), format)?;
+                }
+            }
         }
         sheet.set_row_height(row, 15)?;
     }
@@ -665,7 +691,7 @@ fn write_day_block(
     sheet.set_row_height(top + 1, 30)?;
 
     let label = base_format(9).set_align(FormatAlign::Left);
-    let date = label.clone().set_num_format("dd/mm/yyyy");
+    let date = label.clone().set_num_format(DATE_FORMAT);
     let value = base_format(9).set_align(FormatAlign::Center);
     let blanks = table.rows.len() * table.periods.len() <= MAX_TABLE_WITH_BLANKS;
     let mut row = top + 2;

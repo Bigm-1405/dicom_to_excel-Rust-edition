@@ -38,7 +38,8 @@ fn workbook(path: &Path) -> Vec<(String, Vec<Vec<String>>)> {
     let mut book: Xlsx<_> = open_workbook(path).expect("open the workbook");
     book.sheet_names()
         .into_iter()
-        .map(|name| {
+        .enumerate()
+        .map(|(sheet, name)| {
             let rows = book
                 .worksheet_range(&name)
                 .expect("read the sheet")
@@ -47,6 +48,13 @@ fn workbook(path: &Path) -> Vec<(String, Vec<Vec<String>>)> {
                     row.iter()
                         .map(|cell| match cell {
                             Data::Empty => String::new(),
+                            Data::Float(dose) if sheet == 0 => {
+                                dicom_to_excel::domain::format_gym2(*dose)
+                            }
+                            Data::DateTime(day) if sheet == 0 => {
+                                let (year, month, day, ..) = day.to_ymd_hms_milli();
+                                format!("{day:02}/{month:02}/{year}")
+                            }
                             other => other.to_string(),
                         })
                         .collect()

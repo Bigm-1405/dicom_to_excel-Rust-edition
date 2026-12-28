@@ -93,6 +93,14 @@ fn first_note(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// A dose as its cell shows it.
+fn shown(cell: &calamine::Data) -> String {
+    match cell {
+        calamine::Data::Float(dose) => dicom_to_excel::domain::format_gym2(*dose),
+        other => other.to_string(),
+    }
+}
+
 #[test]
 fn a_filtered_export_from_the_window_says_so() {
     let (_dir, mut window, target) = scanned(Lang::En, Lang::En);
@@ -202,7 +210,7 @@ fn the_dap_unit_selector_changes_what_is_exported() {
         range
             .rows()
             .skip(2)
-            .map(|row| row[6].to_string())
+            .map(|row| shown(&row[6]))
             .collect::<Vec<_>>()
     };
     assert_eq!(doses(&target), ["1.50e+00 Gy.m2", "5.00e-01 Gy.m2", ""]);
@@ -245,7 +253,7 @@ fn the_dap_value_field_limits_what_is_exported() {
         let name = book.sheet_names()[0].clone();
         let range = book.worksheet_range(&name).unwrap();
         let row = range.rows().nth(2).unwrap();
-        row[6..].iter().map(ToString::to_string).collect::<Vec<_>>()
+        row[6..].iter().map(shown).collect::<Vec<_>>()
     };
     let gy = |n: u32| format!("{n}.00e-05 Gy.m2");
     let export = |window: &mut Window| {
