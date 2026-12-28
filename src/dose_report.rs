@@ -480,6 +480,10 @@ fn gives_a_figure(text: &str) -> bool {
 /// A `DT` value, without its time zone.
 pub(crate) fn moment(value: &str) -> Option<Moment> {
     let local = value.split(['+', '-']).next()?;
+    // Longer than `YYYYMMDDHHMMSS.FFFFFF` is no date and time.
+    if local.len() > 21 {
+        return None;
+    }
     let date = local.get(..8)?;
     date.bytes()
         .all(|b| b.is_ascii_digit())
@@ -552,7 +556,11 @@ impl Collector {
             }
             _ => return,
         };
-        let text = text.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+        let full = text.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+        // A damaged or hostile text of millions of characters is not read whole;
+        // if it speaks of a dose-area product, what it says is lost.
+        let text = cut(full, MAX_REPORT_TEXT);
+        self.report.unread |= text.len() < full.len() && names_a_dap(text);
         self.any_value = true;
         let may_state_a_dose =
             || text.to_ascii_lowercase().contains("dose") || FIGURE.is_match(text);

@@ -15,6 +15,7 @@ use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
 use dicom_object::InMemDicomObject;
 use dicom_to_excel::domain::{AgeGroup, DapChoice, DapUnit};
 use dicom_to_excel::i18n::{Lang, UiLang};
+use dicom_to_excel::scan::ScanResult;
 
 /// Run the program on `source`, writing `target`; nothing is asked.
 fn run(source: &Path, target: &Path) -> Output {
@@ -1741,6 +1742,66 @@ fn f40_a_report_that_is_cut_short_is_always_mentioned() {
     );
 }
 // <<< F-40
+
+// >>> F-41
+/// How much text the program keeps to name an exam and to recognise its shots, in bytes.
+fn kept(result: &ScanResult) -> usize {
+    let record = &result.records[0];
+    record.exam_type.len() + record.shots.iter().map(String::len).sum::<usize>()
+}
+
+#[test]
+fn f41_a_long_start_time_is_not_copied_for_every_dose() {
+    // One irradiation with 200 doses. Its start time goes on for 60,000 more digits.
+    let mut content = vec![started(&format!("20230115{}", "1".repeat(60_000)))];
+    content.extend((0..200).map(|n| number(DAP, &format!("1.{n:03}e-05"), "Gy.m2")));
+    let exam = Folder::new();
+    exam.sr("SR", XRAY_DOSE_SR, STUDY, vec![container(EVENT, content)]);
+    let (size, result) = (exam.path("SR").metadata().unwrap().len(), exam.scan());
+    assert_eq!(
+        doses(&result.records[0]).len(),
+        200,
+        "the doses are read all the same"
+    );
+    assert!(
+        kept(&result) < 100_000,
+        "a file of {size} bytes, {} bytes kept",
+        kept(&result)
+    );
+}
+
+#[test]
+fn f41_long_texts_of_an_image_are_not_kept() {
+    // Fifty images of one exam. The first has a name and a maker of 60,000 letters.
+    let long = "A".repeat(60_000);
+    let exam = Folder::new();
+    exam.image(
+        "IM01",
+        Image {
+            description: &long,
+            device: [&long, "", "", ""],
+            time: "101501",
+            ..Image::default()
+        },
+    );
+    for n in 2..=50 {
+        exam.image(
+            &format!("IM{n:02}"),
+            Image {
+                time: &format!("1015{n:02}"),
+                ..Image::default()
+            },
+        );
+    }
+    let result = exam.scan();
+    assert_eq!(
+        doses(&result.records[0]).len(),
+        50,
+        "the doses are read all the same"
+    );
+    assert!(kept(&result) < 100_000, "{} bytes kept", kept(&result));
+}
+// <<< F-41
 
 // >>> F-42
 #[test]
