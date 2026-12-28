@@ -262,6 +262,16 @@ pub fn build_workbook(
             .collect()
     };
     let no_dose = picked(|r| r.no_dose);
+    // Some values are there, but not one for every image. An exam without any
+    // value, or with one that cannot be read, is named for that instead.
+    let partial: Vec<String> = records
+        .iter()
+        .filter(|r| {
+            let values = r.daps_for(choice).len();
+            !r.no_dose && !r.unreadable_dose && (1..r.images_taken).contains(&values)
+        })
+        .map(|r| describe(r))
+        .collect();
     let contradictory = picked(|r| r.contradictory);
     let mixed = picked(|r| r.mixed_names);
     let indistinct = picked(|r| r.indistinct_doses);
@@ -308,6 +318,10 @@ pub fn build_workbook(
             }),
         )
         .chain((!no_dose.is_empty()).then(|| lang.note_no_dose(no_dose.len(), &listed(&no_dose))))
+        .chain(
+            (!partial.is_empty())
+                .then(|| lang.note_missing_doses(partial.len(), &listed(&partial))),
+        )
         .chain((!nested.is_empty()).then(|| lang.note_nested_dose(nested.len(), &listed(&nested))))
         .chain(
             (!uncounted.is_empty())

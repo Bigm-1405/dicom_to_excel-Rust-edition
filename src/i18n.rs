@@ -426,6 +426,18 @@ impl ExcelLang {
         }
     }
 
+    /// `named` tells which exams they are.
+    pub fn note_missing_doses(self, studies: usize, named: &str) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: esami con meno valori DAP delle immagini acquisite, perché manca il valore di qualche immagine, da controllare sulla console: {studies} ({named})."
+            ),
+            Lang::En => format!(
+                "ATTENTION: exams with fewer DAP values than images taken, because the value of some image is missing, to be checked on the console: {studies} ({named})."
+            ),
+        }
+    }
+
     pub fn note_nested_dose(self, studies: usize, named: &str) -> String {
         match self.0 {
             Lang::It => format!(

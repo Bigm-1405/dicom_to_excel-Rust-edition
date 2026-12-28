@@ -1734,6 +1734,36 @@ fn f42_the_kind_of_processing_does_not_name_an_exam() {
 }
 // <<< F-42
 
+// >>> F-23
+#[test]
+fn f23_an_exam_with_a_missing_value_is_named() {
+    let exam = Folder::new();
+    exam.image(
+        "IM1",
+        Image {
+            dose: "1.5",
+            time: "101500",
+            ..Image::default()
+        },
+    );
+    exam.image(
+        "IM2",
+        Image {
+            dose: "",
+            time: "101600",
+            ..Image::default()
+        },
+    );
+    let result = exam.scan();
+    let said = notes(&result).contains("15/01/2023");
+    assert!(
+        said,
+        "{}: one dose is missing and the notes do not name the exam",
+        rows(&result)[0]
+    );
+}
+// <<< F-23
+
 // >>> F-25
 #[test]
 fn f25_ages_in_days_and_weeks_count_as_years() {
@@ -2849,4 +2879,32 @@ fn f39_a_link_within_the_chosen_folder_is_no_loss() {
     let result = exam.scan();
     assert_eq!(result.records.len(), 1);
     assert_eq!(warnings(&result), "");
+}
+
+#[test]
+fn f23_an_exam_with_every_value_is_not_named_and_one_without_any_only_once() {
+    let exam = |second: &'static str, first: &'static str| {
+        let exam = Folder::new();
+        exam.image(
+            "IM1",
+            Image {
+                dose: first,
+                time: "101500",
+                ..Image::default()
+            },
+        );
+        exam.image(
+            "IM2",
+            Image {
+                dose: second,
+                time: "101600",
+                ..Image::default()
+            },
+        );
+        notes(&exam.scan())
+    };
+    assert!(!exam("2.5", "1.5").contains("fewer DAP values"));
+    let none = exam("", "");
+    assert!(none.contains("no recorded DAP") && !none.contains("fewer DAP values"));
+    assert!(exam("", "1.5").contains("fewer DAP values than images taken"));
 }
