@@ -2439,6 +2439,97 @@ fn dr2_a_year_that_is_not_there_stops_the_export() {
 }
 // <<< DR-2
 
+// >>> DR-3
+#[test]
+fn dr3_a_run_without_a_workbook_is_no_success() {
+    let archive = Folder::new();
+    archive.image(
+        "in/IM1",
+        Image {
+            date: "20230115",
+            ..Image::default()
+        },
+    );
+    std::fs::create_dir(archive.path("empty")).unwrap();
+    let mut wrong = Vec::new();
+    for (what, source, options) in [
+        ("an empty folder", "empty", &[][..]),
+        ("dates that leave nothing", "in", &["--from", "2024-01"]),
+        (
+            "a year and dates that leave nothing",
+            "in",
+            &["--year", "2023", "--to", "2022-12"],
+        ),
+    ] {
+        let target = archive.path("out.xlsx");
+        let output = run_with(&archive.path(source), &target, options);
+        if output.status.code() != Some(1) || target.exists() {
+            wrong.push(format!(
+                "{what}: {}, workbook written: {}",
+                output.status,
+                target.exists()
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn dr3_a_workbook_under_another_name_has_an_exit_code_of_its_own() {
+    use std::os::unix::{fs::PermissionsExt, process::CommandExt};
+    let archive = Folder::new();
+    archive.image("in/IM1", Image::default());
+    // Last month's file, locked. Being read-only stops ordinary users. Being a program that runs stops root as well.
+    let target = archive.path("out.xlsx");
+    assert!(
+        Command::new("cp")
+            .arg("/bin/sleep")
+            .arg(&target)
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let old = std::fs::read(&target).unwrap();
+    let mut running = Command::new(&target)
+        .arg0("sleep")
+        .arg("60")
+        .spawn()
+        .expect("start a program in the temporary folder");
+    let output = run(&archive.path("in"), &target);
+    running.kill().unwrap();
+    running.wait().unwrap();
+    assert!(
+        std::fs::read(&target).unwrap() == old,
+        "the locked file was changed"
+    );
+    // The exams are in a file with another name, and the console says which.
+    let names = std::fs::read_dir(archive.path(""))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    let others: Vec<String> = names.filter(|name| name.starts_with("out_")).collect();
+    let [other] = &others[..] else {
+        panic!("one new workbook expected, not {others:?}")
+    };
+    let (_, rows) = &read_back(std::fs::read(archive.path(other)).unwrap())[0];
+    assert!(
+        rows.iter()
+            .any(|row| row.iter().any(|cell| cell == "15/01/2023")),
+        "the exam is missing: {rows:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains(other),
+        "the console does not name the new file"
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(3),
+        "the file that was asked for still has its old content"
+    );
+}
+// <<< DR-3
+
 // >>> DR-4
 #[test]
 fn dr4_what_counts_as_an_x_ray_exam() {

@@ -702,7 +702,7 @@ fn nothing_is_written_without_studies() {
         },
     );
     let output = run_in(dir.path(), &[&"in"]);
-    assert_ok(&output);
+    assert_eq!(output.status.code(), Some(1));
     assert!(text(&output.stdout).contains("Nessuno studio DICOM valido trovato."));
     assert!(!dir.path().join("Archivio_Esami_RX.xlsx").exists());
 }
@@ -797,7 +797,7 @@ fn read_only_output_falls_back_to_another_name() {
     }
 
     let output = run_in(dir.path(), &[&"in", &"-o", &"out.xlsx", &"--ui-lang=en"]);
-    assert_ok(&output);
+    assert_eq!(output.status.code(), Some(3), "{}", text(&output.stderr));
     assert!(text(&output.stderr).contains("locked or open in another program"));
     assert!(text(&output.stdout).contains("Saved to an alternate path"));
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "open elsewhere");
@@ -831,7 +831,7 @@ fn a_workbook_open_in_excel_falls_back_to_another_name() {
         .unwrap();
 
     let output = run_in(dir.path(), &[&"in", &"-o", &"out.xlsx", &"--ui-lang=en"]);
-    assert_ok(&output);
+    assert_eq!(output.status.code(), Some(3), "{}", text(&output.stderr));
     assert!(text(&output.stderr).contains("locked or open in another program"));
     assert!(text(&output.stdout).contains("Saved to an alternate path"));
     drop(held);
@@ -1190,7 +1190,7 @@ fn from_and_to_limit_the_export_by_month_or_day() {
         &["--year", "2023", "--from", "2024-01"],
     ] {
         let output = export(flags);
-        assert_ok(&output);
+        assert_eq!(output.status.code(), Some(1), "{flags:?}");
         let out = text(&output.stdout);
         assert!(out.contains("No studies left"), "{out}");
         assert!(!target.exists(), "{flags:?}");
@@ -1482,7 +1482,7 @@ fn exam_types_can_be_chosen_by_name() {
 
     // Nothing left: said, and no empty workbook.
     let output = export(&["--year", "2024", "--exam", "RX TORACE PA"]);
-    assert_ok(&output);
+    assert_eq!(output.status.code(), Some(1));
     assert!(!target.exists());
 
     // A name that is not there stops the export, and lists those that are.

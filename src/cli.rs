@@ -36,6 +36,11 @@ macro_rules! complain {
 }
 
 pub const DEFAULT_OUTPUT: &str = "Archivio_Esami_RX.xlsx";
+
+/// The exit code when the workbook is there, but under another name, because
+/// the file asked for was locked. Otherwise: 0 written, 1 not written, 2 wrong
+/// arguments.
+const SAVED_UNDER_ANOTHER_NAME: u8 = 3;
 const PROGRESS_EVERY: u64 = 200;
 
 #[derive(Debug, Parser)]
@@ -644,7 +649,7 @@ pub fn run(cli: Cli) -> ExitCode {
     if result.records.is_empty() {
         say!("⚠️  {}", ui.no_studies());
         say!("    {}", ui.no_studies_tip());
-        return ExitCode::SUCCESS;
+        return ExitCode::FAILURE;
     }
 
     // Checked before the years are asked for.
@@ -687,7 +692,7 @@ pub fn run(cli: Cli) -> ExitCode {
     report_date_range(ui, records.len(), &selection);
     if records.is_empty() {
         say!("⚠️  {}", ui.cli_no_studies_after_filter());
-        return ExitCode::SUCCESS;
+        return ExitCode::FAILURE;
     }
 
     if let Some(limit) = values.limit() {
@@ -712,6 +717,8 @@ pub fn run(cli: Cli) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // A script must be able to tell that the file it asked for was not written.
+    let mut code = ExitCode::SUCCESS;
     match save_workbook(&bytes, &cli.output) {
         Ok(SaveOutcome::Saved(path)) => {
             say!("✅  {}", ui.saved(&shown(&path), records.len()));
@@ -724,6 +731,7 @@ pub fn run(cli: Cli) -> ExitCode {
             let cause = printable(&cause);
             complain!("❌  {}", ui.locked(&shown(&requested), &cause));
             say!("✅  {}", ui.saved_alternate(&shown(&actual), records.len()));
+            code = ExitCode::from(SAVED_UNDER_ANOTHER_NAME);
         }
         Err(error) => {
             complain!("❌  {}", save_error_message(ui, error));
@@ -731,7 +739,7 @@ pub fn run(cli: Cli) -> ExitCode {
         }
     }
     print_summary(ui, excel, &records, period);
-    ExitCode::SUCCESS
+    code
 }
 
 #[cfg(test)]
