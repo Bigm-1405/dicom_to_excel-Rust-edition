@@ -2310,6 +2310,36 @@ fn f43_without_an_age_the_date_of_birth_gives_the_age_group() {
 }
 // <<< F-43
 
+// >>> F-32
+#[test]
+fn f32_a_date_cannot_control_the_terminal() {
+    let archive = Folder::new();
+    archive.image(
+        "in/IM1",
+        Image {
+            date: "\u{1b}[2J",
+            ..Image::default()
+        },
+    ); // "Clear the screen".
+    let output = Command::new(env!("CARGO_BIN_EXE_dicom_to_excel"))
+        .args([
+            archive.path("in").as_os_str(),
+            "-o".as_ref(),
+            archive.path("out.xlsx").as_os_str(),
+        ])
+        .args(["--ui-lang", "en", "--year", "1999"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let said = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+    let raw: Vec<&str> = said
+        .lines()
+        .filter(|line| line.contains('\u{1b}'))
+        .collect();
+    assert!(raw.is_empty(), "sent to the terminal as is: {raw:?}");
+}
+// <<< F-32
+
 // >>> F-33
 #[test]
 fn f33_a_folder_index_is_not_an_exam_without_a_date() {
@@ -3518,4 +3548,24 @@ fn f24_a_report_value_of_unknown_vr_is_read() {
         vec![container(EVENT, vec![began, dose])],
     );
     assert_eq!(doses(&exam.scan().records[0]), ["1.50e-05 (report)"]);
+}
+
+/// What was asked for is repeated without its control codes too.
+#[test]
+fn f32_arguments_are_repeated_without_control_codes() {
+    let archive = Folder::new();
+    archive.image("in/IM1", Image::default());
+    let source = archive.path("in");
+    let target = archive.path("out.xlsx");
+    let clear = "\u{1b}[2J";
+    for (source, target, options) in [
+        (&source, &target, &["--year", clear][..]),
+        (&source, &target, &["--from", clear]),
+        (&archive.path(clear), &target, &[]),
+        (&source, &archive.path(&format!("{clear}/out.xlsx")), &[]),
+    ] {
+        let output = run_with(source, target, options);
+        let said = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+        assert!(!said.contains('\u{1b}'), "{options:?}: {said:?}");
+    }
 }

@@ -276,7 +276,7 @@ fn prompt_years(
         }
         say!(
             "  ⚠️  {}",
-            ui.cli_years_not_found(&invalid.join(", "), &names.join(", "))
+            ui.cli_years_not_found(&printable(&invalid.join(", ")), &names.join(", "))
         );
     }
 }
@@ -314,7 +314,11 @@ fn choose_records<'a>(
     requested: Option<&str>,
     ranged: bool,
 ) -> io::Result<Option<Vec<&'a StudyRecord>>> {
-    let available = years(records);
+    // A year is text from a file, and the terminal obeys control codes in it.
+    let available: Vec<(String, usize)> = years(records)
+        .into_iter()
+        .map(|(year, count)| (printable(&year), count))
+        .collect();
     let all = || -> Vec<&StudyRecord> { records.iter().collect() };
 
     if let Some(requested) = requested {
@@ -329,7 +333,7 @@ fn choose_records<'a>(
         if !invalid.is_empty() {
             complain!(
                 "⚠️  {}",
-                ui.cli_years_not_found(&invalid.join(", "), &names.join(", "))
+                ui.cli_years_not_found(&printable(&invalid.join(", ")), &names.join(", "))
             );
         }
         if valid.is_empty() {
@@ -545,11 +549,16 @@ fn print_summary(ui: UiLang, excel: ExcelLang, records: &[&StudyRecord], period:
 
 fn save_error_message(ui: UiLang, error: SaveError) -> String {
     match error {
-        SaveError::IsDicom(path) => ui.refuse_dicom_overwrite(&path.to_string_lossy()),
-        SaveError::IsDirectory(path) => ui.output_is_folder(&path.to_string_lossy()),
-        SaveError::NotAFile(path) => ui.output_not_a_file(&path.to_string_lossy()),
-        SaveError::Io(e) => ui.error(&e.to_string()),
+        SaveError::IsDicom(path) => ui.refuse_dicom_overwrite(&shown(&path)),
+        SaveError::IsDirectory(path) => ui.output_is_folder(&shown(&path)),
+        SaveError::NotAFile(path) => ui.output_not_a_file(&shown(&path)),
+        SaveError::Io(e) => ui.error(&printable(&e.to_string())),
     }
+}
+
+/// A path as it is safe to print.
+fn shown(path: &Path) -> String {
+    printable(&path.to_string_lossy())
 }
 
 /// Run the command line interface.
@@ -572,12 +581,12 @@ pub fn run(cli: Cli) -> ExitCode {
         }
         Ok(range) => range,
         Err(text) => {
-            complain!("❌  {}", ui.cli_bad_date(text));
+            complain!("❌  {}", ui.cli_bad_date(&printable(text)));
             return ExitCode::from(2);
         }
     };
     if !folder.is_dir() {
-        complain!("❌  {}", ui.not_a_folder(&folder.to_string_lossy()));
+        complain!("❌  {}", ui.not_a_folder(&shown(&folder)));
         return ExitCode::FAILURE;
     }
     let cancel = AtomicBool::new(false);
@@ -593,7 +602,7 @@ pub fn run(cli: Cli) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    say!("🔍  {}", ui.scanning_path(&folder.to_string_lossy()));
+    say!("🔍  {}", ui.scanning_path(&shown(&folder)));
     let result = scan(&folder, &cancel, &mut |p| {
         if p.done % PROGRESS_EVERY == 0 {
             say!("{}", ui.cli_progress(p.done, p.studies, p.skipped));
@@ -695,18 +704,16 @@ pub fn run(cli: Cli) -> ExitCode {
     };
     match save_workbook(&bytes, &cli.output) {
         Ok(SaveOutcome::Saved(path)) => {
-            say!("✅  {}", ui.saved(&path.to_string_lossy(), records.len()));
+            say!("✅  {}", ui.saved(&shown(&path), records.len()));
         }
         Ok(SaveOutcome::SavedElsewhere {
             requested,
             actual,
             cause,
         }) => {
-            complain!("❌  {}", ui.locked(&requested.to_string_lossy(), &cause));
-            say!(
-                "✅  {}",
-                ui.saved_alternate(&actual.to_string_lossy(), records.len())
-            );
+            let cause = printable(&cause);
+            complain!("❌  {}", ui.locked(&shown(&requested), &cause));
+            say!("✅  {}", ui.saved_alternate(&shown(&actual), records.len()));
         }
         Err(error) => {
             complain!("❌  {}", save_error_message(ui, error));
