@@ -117,7 +117,7 @@ pub fn build_workbook(
     // As many dose columns as the study that shows the most values needs.
     let dose_columns = records
         .iter()
-        .map(|record| values.shown(record.daps(record.unit_for(choice)).len()))
+        .map(|record| values.shown(record.daps_for(choice).len()))
         .max()
         .unwrap_or(0)
         .clamp(1, MAX_DOSE_COLUMNS);
@@ -189,7 +189,7 @@ pub fn build_workbook(
             let mark = if marked == Some(offset) { "X" } else { "" };
             write_text(sheet, row, COL_AGE + offset, mark, &center)?;
         }
-        let daps = record.daps(record.unit_for(choice));
+        let daps = record.daps_for(choice);
         let shown = values.shown(daps.len()).min(dose_columns);
         cut_short += usize::from(shown < daps.len());
         from_reports.add(&daps[..shown]);
@@ -228,7 +228,7 @@ pub fn build_workbook(
         (doubted > 0).then(|| lang.note_unit_doubt(doubted, confirmed, unit))
     });
     let guessed = match choice {
-        DapChoice::Auto => AutoUnits::of(records.iter().copied()).by_size,
+        DapChoice::Auto => records.iter().filter(|r| r.size_guessed).count(),
         _ => 0,
     };
     let uncertain: Vec<String> = records

@@ -1117,7 +1117,7 @@ impl App {
             records
                 .iter()
                 .filter(|r| {
-                    let daps = r.daps(r.unit_for(choice)).len();
+                    let daps = r.daps_for(choice).len();
                     values.shown(daps) < daps
                 })
                 .count()

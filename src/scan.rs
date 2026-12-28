@@ -48,21 +48,27 @@ pub struct StudyRecord {
     pub daps_dgycm2: Vec<Dap>,
     /// The same with the images' values read as Gy·m².
     pub daps_gym2: Vec<Dap>,
+    /// The same as automatic mode reads them: each image in the unit of its
+    /// device, which need not be one unit for the whole study.
+    pub daps_auto: Vec<Dap>,
     /// No value is listed, only an entrance dose is known.
     pub entrance_only: bool,
     /// No image was saved: only a dose report knows of this exam.
     pub report_only: bool,
     /// Its dose report holds a value that could not be read.
     pub unread_report: bool,
-    /// The unit in which the images agree with more of the study's own dose
-    /// report than in the other. `None` if it shows neither.
-    pub proven_unit: Option<DapUnit>,
-    /// The unit automatic mode reads the images' values in.
+    /// The units in which the images of one of its devices agree with more of
+    /// the study's own dose report than in the other unit.
+    pub proven_units: Vec<DapUnit>,
+    /// The unit automatic mode reads the images' values in; of devices that
+    /// write different ones, that of the first.
     pub auto_unit: DapUnit,
     /// Why that unit; `None` if no value would differ in the other.
     pub auto_basis: Option<UnitBasis>,
+    /// Some value is read as Gy·m² on the size of the numbers alone.
+    pub size_guessed: bool,
     /// Its dose report states doses and none of them is that of a saved image,
-    /// read in `auto_unit`.
+    /// read as automatic mode reads them.
     pub report_disagrees: bool,
     /// No value above zero, neither on an image nor in a report.
     pub no_dose: bool,
@@ -157,12 +163,20 @@ impl StudyRecord {
 
     /// Whether the dose report speaks against reading the images in `unit`.
     pub fn unit_doubted(&self, unit: DapUnit) -> bool {
-        self.proven_unit == Some(unit.other())
+        self.proven_units.contains(&unit.other())
     }
 
     /// The unit this study's images are read in.
     pub fn unit_for(&self, choice: DapChoice) -> DapUnit {
         choice.fixed().unwrap_or(self.auto_unit)
+    }
+
+    /// The values to list under the user's choice of unit.
+    pub fn daps_for(&self, choice: DapChoice) -> &[Dap] {
+        match choice.fixed() {
+            Some(unit) => self.daps(unit),
+            None => &self.daps_auto,
+        }
     }
 
     /// The values to list when the images' are read in `unit`.
@@ -249,6 +263,8 @@ pub struct ScanReport {
     pub report_disagrees: usize,
     /// Studies that automatic mode reads in a unit that is not certain.
     pub unit_uncertain_studies: usize,
+    /// Studies with a value read as Gy·m² on the size of the numbers alone.
+    pub size_guessed_studies: usize,
     pub elapsed: Duration,
 }
 
@@ -290,7 +306,7 @@ impl ScanReport {
     /// Studies read as Gy·m² on the size of their numbers alone.
     fn guessed(&self, choice: DapChoice) -> usize {
         match choice {
-            DapChoice::Auto => self.auto_units.by_size,
+            DapChoice::Auto => self.size_guessed_studies,
             _ => 0,
         }
     }
@@ -534,8 +550,6 @@ struct Study {
     unread_report: bool,
     /// The first of its dose reports, to name if their values are left out.
     report_file: Option<PathBuf>,
-    /// The device that wrote the first value found.
-    device: Device,
 }
 
 impl Study {
@@ -572,6 +586,14 @@ impl Study {
 /// serial number, as far as the images say. Never shown or exported.
 type Device = [String; 4];
 
+/// DICOM allows no longer names; a crafted file's must not be copied onto every
+/// dose at any length.
+const MAX_DEVICE_TEXT: usize = 64;
+
+/// No study comes from this many devices: a crafted one must not have its report
+/// matched once for each.
+const MAX_DEVICES: usize = 16;
+
 const DEVICE_TAGS: [dicom_core::Tag; 4] = [
     tags::MANUFACTURER,
     tags::MANUFACTURER_MODEL_NAME,
@@ -598,6 +620,8 @@ struct Dose {
     /// A screenshot, a picture made from several shots, or another file that is
     /// not a radiograph.
     copy: bool,
+    /// The device that wrote it.
+    device: Device,
 }
 
 /// A saved picture with no dose value of its own: it was taken all the same.
@@ -867,11 +891,11 @@ fn images_taken(with_value: usize, without: usize, report_only: usize, unrelated
     }
 }
 
-/// The images as matching needs them, their values read in `unit`.
-fn for_matching(images: &[Dose], unit: DapUnit) -> Vec<Pictured<'_>> {
+/// The images as matching needs them, each value read in the unit given with it.
+fn for_matching<'a>(images: impl IntoIterator<Item = (&'a Dose, DapUnit)>) -> Vec<Pictured<'a>> {
     images
-        .iter()
-        .map(|dose| Pictured {
+        .into_iter()
+        .map(|(dose, unit)| Pictured {
             value: unit.in_gym2(dose.value),
             step: unit.in_gym2(dose.step),
             taken: (&dose.taken.0, &dose.taken.1),
@@ -880,15 +904,13 @@ fn for_matching(images: &[Dose], unit: DapUnit) -> Vec<Pictured<'_>> {
         .collect()
 }
 
-/// A study's values as the workbook lists them, the images' read in `unit`.
-/// `settled` is false while the unit is being decided; `doubtful` marks the
-/// images' values as read in a unit that is not certain.
+/// A study's values as the workbook lists them, each image's read in its unit of
+/// `units` and highlighted where `doubtful` says so.
 fn list(
     images: &[Dose],
     reported: &[ReportDose],
-    unit: DapUnit,
-    settled: bool,
-    doubtful: bool,
+    units: &[DapUnit],
+    doubtful: &[bool],
 ) -> Vec<Dap> {
     // A report names its unit, so nothing about it is doubtful.
     let of_report = |r: usize, from_report| Dap {
@@ -897,13 +919,14 @@ fn list(
         doubtful: false,
         from_report,
     };
-    matching::listing(&for_matching(images, unit), reported, settled)
+    let pictures = for_matching(images.iter().zip(units.iter().copied()));
+    matching::listing(&pictures, reported, true)
         .into_iter()
         .map(|source| match source {
             Source::Image(i) => Dap {
-                cell: domain::format_dose(&images[i].raw, unit),
-                suspicious: domain::dose_is_suspicious(&images[i].raw, unit),
-                doubtful,
+                cell: domain::format_dose(&images[i].raw, units[i]),
+                suspicious: domain::dose_is_suspicious(&images[i].raw, units[i]),
+                doubtful: doubtful[i],
                 from_report: false,
             },
             // The report's value of a shot that has an image: it is the image's.
@@ -1008,7 +1031,7 @@ pub fn scan(
             .iter()
             .filter(|dose| !(dose.copy && radiographs))
             .count();
-        let proven = judge(&images, &study.reported);
+        let proven = judge_devices(&images, &study.reported);
         judged.push(Judged {
             study,
             images,
@@ -1046,32 +1069,41 @@ pub fn scan(
             mixed_names,
         } = judged;
         let Decided {
+            units,
+            doubtful,
             unit: auto_unit,
             basis: auto_basis,
+            size_guessed,
             device_agrees,
-            uncertain: unit_uncertain,
         } = decided;
-        let disagrees = disagrees_in(&images, &study.reported, auto_unit);
+        let in_auto = for_matching(images.iter().zip(units.iter().copied()));
+        let uniform = |unit| for_matching(images.iter().map(move |dose| (dose, unit)));
+        let disagrees = none_agrees(&in_auto, &study.reported);
         let no_dose = images.iter().all(|dose| dose.value <= 0.0)
             && study.reported.iter().all(|dose| dose.value <= 0.0);
         let nested_dose = images.iter().any(|dose| dose.nested);
-        let shots = shots(&images, &study.reported, &study.device);
+        let shots = shots(&images, &study.reported);
         report.no_dose_studies += usize::from(no_dose);
         report.nested_dose_studies += usize::from(nested_dose);
         report.contradictory_studies += usize::from(contradictory);
+        let unit_uncertain = doubtful.contains(&true);
         report.unit_uncertain_studies += usize::from(unit_uncertain);
-        // Automatic mode reads an uncertain exam by the DICOM standard.
-        let daps_dgycm2 = list(
-            &images,
-            &study.reported,
-            DapUnit::DGyCm2,
-            true,
-            unit_uncertain,
-        );
-        let daps_gym2 = list(&images, &study.reported, DapUnit::GyM2, true, false);
+        report.size_guessed_studies += usize::from(size_guessed);
+        // A unit that the user forces is certain: it is their choice.
+        let forced = |unit| {
+            let units = vec![unit; images.len()];
+            list(&images, &study.reported, &units, &vec![false; images.len()])
+        };
+        let daps_dgycm2 = forced(DapUnit::DGyCm2);
+        let daps_gym2 = forced(DapUnit::GyM2);
+        let daps_auto = list(&images, &study.reported, &units, &doubtful);
         let entrance_only = daps_dgycm2.is_empty() && study.has_entrance_dose;
-        report.unit_doubt_dgycm2 += usize::from(proven == Some(DapUnit::GyM2));
-        report.unit_doubt_gym2 += usize::from(proven == Some(DapUnit::DGyCm2));
+        let proven_units: Vec<DapUnit> = [DapUnit::DGyCm2, DapUnit::GyM2]
+            .into_iter()
+            .filter(|&unit| proven.contains(&Some(unit)))
+            .collect();
+        report.unit_doubt_dgycm2 += usize::from(proven_units.contains(&DapUnit::GyM2));
+        report.unit_doubt_gym2 += usize::from(proven_units.contains(&DapUnit::DGyCm2));
         report.report_disagrees += usize::from(disagrees);
         report.entrance_only_studies += usize::from(entrance_only);
         report.report_only_studies += usize::from(study.report_only);
@@ -1080,21 +1112,19 @@ pub fn scan(
         let suspicious = |daps: &[Dap]| usize::from(daps.iter().any(|dap| dap.suspicious));
         report.suspicious_as_dgycm2 += suspicious(&daps_dgycm2);
         report.suspicious_as_gym2 += suspicious(&daps_gym2);
-        let chosen = match auto_unit {
-            DapUnit::DGyCm2 => &daps_dgycm2,
-            DapUnit::GyM2 => &daps_gym2,
-        };
-        report.suspicious_auto += suspicious(chosen);
-        report.from_reports_auto.add(chosen);
+        report.suspicious_auto += suspicious(&daps_auto);
+        report.from_reports_auto.add(&daps_auto);
         // A line of the report is that of a picture if it agrees in either
         // unit: the unit chosen must not change how many shots there were.
         let unmatched = |daps: &[Dap]| daps.iter().filter(|dap| dap.from_report).count();
-        let report_only = unmatched(&daps_dgycm2).min(unmatched(&daps_gym2));
+        let report_only = unmatched(&daps_dgycm2)
+            .min(unmatched(&daps_gym2))
+            .min(unmatched(&daps_auto));
         let unrelated = !device_agrees
-            && disagrees_in(&images, &study.reported, DapUnit::DGyCm2)
-            && disagrees_in(&images, &study.reported, DapUnit::GyM2);
+            && none_agrees(&uniform(DapUnit::DGyCm2), &study.reported)
+            && none_agrees(&uniform(DapUnit::GyM2), &study.reported);
         let images_taken = images_taken(pictured, silent, report_only, unrelated);
-        let pairs = matching::pair(&for_matching(&images, auto_unit), &study.reported, true);
+        let pairs = matching::pair(&in_auto, &study.reported, true);
         let indistinct_doses = indistinct(&images, &pairs.stated);
         records.push(StudyRecord {
             date: domain::format_date(&date),
@@ -1103,12 +1133,14 @@ pub fn scan(
             sort_date: date,
             daps_dgycm2,
             daps_gym2,
+            daps_auto,
             entrance_only,
             report_only: study.report_only,
             unread_report: study.unread_report,
-            proven_unit: proven,
+            proven_units,
             auto_unit,
             auto_basis,
+            size_guessed,
             report_disagrees: disagrees,
             no_dose,
             nested_dose,
@@ -1134,7 +1166,7 @@ pub fn scan(
 /// What tells each of a study's shots from every other shot: the same one in
 /// two studies means it was saved, or reported, twice. A shot is known by what
 /// the device calls it, or by when it was taken together with its value.
-fn shots(images: &[Dose], reported: &[ReportDose], device: &Device) -> Vec<String> {
+fn shots(images: &[Dose], reported: &[ReportDose]) -> Vec<String> {
     let exact = |date: &str, time: &str| !date.is_empty() && to_the_second(time);
     let mut shots = Vec::new();
     for dose in images {
@@ -1147,7 +1179,7 @@ fn shots(images: &[Dose], reported: &[ReportDose], device: &Device) -> Vec<Strin
         }
         let (date, time) = (&dose.taken.0, &dose.taken.1);
         if exact(date, time) {
-            let device = device.join("|");
+            let device = dose.device.join("|");
             shots.push(format!("T|{device}|{date}|{time}|{value}"));
         }
     }
@@ -1218,7 +1250,8 @@ struct Judged {
     pictured: usize,
     /// Shots known only from pictures without a value.
     silent: usize,
-    proven: Option<DapUnit>,
+    /// For each image, the unit that the study's report proves for its device.
+    proven: Vec<Option<DapUnit>>,
     date: String,
     age: Option<AgeGroup>,
     contradictory: bool,
@@ -1228,24 +1261,30 @@ struct Judged {
 
 /// How automatic mode reads one study.
 struct Decided {
+    /// The unit of each image.
+    units: Vec<DapUnit>,
+    /// Whether that unit is not certain: the standard is all there is for it,
+    /// although a report that may speak for its device shows Gy·m².
+    doubtful: Vec<bool>,
+    /// The unit of the first image that it matters to.
     unit: DapUnit,
-    /// Why; `None` if no value would differ in the other unit.
+    /// Why that one; `None` if no value would differ in the other unit.
     basis: Option<UnitBasis>,
-    /// Some report of this device has agreed with its pictures.
+    /// Some value is read as Gy·m² on the size of the numbers alone.
+    size_guessed: bool,
+    /// Some report of one of its devices has agreed with its pictures.
     device_agrees: bool,
-    /// The standard is all there is for it, although a report that may speak
-    /// for its device shows Gy·m².
-    uncertain: bool,
 }
 
-/// How many of the report's `doses` the images stand for when read in `unit`.
-fn agreed(images: &[Dose], doses: &[ReportDose], unit: DapUnit, settled: bool) -> usize {
-    let listed = list(images, doses, unit, settled, false);
-    doses.len() - listed.iter().filter(|dap| dap.from_report).count()
+/// How many of the report's `doses` the pictures stand for.
+fn agreed(pictures: &[Pictured], doses: &[ReportDose], settled: bool) -> usize {
+    let listed = matching::listing(pictures, doses, settled);
+    let unmatched = |source: &&Source| matches!(source, Source::Report(_));
+    doses.len() - listed.iter().filter(unmatched).count()
 }
 
 /// The unit in which the images agree with more of their dose report.
-fn judge(images: &[Dose], reported: &[ReportDose]) -> Option<DapUnit> {
+fn judge(images: &[&Dose], reported: &[ReportDose]) -> Option<DapUnit> {
     // Zero, and a value no single exposure gives, show nothing.
     let telling: Vec<ReportDose> = reported
         .iter()
@@ -1254,23 +1293,47 @@ fn judge(images: &[Dose], reported: &[ReportDose]) -> Option<DapUnit> {
         .collect();
     // Only the values are evidence: by time or identifier the two would agree
     // in either unit.
-    let dgycm2 = agreed(images, &telling, DapUnit::DGyCm2, false);
-    match dgycm2.cmp(&agreed(images, &telling, DapUnit::GyM2, false)) {
+    let in_unit = |unit| {
+        let pictures = for_matching(images.iter().map(|&dose| (dose, unit)));
+        agreed(&pictures, &telling, false)
+    };
+    match in_unit(DapUnit::DGyCm2).cmp(&in_unit(DapUnit::GyM2)) {
         std::cmp::Ordering::Greater => Some(DapUnit::DGyCm2),
         std::cmp::Ordering::Less => Some(DapUnit::GyM2),
         std::cmp::Ordering::Equal => None,
     }
 }
 
-/// The report states doses and, read in `unit`, not one is that of a saved
-/// image.
-fn disagrees_in(images: &[Dose], reported: &[ReportDose], unit: DapUnit) -> bool {
+/// For each image, the unit that the study's dose report proves for the device
+/// that made it. Each device's images are judged on their own, as two devices
+/// may write different units.
+fn judge_devices(images: &[Dose], reported: &[ReportDose]) -> Vec<Option<DapUnit>> {
+    let mut of_device: HashMap<&Device, Vec<usize>> = HashMap::new();
+    for (place, dose) in images.iter().enumerate() {
+        of_device.entry(&dose.device).or_default().push(place);
+    }
+    let mut proven = vec![None; images.len()];
+    if of_device.len() <= MAX_DEVICES {
+        for places in of_device.values() {
+            let group: Vec<&Dose> = places.iter().map(|&place| &images[place]).collect();
+            let shown = judge(&group, reported);
+            for &place in places {
+                proven[place] = shown;
+            }
+        }
+    }
+    proven
+}
+
+/// The report states doses and, read as the `pictures` are, not one is that of a
+/// saved image.
+fn none_agrees(pictures: &[Pictured], reported: &[ReportDose]) -> bool {
     let stated: Vec<ReportDose> = reported
         .iter()
         .filter(|dose| dose.value != 0.0)
         .cloned()
         .collect();
-    !images.is_empty() && !stated.is_empty() && agreed(images, &stated, unit, true) == 0
+    !pictures.is_empty() && !stated.is_empty() && agreed(pictures, &stated, true) == 0
 }
 
 /// The unit automatic mode reads each study's images in, and why.
@@ -1284,9 +1347,15 @@ fn decide_units(studies: &[Judged]) -> Vec<Decided> {
     // Per device: the units its reports have shown and every value it wrote.
     let mut devices: HashMap<&Device, (Vec<DapUnit>, Vec<&str>)> = HashMap::new();
     for judged in studies {
-        let (shown, raws) = devices.entry(&judged.study.device).or_default();
-        shown.extend(judged.proven);
-        raws.extend(judged.images.iter().map(|dose| dose.raw.as_str()));
+        for (dose, &proven) in judged.images.iter().zip(&judged.proven) {
+            let (shown, raws) = devices.entry(&dose.device).or_default();
+            if let Some(unit) = proven
+                && !shown.contains(&unit)
+            {
+                shown.push(unit);
+            }
+            raws.push(&dose.raw);
+        }
     }
     let devices: HashMap<&Device, (DapUnit, UnitBasis, bool, bool)> = devices
         .into_iter()
@@ -1309,25 +1378,39 @@ fn decide_units(studies: &[Judged]) -> Vec<Decided> {
             (device, (unit, basis, dgycm2 || gym2, uncertain))
         })
         .collect();
+    // Zero is zero in any unit: there is nothing to have decided.
+    let matters = |dose: &Dose| dose.value != 0.0;
     studies
         .iter()
         .map(|judged| {
-            let (unit, basis, device_agrees, uncertain) = devices[&judged.study.device];
-            if let Some(unit) = judged.proven {
-                return Decided {
-                    unit,
-                    basis: Some(UnitBasis::Report),
-                    device_agrees,
-                    uncertain: false,
-                };
-            }
-            // Zero is zero in any unit: there is nothing to have decided.
-            let matters = judged.images.iter().any(|dose| dose.value != 0.0);
+            // Each picture: its unit, why, whether that is doubtful, and whether
+            // reports of its device have ever agreed with a picture.
+            let read: Vec<(DapUnit, UnitBasis, bool, bool)> = judged
+                .images
+                .iter()
+                .zip(&judged.proven)
+                .map(|(dose, &proven)| {
+                    let (unit, basis, agrees, uncertain) = devices[&dose.device];
+                    match proven {
+                        Some(unit) => (unit, UnitBasis::Report, false, agrees),
+                        None => (unit, basis, matters(dose) && uncertain, agrees),
+                    }
+                })
+                .collect();
+            // An exam counts once, as its first picture that a unit matters to.
+            let first = judged.images.iter().position(matters);
+            let by_size = |(dose, read): (&Dose, &(DapUnit, UnitBasis, bool, bool))| {
+                matters(dose) && read.1 == UnitBasis::Size
+            };
             Decided {
-                unit,
-                basis: matters.then_some(basis),
-                device_agrees,
-                uncertain: matters && uncertain,
+                unit: read
+                    .get(first.unwrap_or(0))
+                    .map_or(DapUnit::DGyCm2, |read| read.0),
+                basis: first.map(|place| read[place].1),
+                size_guessed: judged.images.iter().zip(&read).any(by_size),
+                device_agrees: read.iter().any(|read| read.3),
+                units: read.iter().map(|read| read.0).collect(),
+                doubtful: read.iter().map(|read| read.2).collect(),
             }
         })
         .collect()
@@ -1678,9 +1761,6 @@ fn add_file(path: &Path, header: &DicomHeader, found: &mut Found, report: &mut S
     let event = text(tags::IRRADIATION_EVENT_UID);
     // Text that is not a number has nothing to export.
     if let Some((raw, value, nested)) = recorded_dose(header) {
-        if study.doses.is_empty() {
-            study.device = DEVICE_TAGS.map(text);
-        }
         let (date, time, number, instance) = taken(header);
         study.doses.push(Dose {
             taken: (date, time, number),
@@ -1692,6 +1772,7 @@ fn add_file(path: &Path, header: &DicomHeader, found: &mut Found, report: &mut S
             event,
             instance,
             copy,
+            device: DEVICE_TAGS.map(|tag| text(tag).chars().take(MAX_DEVICE_TEXT).collect()),
         });
     } else {
         study.undosed.push(Undosed {

@@ -950,6 +950,71 @@ fn f10_one_exposure_in_two_reports_is_listed_once() {
 }
 // <<< F-10
 
+// >>> F-11
+#[test]
+fn f11_each_image_is_read_in_its_own_devices_unit() {
+    // The room writes dGy·cm², the portable unit Gy·m²; a report proves each.
+    let (room, portable) = (["ACME", "ROOM", "R1", "1"], ["ACME", "PORTABLE", "P1", "2"]);
+    let archive = Folder::new();
+    for (study_uid, device, dose) in [("1.1", room, "1.5"), ("1.2", portable, "0.000015")] {
+        archive.image(
+            &format!("{study_uid}/IM"),
+            Image {
+                study_uid,
+                device,
+                dose,
+                ..Image::default()
+            },
+        );
+        archive.report(
+            &format!("{study_uid}/SR"),
+            Report {
+                study_uid,
+                doses: &[("1.5e-05", "")],
+                ..Report::default()
+            },
+        );
+    }
+    // One exam with a picture from each: 2 dGy·cm² and 0.0025 Gy·m².
+    let exam = Image {
+        study_uid: "1.3",
+        ..Image::default()
+    };
+    archive.image(
+        "both/IM1",
+        Image {
+            device: room,
+            dose: "2",
+            time: "101500",
+            ..exam
+        },
+    );
+    archive.image(
+        "both/IM2",
+        Image {
+            device: portable,
+            dose: "0.0025",
+            time: "101600",
+            ..exam
+        },
+    );
+    // As the workbook shows them.
+    let sheet = workbook(&archive.scan(), Lang::En).remove(0).1;
+    let doses = |row: &Vec<String>| {
+        row.iter()
+            .filter(|cell| cell.ends_with(" Gy.m2"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let both = sheet
+        .iter()
+        .map(doses)
+        .find(|doses| doses.len() == 2)
+        .unwrap();
+    assert_eq!(both, ["2.00e-05 Gy.m2", "2.50e-03 Gy.m2"]);
+}
+// <<< F-11
+
 // >>> F-12
 #[test]
 fn f12_unnamed_devices_are_not_one_device() {
@@ -1871,4 +1936,118 @@ fn f13_the_doubt_is_said_in_the_notes_and_in_the_warnings() {
     // A unit that the user forces is their own choice.
     assert!(!warnings(DapUnit::GyM2.into()).contains("not certain"));
     assert!(notes(&result).contains("01/03/2024"));
+    // Nor is one highlighted as doubtful: nothing would say why.
+    let doubtful = |choice: DapChoice| {
+        let daps = result.records.iter().flat_map(|r| r.daps_for(choice));
+        daps.filter(|dap| dap.doubtful).count()
+    };
+    assert_eq!(doubtful(DapChoice::Auto), 1);
+    assert_eq!(doubtful(DapUnit::DGyCm2.into()), 0);
+}
+
+#[test]
+fn f11_an_exam_of_two_devices_is_counted_once_and_a_forced_unit_holds_for_both() {
+    let (room, portable) = (["ACME", "ROOM", "R1", "1"], ["ACME", "PORTABLE", "P1", "2"]);
+    let archive = Folder::new();
+    let exam = Image {
+        study_uid: "1.3",
+        ..Image::default()
+    };
+    archive.image(
+        "both/IM1",
+        Image {
+            device: room,
+            dose: "2",
+            time: "101500",
+            ..exam
+        },
+    );
+    archive.image(
+        "both/IM2",
+        Image {
+            device: portable,
+            dose: "0.0025",
+            time: "101600",
+            ..exam
+        },
+    );
+    archive.report(
+        "both/SR",
+        Report {
+            study_uid: "1.3",
+            doses: &[("2e-05", ""), ("2.5e-03", "")],
+            ..Report::default()
+        },
+    );
+    let result = archive.scan();
+    let record = &result.records[0];
+    let cells = |choice: DapChoice| {
+        let daps = record.daps_for(choice).iter();
+        daps.map(|dap| (dap.cell.clone(), dap.from_report))
+            .collect::<Vec<_>>()
+    };
+    let images = |doses: [&str; 2]| doses.map(|dose| (dose.to_string(), false)).to_vec();
+    // Each line of the report is that of one picture: two images, not four.
+    assert_eq!(
+        cells(DapChoice::Auto),
+        images(["2.00e-05 Gy.m2", "2.50e-03 Gy.m2"])
+    );
+    assert_eq!(record.images_taken, 2);
+    assert_eq!(record.proven_units, [DapUnit::DGyCm2, DapUnit::GyM2]);
+    let units = result.report.auto_units;
+    assert_eq!((units.dgycm2, units.gym2, units.by_report), (1, 0, 1));
+    // Forced, both are read alike.
+    assert_eq!(
+        record.daps_for(DapUnit::GyM2.into())[0].cell,
+        "2.00e+00 Gy.m2"
+    );
+    assert_eq!(
+        record.daps_for(DapUnit::DGyCm2.into())[1].cell,
+        "2.50e-08 Gy.m2"
+    );
+}
+
+#[test]
+fn f11_a_size_guess_for_the_second_device_is_said_too() {
+    let (room, portable) = (["ACME", "ROOM", "R1", "1"], ["ACME", "PORTABLE", "P1", "2"]);
+    let archive = Folder::new();
+    let both = Image {
+        study_uid: "1.1",
+        ..Image::default()
+    };
+    // The report shows the room's unit; nothing but its size the portable's.
+    archive.image(
+        "1/IM1",
+        Image {
+            device: room,
+            dose: "2",
+            time: "101500",
+            ..both
+        },
+    );
+    archive.report(
+        "1/SR",
+        Report {
+            study_uid: "1.1",
+            doses: &[("2e-05", "")],
+            ..Report::default()
+        },
+    );
+    for (path, study_uid, time, dose) in [
+        ("1/IM2", "1.1", "101600", "0.000015"),
+        ("2/IM1", "1.2", "111500", "0.00002"),
+        ("3/IM1", "1.3", "121500", "0.000008"),
+    ] {
+        let image = Image {
+            study_uid,
+            time,
+            dose,
+            device: portable,
+            ..Image::default()
+        };
+        archive.image(path, image);
+    }
+    let result = archive.scan();
+    assert_eq!(result.report.size_guessed_studies, 3);
+    assert!(warnings(&result).contains("too small to be dGy·cm²: 3."));
 }

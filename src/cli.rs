@@ -669,7 +669,7 @@ pub fn run(cli: Cli) -> ExitCode {
         let cut = records
             .iter()
             .filter(|r| {
-                let daps = r.daps(r.unit_for(choice)).len();
+                let daps = r.daps_for(choice).len();
                 values.shown(daps) < daps
             })
             .count();
