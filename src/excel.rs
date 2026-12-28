@@ -3,6 +3,7 @@
 //! Every value is written as a string or number cell, never as a formula, so
 //! text taken from DICOM tags cannot execute in a spreadsheet program.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -16,7 +17,7 @@ use rust_xlsxwriter::{
 use crate::domain::{self, AGE_LABELS, DapChoice, DapValues};
 use crate::i18n::ExcelLang;
 use crate::scan::{AutoUnits, FromReports, ScanReport, StudyRecord, same_shots};
-use crate::summary::{Period, Selection, SummaryTable, bound_label, summary_table};
+use crate::summary::{Period, Selection, SummaryTable, bound_label, image_table, summary_table};
 
 /// How many exams a note names before it only counts the rest.
 const MAX_NAMED: usize = 20;
@@ -210,12 +211,14 @@ pub fn build_workbook(
     sheet.autofilter(1, COL_DATE, records.len() as u32 + 1, last_col)?;
 
     if let Some(table) = summary_table(records, lang, Period::Month) {
-        write_summary_sheet(workbook.add_worksheet(), &table, lang)?;
+        let images = image_table(&table, records, lang, Period::Month);
+        write_summary_sheet(workbook.add_worksheet(), &table, &images, lang)?;
     }
     if period == Period::Day
         && let Some(table) = summary_table(records, lang, Period::Day)
     {
-        write_daily_sheet(workbook.add_worksheet(), &table, lang)?;
+        let images = image_table(&table, records, lang, Period::Day);
+        write_daily_sheet(workbook.add_worksheet(), &table, &images, lang)?;
     }
     // What has been left out, or may be wrong, comes first.
     // Automatic mode follows the reports, so only a forced unit can be doubted.
@@ -257,6 +260,7 @@ pub fn build_workbook(
             .collect()
     };
     let no_dose = picked(|r| r.no_dose);
+    let uncounted = picked(|r| r.images_taken == 0 && !r.exam_type.is_empty());
     let nested = picked(|r| r.nested_dose);
     let other_dates: Vec<String> = scan
         .other_with_dose_dates
@@ -273,6 +277,10 @@ pub fn build_workbook(
         .chain((!shared.is_empty()).then(|| lang.note_shared_shots(&listed(&shared))))
         .chain((!no_dose.is_empty()).then(|| lang.note_no_dose(no_dose.len(), &listed(&no_dose))))
         .chain((!nested.is_empty()).then(|| lang.note_nested_dose(nested.len(), &listed(&nested))))
+        .chain(
+            (!uncounted.is_empty())
+                .then(|| lang.note_no_image_count(uncounted.len(), &listed(&uncounted))),
+        )
         .chain(
             (scan.other_with_dose > 0)
                 .then(|| lang.note_other_with_dose(scan.other_with_dose, &listed(&other_dates))),
@@ -307,6 +315,18 @@ fn filtered_note(kept: usize, lang: ExcelLang, selection: &Selection) -> Option<
     let mut parts = vec![lang.note_filtered(kept, selection.found)];
     if let Some(years) = &selection.years {
         parts.push(lang.note_filtered_years(&years.join(", ")));
+    }
+    if let Some(types) = &selection.types {
+        // By the names the workbook uses, each once.
+        let names: BTreeSet<String> = types
+            .iter()
+            .map(|name| match name.as_str() {
+                "" => lang.text().no_type.to_string(),
+                name => domain::exam_type_for(name, lang),
+            })
+            .collect();
+        let names: Vec<String> = names.into_iter().collect();
+        parts.push(lang.note_filtered_types(&listed(&names)));
     }
     if !selection.range.is_open() {
         let from = selection.range.from.as_deref().map(bound_label);
@@ -347,6 +367,7 @@ fn notes(
     if report_only > 0 {
         notes.push(lang.note_report_only(report_only));
     }
+    notes.push(text.note_images.to_string());
     notes.push(text.note_entrance.to_string());
     if entrance_only > 0 {
         notes.push(lang.note_entrance_only(entrance_only));
@@ -388,16 +409,16 @@ fn write_notes_sheet(
 
 fn write_summary_sheet(
     sheet: &mut Worksheet,
-    table: &SummaryTable,
+    exams: &SummaryTable,
+    images: &SummaryTable,
     lang: ExcelLang,
 ) -> Result<(), XlsxError> {
     let text = lang.text();
     sheet.set_name(text.sheet_summary)?;
 
-    let mut columns: Vec<&str> = table.periods.iter().map(String::as_str).collect();
-    columns.push(text.total);
+    let columns = monthly_columns(exams, lang);
 
-    let longest_type = table
+    let longest_type = exams
         .rows
         .iter()
         .map(|row| row.exam_type.chars().count())
@@ -410,21 +431,46 @@ fn write_summary_sheet(
         set_width(sheet, index as u16 + 1, chars)?;
     }
 
+    let next = write_month_block(sheet, 0, text.summary_title, exams, lang)?;
+    // One empty row, then the images.
+    write_month_block(sheet, next + 1, text.images_title, images, lang)?;
+
+    sheet.set_freeze_panes(2, 1)?;
+    Ok(())
+}
+
+fn monthly_columns(table: &SummaryTable, lang: ExcelLang) -> Vec<&str> {
+    let mut columns: Vec<&str> = table.periods.iter().map(String::as_str).collect();
+    columns.push(lang.text().total);
+    columns
+}
+
+/// One titled table of exam types by months, from row `top` down. Returns the
+/// first row below it.
+fn write_month_block(
+    sheet: &mut Worksheet,
+    top: u32,
+    heading: &str,
+    table: &SummaryTable,
+    lang: ExcelLang,
+) -> Result<u32, XlsxError> {
+    let text = lang.text();
+    let columns = monthly_columns(table, lang);
     let last_col = columns.len() as u16;
     let title = header_format(BLUE, 11);
-    sheet.merge_range(0, 0, 0, last_col, text.summary_title, &title)?;
-    sheet.set_row_height(0, 22)?;
+    sheet.merge_range(top, 0, top, last_col, heading, &title)?;
+    sheet.set_row_height(top, 22)?;
 
     let header = header_format(GREY, 9);
-    sheet.write_string_with_format(1, 0, text.col_type, &header)?;
+    sheet.write_string_with_format(top + 1, 0, text.col_type, &header)?;
     for (index, name) in columns.iter().enumerate() {
-        sheet.write_string_with_format(1, index as u16 + 1, *name, &header)?;
+        sheet.write_string_with_format(top + 1, index as u16 + 1, *name, &header)?;
     }
-    sheet.set_row_height(1, 18)?;
+    sheet.set_row_height(top + 1, 18)?;
 
     let label = base_format(9).set_align(FormatAlign::Left);
     let value = base_format(9).set_align(FormatAlign::Center);
-    let mut row = 2u32;
+    let mut row = top + 2;
     for type_row in &table.rows {
         write_text(sheet, row, 0, &type_row.exam_type, &label)?;
         let counts = type_row.counts.iter().copied().chain([type_row.total]);
@@ -452,9 +498,7 @@ fn write_summary_sheet(
         sheet.write_number_with_format(row, index as u16 + 1, count as f64, &total_value)?;
     }
     sheet.set_row_height(row, 15)?;
-
-    sheet.set_freeze_panes(2, 1)?;
-    Ok(())
+    Ok(row + 1)
 }
 
 /// A `YYYYMMDD` key as a real spreadsheet date, so it sorts and filters.
@@ -476,37 +520,56 @@ fn excel_date(key: &str) -> Option<ExcelDateTime> {
 /// side, because a few years of days are far too many to read across.
 fn write_daily_sheet(
     sheet: &mut Worksheet,
-    table: &SummaryTable,
+    exams: &SummaryTable,
+    images: &SummaryTable,
     lang: ExcelLang,
 ) -> Result<(), XlsxError> {
     let text = lang.text();
     sheet.set_name(text.sheet_daily)?;
 
-    let total_col = table.rows.len() as u16 + 1;
     set_width(sheet, 0, 14)?;
-    for (index, type_row) in table.rows.iter().enumerate() {
+    for (index, type_row) in exams.rows.iter().enumerate() {
         let chars = (type_row.exam_type.chars().count() as u32 + 2).clamp(9, 24);
         set_width(sheet, index as u16 + 1, chars)?;
     }
-    set_width(sheet, total_col, 9)?;
+    set_width(sheet, exams.rows.len() as u16 + 1, 9)?;
 
+    let next = write_day_block(sheet, 0, text.daily_title, exams, lang)?;
+    // One empty row, then the images.
+    write_day_block(sheet, next + 1, text.daily_images_title, images, lang)?;
+
+    sheet.set_freeze_panes(2, 1)?;
+    Ok(())
+}
+
+/// One titled table of days by exam types, from row `top` down. Returns the
+/// first row below it.
+fn write_day_block(
+    sheet: &mut Worksheet,
+    top: u32,
+    heading: &str,
+    table: &SummaryTable,
+    lang: ExcelLang,
+) -> Result<u32, XlsxError> {
+    let text = lang.text();
+    let total_col = table.rows.len() as u16 + 1;
     let title = header_format(BLUE, 11);
-    sheet.merge_range(0, 0, 0, total_col, text.daily_title, &title)?;
-    sheet.set_row_height(0, 22)?;
+    sheet.merge_range(top, 0, top, total_col, heading, &title)?;
+    sheet.set_row_height(top, 22)?;
 
     let header = header_format(GREY, 9).set_text_wrap();
-    sheet.write_string_with_format(1, 0, text.col_date, &header)?;
+    sheet.write_string_with_format(top + 1, 0, text.col_date, &header)?;
     for (index, type_row) in table.rows.iter().enumerate() {
         let name = clip(&type_row.exam_type);
-        sheet.write_string_with_format(1, index as u16 + 1, name, &header)?;
+        sheet.write_string_with_format(top + 1, index as u16 + 1, name, &header)?;
     }
-    sheet.write_string_with_format(1, total_col, text.total, &header)?;
-    sheet.set_row_height(1, 30)?;
+    sheet.write_string_with_format(top + 1, total_col, text.total, &header)?;
+    sheet.set_row_height(top + 1, 30)?;
 
     let label = base_format(9).set_align(FormatAlign::Left);
     let date = label.clone().set_num_format("dd/mm/yyyy");
     let value = base_format(9).set_align(FormatAlign::Center);
-    let mut row = 2u32;
+    let mut row = top + 2;
     for (day, key) in table.period_keys.iter().enumerate() {
         match excel_date(key) {
             Some(when) => sheet.write_datetime_with_format(row, 0, &when, &date)?,
@@ -536,9 +599,7 @@ fn write_daily_sheet(
         sheet.write_number_with_format(row, index as u16 + 1, count as f64, &total_value)?;
     }
     sheet.set_row_height(row, 15)?;
-
-    sheet.set_freeze_panes(2, 1)?;
-    Ok(())
+    Ok(row + 1)
 }
 
 // ── Saving ──────────────────────────────────────────────────────────

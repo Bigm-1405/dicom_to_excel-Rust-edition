@@ -1,6 +1,6 @@
 //! Application state and layout.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -9,8 +9,9 @@ use std::sync::mpsc::TryRecvError;
 use directories::UserDirs;
 use eframe::egui::style::ScrollStyle;
 use eframe::egui::{
-    self, Align, Button, ComboBox, Context, DragValue, Frame, Grid, Id, Key, Label, Layout, Margin,
-    Modal, ProgressBar, RichText, ScrollArea, TextEdit, TextStyle, Theme, Ui,
+    self, Align, Button, CollapsingHeader, ComboBox, Context, DragValue, Frame, Grid, Id, Key,
+    Label, Layout, Margin, Modal, ProgressBar, RichText, ScrollArea, TextEdit, TextStyle, Theme,
+    Ui,
 };
 use serde::{Deserialize, Serialize};
 
@@ -20,7 +21,7 @@ use super::theme::{self, ThemeChoice};
 use super::worker::{self, ExportError, Job, JobKind, Message, Picker, Picking};
 use crate::cli::{DEFAULT_OUTPUT, GuiOverrides};
 use crate::debug_dump::DebugDump;
-use crate::domain::{AGE_LABELS, DapChoice, DapUnit, DapValues};
+use crate::domain::{AGE_LABELS, DapChoice, DapUnit, DapValues, exam_type_for};
 use crate::excel::{SaveError, SaveOutcome};
 use crate::i18n::{ExcelLang, Lang, UiLang};
 use crate::platform;
@@ -138,26 +139,63 @@ struct Scanned {
     result: ScanResult,
     years: Vec<(String, usize)>,
     selected: BTreeSet<String>,
-    /// From / To, on top of the years.
+    /// Exam types found, by name, with their number of exams.
+    types: Vec<(String, usize)>,
+    /// Those ticked. Every scan starts with all of them, and the choice is not
+    /// remembered: an old one must not leave exams out unnoticed.
+    chosen_types: BTreeSet<String>,
+    type_search: String,
+    /// From / To, on top of the years and exam types.
     range: DateRange,
-    /// How many studies the two leave, and how many the range had to leave out
+    /// How many studies they leave, and how many the range had to leave out
     /// for want of a date. Kept up to date by [`Scanned::recount`].
     picked: usize,
     undated: usize,
 }
 
 impl Scanned {
+    /// The exam types to keep, or `None` while all are ticked.
+    fn type_filter(&self) -> Option<&BTreeSet<String>> {
+        (self.chosen_types.len() < self.types.len()).then_some(&self.chosen_types)
+    }
+
+    /// What the years and exam types leave, before the date range.
+    fn ticked(&self) -> Vec<&StudyRecord> {
+        let mut records = summary::filter_years(&self.result.records, &self.selected);
+        if let Some(types) = self.type_filter() {
+            summary::keep_types(&mut records, types);
+        }
+        records
+    }
+
     /// What would be exported.
     fn records(&self) -> Vec<&StudyRecord> {
-        let mut records = summary::filter_years(&self.result.records, &self.selected);
+        let mut records = self.ticked();
         summary::limit_dates(&mut records, &self.range);
         records
     }
 
     fn recount(&mut self) {
-        let mut records = summary::filter_years(&self.result.records, &self.selected);
-        self.undated = summary::limit_dates(&mut records, &self.range);
-        self.picked = records.len();
+        let mut records = self.ticked();
+        let undated = summary::limit_dates(&mut records, &self.range);
+        let picked = records.len();
+        self.undated = undated;
+        self.picked = picked;
+    }
+
+    /// Why nothing is left to show or export.
+    fn why_empty(&self, t: UiLang) -> &'static str {
+        if self.result.records.is_empty() {
+            t.no_studies()
+        } else if self.selected.is_empty() {
+            t.summary_nothing_selected()
+        } else if self.chosen_types.is_empty() {
+            t.types_none_ticked()
+        } else if self.type_filter().is_some() {
+            t.filters_empty()
+        } else {
+            t.range_empty()
+        }
     }
 
     fn selected_count(&self) -> usize {
@@ -169,6 +207,8 @@ impl Scanned {
 struct SummaryView {
     studies: usize,
     table: Option<SummaryTable>,
+    /// The same table counting images.
+    images: Option<SummaryTable>,
     ages: AgeCounts,
 }
 
@@ -466,11 +506,16 @@ impl App {
         let years = summary::years(&result.records);
         let selected = years.iter().map(|(year, _)| year.clone()).collect();
         let picked = result.records.len();
+        let types = summary::exam_types(&result.records);
+        let chosen_types = types.iter().map(|(name, _)| name.clone()).collect();
         self.scanned = Some(Scanned {
             root: self.scan_root.clone(),
             result,
             years,
             selected,
+            types,
+            chosen_types,
+            type_search: String::new(),
             range: DateRange::default(),
             picked,
             undated: 0,
@@ -514,7 +559,7 @@ impl App {
         };
         let found = &scanned.result.records;
         let mut records = summary::filter_years(found, &scanned.selected);
-        let selection = summary::narrow(found, &mut records, &scanned.range);
+        let selection = summary::narrow(found, &mut records, scanned.type_filter(), &scanned.range);
         let records: Vec<StudyRecord> = records.into_iter().cloned().collect();
         if records.is_empty() {
             return;
@@ -748,13 +793,13 @@ impl App {
                     if ui.button(t.browse()).clicked() {
                         self.pick(Picking::Source, frame, &ui.ctx().clone());
                     }
-                    let edit = ui
-                        .add(
-                            TextEdit::singleline(&mut self.source.text)
-                                .hint_text(t.hint_source())
-                                .desired_width(f32::INFINITY),
-                        )
-                        .labelled_by(label.id);
+                    let edit = text_box(
+                        ui,
+                        TextEdit::singleline(&mut self.source.text)
+                            .hint_text(t.hint_source())
+                            .desired_width(f32::INFINITY),
+                    )
+                    .labelled_by(label.id);
                     if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                         self.start_scan(&ui.ctx().clone());
                     }
@@ -770,7 +815,8 @@ impl App {
                     if ui.button(t.save_as()).clicked() {
                         self.pick(Picking::Output, frame, &ui.ctx().clone());
                     }
-                    ui.add(
+                    text_box(
+                        ui,
                         TextEdit::singleline(&mut self.output.text).desired_width(f32::INFINITY),
                     )
                     .labelled_by(label.id);
@@ -838,6 +884,7 @@ impl App {
                         ui.label(RichText::new(t.years_empty()).weak());
                     }
                 }
+                self.types_section(ui);
                 let mut period = self.group_by;
                 ui.horizontal_wrapped(|ui| {
                     ui.label(t.group_by_label())
@@ -886,6 +933,99 @@ impl App {
                 });
             });
         });
+    }
+
+    /// Which exam types go into the workbook.
+    fn types_section(&mut self, ui: &mut Ui) {
+        let t = self.ui_lang;
+        let excel = self.excel_lang;
+        let Some(scanned) = self.scanned.as_mut().filter(|s| !s.types.is_empty()) else {
+            return;
+        };
+        let title = t.types_title(scanned.chosen_types.len(), scanned.types.len());
+        let mut title = RichText::new(title);
+        if scanned.type_filter().is_some() {
+            title = title.color(theme::palette(ui.ctx().theme()).warning.0);
+        }
+        let before = scanned.chosen_types.clone();
+        CollapsingHeader::new(title)
+            .id_salt("exam_types")
+            .show(ui, |ui| {
+                // Named as the workbook names them, each with the name the
+                // scan uses where two would otherwise look the same.
+                let written = |name: &str| match name {
+                    "" => t.no_type().to_string(),
+                    name => exam_type_for(name, excel),
+                };
+                let mut same: BTreeMap<String, usize> = BTreeMap::new();
+                for (name, _) in &scanned.types {
+                    *same.entry(written(name)).or_default() += 1;
+                }
+                let needle = scanned.type_search.trim().to_uppercase();
+                let mut shown: Vec<(String, &String, usize)> = scanned
+                    .types
+                    .iter()
+                    .map(|(name, count)| {
+                        let mut label = written(name);
+                        if same[&label] > 1 {
+                            label = format!("{label} [{name}]");
+                        }
+                        (label, name, *count)
+                    })
+                    // The search also takes the Italian name.
+                    .filter(|(label, name, _)| {
+                        label.to_uppercase().contains(&needle) || name.contains(&needle)
+                    })
+                    .collect();
+                shown.sort();
+                ui.horizontal_wrapped(|ui| {
+                    text_box(
+                        ui,
+                        TextEdit::singleline(&mut scanned.type_search)
+                            .hint_text(t.types_search())
+                            .desired_width(200.0),
+                    );
+                    if ui.button(t.types_all()).clicked() {
+                        scanned.chosen_types =
+                            scanned.types.iter().map(|(n, _)| n.clone()).collect();
+                    }
+                    if ui.button(t.types_none()).clicked() {
+                        scanned.chosen_types.clear();
+                    }
+                    if !needle.is_empty()
+                        && !shown.is_empty()
+                        && ui.button(t.types_only_found(shown.len())).clicked()
+                    {
+                        scanned.chosen_types = shown.iter().map(|(_, n, _)| (*n).clone()).collect();
+                    }
+                });
+                if shown.is_empty() {
+                    ui.label(RichText::new(t.types_no_match()).weak());
+                }
+                ScrollArea::vertical()
+                    .id_salt("exam_type_list")
+                    .max_height(180.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            for (label, name, count) in &shown {
+                                let mut on = scanned.chosen_types.contains(*name);
+                                let label = format!("{label}  ({count})");
+                                if ui.checkbox(&mut on, label).changed() {
+                                    if on {
+                                        scanned.chosen_types.insert((*name).clone());
+                                    } else {
+                                        scanned.chosen_types.remove(*name);
+                                    }
+                                }
+                            }
+                        });
+                    });
+            });
+        if scanned.chosen_types != before {
+            scanned.recount();
+            self.summary = None;
+        }
     }
 
     /// From / To, in months or days like the summary.
@@ -995,7 +1135,7 @@ impl App {
             None => Some(t.scan_first_hint()),
             Some(_) if self.stale() => Some(t.source_changed()),
             Some(s) if s.selected.is_empty() => Some(t.select_year_hint()),
-            Some(s) if s.selected_count() == 0 => Some(t.range_empty()),
+            Some(s) if s.selected_count() == 0 => Some(s.why_empty(t)),
             Some(_) => None,
         };
         let enabled = blocker.is_none() && !self.busy() && !self.output.text.trim().is_empty();
@@ -1122,9 +1262,14 @@ impl App {
         let period = self.group_by;
         let view = self.summary.get_or_insert_with(|| {
             let records = scanned.records();
+            let table = summary::summary_table(&records, excel, period);
+            let images = table
+                .as_ref()
+                .map(|table| summary::image_table(table, &records, excel, period));
             SummaryView {
                 studies: records.len(),
-                table: summary::summary_table(&records, excel, period),
+                table,
+                images,
                 ages: summary::age_counts(&records),
             }
         });
@@ -1145,21 +1290,22 @@ impl App {
         }
 
         if view.studies == 0 {
-            let text = if scanned.result.records.is_empty() {
-                t.no_studies()
-            } else if scanned.selected.is_empty() {
-                t.summary_nothing_selected()
-            } else {
-                t.range_empty()
-            };
-            ui.label(RichText::new(text).weak());
+            ui.label(RichText::new(scanned.why_empty(t)).weak());
         } else {
             if let Some(table) = &view.table {
                 ui.label(section_title(match period {
                     Period::Month => t.by_month(),
                     Period::Day => t.by_day(),
                 }));
-                table::show(ui, t, table, period);
+                table::show(ui, t, table, period, "exams");
+                ui.add_space(6.0);
+            }
+            if let Some(images) = &view.images {
+                ui.label(section_title(match period {
+                    Period::Month => t.images_by_month(),
+                    Period::Day => t.images_by_day(),
+                }));
+                table::show(ui, t, images, period, "images");
                 ui.add_space(6.0);
             }
             ui.label(section_title(t.by_age()));
@@ -1340,6 +1486,22 @@ fn section_title(text: &str) -> RichText {
     RichText::new(text).strong().size(15.5)
 }
 
+/// A text box. egui outlines the focused one in the colour it writes selected
+/// text in, which here is white: on a light card the box would lose its outline
+/// while being typed in.
+fn text_box(ui: &mut Ui, edit: TextEdit<'_>) -> egui::Response {
+    ui.scope(|ui| {
+        if ui.ctx().theme() == Theme::Light {
+            let accent = theme::palette(Theme::Light).accent;
+            let selection = &mut ui.visuals_mut().selection;
+            selection.stroke.color = accent;
+            selection.bg_fill = accent.gamma_multiply(0.25);
+        }
+        ui.add(edit)
+    })
+    .inner
+}
+
 /// A From or To choice: any date, or one of the months or days that have
 /// studies. Only the rows in view are built: years of days make a long list.
 fn date_bound(
@@ -1403,7 +1565,8 @@ fn read_only_text(ui: &mut Ui, id: &str, mut text: &str) {
         // Full height even when it starts near the bottom of the window.
         .min_scrolled_height(320.0)
         .show(ui, |ui| {
-            ui.add(
+            text_box(
+                ui,
                 TextEdit::multiline(&mut text)
                     .font(TextStyle::Monospace)
                     .desired_width(f32::INFINITY),

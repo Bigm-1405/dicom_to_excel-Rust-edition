@@ -74,7 +74,9 @@ Run it with no arguments.
 
 1. **Source & output** — choose the OsiriX folder (or drop it on the window),
    press **Scan**, choose the `.xlsx` file.
-2. **Years & filters** — tick the years to export. **Count and filter by:
+2. **Years & filters** — tick the years to export. **Exam types** opens the
+   list of the names found: untick what you do not want, or type in the search
+   box and press **Only those found**. **Count and filter by:
    Day / Month** sets what the summary counts and what **From / To** offer;
    leave those on *Any* to export everything in the ticked years. Leave **DAP in
    the DICOM files** on *Automatic* (see [the dose unit](#the-dose-unit)); the
@@ -89,8 +91,9 @@ them: they tell you which numbers to distrust.
 
 The top bar holds two independent language selectors, the light/dark switch
 and **About / Disclaimer**. Theme, languages and the Day / Month choice are
-remembered; folder paths, the From / To dates, the number of DAP values and a
-forced dose unit are not.
+remembered; folder paths, the ticked exam types, the From / To dates, the number
+of DAP values and a forced dose unit are not. Every scan starts with all exam
+types ticked.
 
 ## Command line
 
@@ -99,6 +102,7 @@ dicom_to_excel [OPTIONS] [FOLDER]
 
   -o, --output <FILE>           default: Archivio_Esami_RX.xlsx
   -y, --year <YYYY[,YYYY]>      export only these years
+      --exam <NAME>             export only this exam type; repeat for several
       --debug                   print tag values of the first DICOM files and exit
       --debug-count <N>         number of files for --debug (default 10)
       --ui-lang <it|en>         language of the program (default it)
@@ -120,6 +124,13 @@ dicom_to_excel "/path/to/OsiriX Data" --year 2024 --ui-lang en --excel-lang it
 ```bash
 dicom_to_excel "/path/to/OsiriX Data" --from 2024-03 --to 2024-04-15 --group-by day
 ```
+
+```bash
+dicom_to_excel "/path/to/OsiriX Data" --exam "RX POLSO" --exam "RX POLSO SX"
+```
+
+`--exam` takes a name as the workbook writes it, in either language and any
+case. A name that is not found stops the export and lists those that are.
 
 A `<DATE>` is a month (`2024-03` or `03/2024`, meaning the whole month) or a
 day (`2024-03-05` or `05/03/2024`).
@@ -152,20 +163,44 @@ Italian result, so switching language never changes which studies are counted.
 - Columns: exam date, exam type, age group (`0 - 1`, `1 - 16`, `16 - 60`,
   `> 60`), then the dose-area product in Gy·m², one column for each value of
   the exam (`Gy·m² 1`, `Gy·m² 2`, …).
-- A second sheet counts exams per type and month.
+- A second sheet counts exams per type and month, and under that [the images
+  taken](#the-image-count).
 - With **Day** (`--group-by day`), a *Riepilogo Giornaliero* / *Daily Summary*
   sheet follows it: one row per day, one column per exam type. The other sheets
   are the same either way.
 - A last sheet, *Note* / *Notes*, says how the dose was read and what to check.
 - **From / To** limit the whole workbook. A study whose date cannot be read is
   then left out, and the program says how many.
-- A workbook that holds only some of the studies, because of the years or the
-  dates chosen, says so in a highlighted first line of the notes sheet.
+- A workbook that holds only some of the studies, because of the years, exam
+  types or dates chosen, says so in a highlighted first line of the notes sheet.
 - Exam type comes from the first non-empty of:
   `AcquisitionDeviceProcessingDescription`, `SeriesDescription`,
   `StudyDescription`, `RequestedProcedureDescription`,
   `PerformedProcedureStepDescription`, `ProtocolName`, `BodyPartExamined`,
   then a folder name.
+
+### The image count
+
+The monthly and daily summaries each have a second table, with the same rows and
+columns as the first, that counts **images taken**:
+
+- every picture saved, whether or not it carries a DAP value;
+- and every shot that only the device's dose report lists.
+
+Each shot counts once. Copies of a file, and second renderings of one
+irradiation or of one instant, are merged; screenshots saved next to radiographs
+are not counted. A report figure that no picture has is taken to be another
+shot (a picture without a value may be that very figure, so those two are not
+added up). From a device whose reports have never agreed with its pictures,
+report and pictures are not added up either. In fluoroscopy every irradiation the
+report lists counts, screening included. A picture the device builds from other
+shots, such as a long-leg or full-spine composite, cannot always be told from a
+shot and may count as one.
+
+An exam known only from a report with a total and no single shots has no count:
+the notes sheet names it. The count does not change with the dose unit or with
+`--dap-values`. Check an exam whose report disagrees with its pictures on the
+console: its count may be wrong too.
 
 ### The DAP values of an exam
 
@@ -253,6 +288,7 @@ These behaviours of the original program are kept:
 - Files without the DICOM header are read. The original skips them.
 - A dose kept in a list inside the file is used when the usual field is empty or
   zero. The original ignores it.
+- The summaries also count images, in a table under the exam counts.
 - A date written `YYYY.MM.DD` is counted in its month; the original makes a
   column such as `.0/2024`. A date with no readable year and month is counted
   under `??/????`.
@@ -343,8 +379,8 @@ src/
   gui/table.rs                  summary table
   gui/theme.rs, about.rs, worker.rs
 tests/
-  cli.rs, gui.rs, reports.rs, units.rs, finding.rs, robustness.rs,
-  common/mod.rs
+  cli.rs, gui.rs, reports.rs, units.rs, finding.rs, images.rs,
+  robustness.rs, common/mod.rs
 tools/
   smoke_test.py                 checks a packaged download
   check_licenses.py             notices cover every shipped crate

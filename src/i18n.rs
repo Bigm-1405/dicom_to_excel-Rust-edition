@@ -56,6 +56,11 @@ pub struct ExcelText {
     pub col_type: &'static str,
     pub summary_title: &'static str,
     pub daily_title: &'static str,
+    /// Titles of the second table of each summary, which counts images.
+    pub images_title: &'static str,
+    pub daily_images_title: &'static str,
+    /// An exam that nothing names.
+    pub no_type: &'static str,
     pub total: &'static str,
     pub sheet_notes: &'static str,
     pub notes_title: &'static str,
@@ -63,6 +68,7 @@ pub struct ExcelText {
     pub note_unit_dgycm2: &'static str,
     pub note_unit_gym2: &'static str,
     pub note_values: &'static str,
+    pub note_images: &'static str,
     pub note_entrance: &'static str,
 }
 
@@ -77,6 +83,9 @@ const EXCEL_IT: ExcelText = ExcelText {
     col_type: "TIPO ESAME",
     summary_title: "RIEPILOGO MENSILE ESAMI",
     daily_title: "RIEPILOGO GIORNALIERO ESAMI",
+    images_title: "RIEPILOGO MENSILE IMMAGINI",
+    daily_images_title: "RIEPILOGO GIORNALIERO IMMAGINI",
+    no_type: "(senza tipo)",
     total: "TOTALE",
     sheet_notes: "Note",
     notes_title: "NOTE: LEGGERE PRIMA DI USARE I DATI",
@@ -84,6 +93,7 @@ const EXCEL_IT: ExcelText = ExcelText {
     note_unit_dgycm2: "Dose: il prodotto dose-area del tag DICOM (0018,115E) è stato letto in dGy·cm², come previsto dallo standard, e convertito in Gy·m² (× 0,00001). Se l'apparecchio scrive già in Gy·m², i valori di questo file sono 100 000 volte troppo bassi: esportare di nuovo scegliendo Gy·m².",
     note_unit_gym2: "Dose: il prodotto dose-area del tag DICOM (0018,115E) è stato letto come già espresso in Gy·m², senza conversione, per scelta di chi ha esportato. Lo standard DICOM prevede dGy·cm²: se l'apparecchio segue lo standard, i valori di questo file sono 100 000 volte troppo alti.",
     note_values: "Per ogni studio è riportato un DAP per ogni immagine che ne contiene uno, nell'ordine in cui le immagini sono state acquisite. I valori non vengono sommati. La stessa esposizione salvata due volte compare una sola volta. Compaiono anche i valori presenti solo nel report di dose dell'apparecchio, senza immagine salvata. I totali per esame indicati nel report non sono riportati.",
+    note_images: "Numero di immagini (seconda tabella dei riepiloghi): si conta ogni scatto, sia quelli di cui è salvata l'immagine, con o senza DAP, sia quelli che risultano solo dal report di dose. La stessa immagine salvata due volte conta una sola volta.",
     note_entrance: "La dose di ingresso (Entrance Dose) non è un prodotto dose-area e non è riportata.",
 };
 
@@ -98,6 +108,9 @@ const EXCEL_EN: ExcelText = ExcelText {
     col_type: "EXAM TYPE",
     summary_title: "MONTHLY EXAM SUMMARY",
     daily_title: "DAILY EXAM SUMMARY",
+    images_title: "MONTHLY IMAGE SUMMARY",
+    daily_images_title: "DAILY IMAGE SUMMARY",
+    no_type: "(no type)",
     total: "TOTAL",
     sheet_notes: "Notes",
     notes_title: "NOTES: READ BEFORE USING THE DATA",
@@ -105,6 +118,7 @@ const EXCEL_EN: ExcelText = ExcelText {
     note_unit_dgycm2: "Dose: the dose-area product in DICOM tag (0018,115E) was read as dGy·cm², as the standard defines it, and converted to Gy·m² (× 0.00001). If your device already writes Gy·m², the values in this file are 100,000 times too low: export again with Gy·m² selected.",
     note_unit_gym2: "Dose: the dose-area product in DICOM tag (0018,115E) was read as already being in Gy·m², with no conversion, as chosen by whoever exported. The DICOM standard defines dGy·cm²: if your device follows it, the values in this file are 100,000 times too high.",
     note_values: "Each study shows one DAP for every image that has one, in the order the images were taken. The values are not added up. One exposure stored twice is listed once. Values that only the device's dose report has, with no saved image, are listed too. The exam totals a report states are not.",
+    note_images: "Number of images (second table of each summary): every shot is counted, those whose picture is saved, with or without a DAP value, and those only the dose report lists. One picture saved twice counts once.",
     note_entrance: "An entrance dose is not a dose-area product and is not reported.",
 };
 
@@ -152,6 +166,26 @@ impl ExcelLang {
         match self.0 {
             Lang::It => format!("Esclusi perché la data non è leggibile: {n}."),
             Lang::En => format!("Left out because their date cannot be read: {n}."),
+        }
+    }
+
+    /// The exam types chosen for a filtered workbook.
+    pub fn note_filtered_types(self, names: &str) -> String {
+        match self.0 {
+            Lang::It => format!("Solo questi tipi di esame: {names}."),
+            Lang::En => format!("Only these exam types: {names}."),
+        }
+    }
+
+    /// Exams that the image count cannot include.
+    pub fn note_no_image_count(self, studies: usize, named: &str) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: esami di cui non si conosce il numero di immagini (solo un report di dose senza i singoli scatti), non contati nella tabella delle immagini: {studies} ({named})."
+            ),
+            Lang::En => format!(
+                "ATTENTION: exams whose number of images is unknown (only a dose report that does not list the single shots), left out of the image table: {studies} ({named})."
+            ),
         }
     }
 
@@ -268,10 +302,10 @@ impl ExcelLang {
     pub fn note_report_disagrees(self, studies: usize, named: &str) -> String {
         match self.0 {
             Lang::It => format!(
-                "ATTENZIONE: il report di dose di alcuni esami non corrisponde a nessuna delle loro immagini salvate. Controllarli sulla console. Esami: {studies} ({named})."
+                "ATTENZIONE: il report di dose di alcuni esami non corrisponde a nessuna delle loro immagini salvate. Controllarli sulla console, anche per il numero di immagini. Esami: {studies} ({named})."
             ),
             Lang::En => format!(
-                "ATTENTION: the dose report of some exams matches none of their saved images. Check them on the console. Exams: {studies} ({named})."
+                "ATTENTION: the dose report of some exams matches none of their saved images. Check them on the console, their number of images too. Exams: {studies} ({named})."
             ),
         }
     }
@@ -280,10 +314,10 @@ impl ExcelLang {
     pub fn note_shared_shots(self, rows: &str) -> String {
         match self.0 {
             Lang::It => format!(
-                "ATTENZIONE: alcune righe contengono lo stesso scatto (stesso identificativo, oppure stesso istante e stesso valore). Un esame salvato due volte conta la dose due volte: controllare. Righe: {rows}."
+                "ATTENZIONE: alcune righe contengono lo stesso scatto (stesso identificativo, oppure stesso istante e stesso valore). Un esame salvato due volte conta due volte dose e immagini: controllare. Righe: {rows}."
             ),
             Lang::En => format!(
-                "ATTENTION: some rows hold the same shot (by its identifier, or by its exact time and value). An exam saved twice counts its dose twice: check them. Rows: {rows}."
+                "ATTENTION: some rows hold the same shot (by its identifier, or by its exact time and value). An exam saved twice counts its dose and images twice: check them. Rows: {rows}."
             ),
         }
     }
@@ -507,6 +541,15 @@ ui_strings! {
     summary_nothing_selected: "Nessun anno selezionato.", "No year selected.";
     by_month: "Esami per mese", "Exams per month";
     by_day: "Esami per giorno", "Exams per day";
+    images_by_month: "Immagini per mese", "Images per month";
+    images_by_day: "Immagini per giorno", "Images per day";
+    types_search: "Cerca un esame…", "Search exams…";
+    types_all: "Tutti gli esami", "All exams";
+    types_none: "Nessun esame", "No exams";
+    types_no_match: "Nessun tipo di esame corrisponde.", "No exam type matches.";
+    types_none_ticked: "Nessun tipo di esame spuntato.", "No exam type is ticked.";
+    filters_empty: "Nessun esame con questi filtri.", "No exam matches these filters.";
+    no_type: "(senza tipo)", "(no type)";
     range_from: "Da:", "From:";
     range_to: "A:", "To:";
     range_any: "Qualsiasi", "Any";
@@ -526,6 +569,7 @@ ui_strings! {
     unknown_age: "Sconosciuta", "Unknown";
     col_exam_type: "TIPO ESAME", "EXAM TYPE";
     col_total: "TOTALE", "TOTAL";
+    col_images: "IMMAGINI", "IMAGES";
     data_quality: "Controlli sulla qualità dei dati", "Data quality checks";
     debug_empty: "Attiva «Debug» e scansiona.", "Enable “Debug” and scan.";
     debug_privacy:
@@ -580,6 +624,9 @@ ui_strings! {
     cli_help_year:
         "Esporta solo questi anni, separati da virgola (es. 2024 o 2023,2024)",
         "Export only these years, comma-separated (e.g. 2024 or 2023,2024)";
+    cli_help_exam:
+        "Esporta solo questo tipo di esame (ripetibile, per più tipi)",
+        "Export only this exam type (repeat for several types)";
     cli_help_debug:
         "Mostra i tag dei primi file DICOM ed esce",
         "Print the tag values of the first DICOM files and exit";
@@ -637,6 +684,24 @@ impl UiLang {
             Lang::En => plural(n, "study", "studies"),
         };
         format!("{n} {word}")
+    }
+
+    /// Heading of the list of exam types.
+    pub fn types_title(self, ticked: usize, all: usize) -> String {
+        match (self.0, ticked == all) {
+            (Lang::It, true) => format!("Tipi di esame: tutti ({all})"),
+            (Lang::It, false) => format!("Tipi di esame: {ticked} di {all}"),
+            (Lang::En, true) => format!("Exam types: all ({all})"),
+            (Lang::En, false) => format!("Exam types: {ticked} of {all}"),
+        }
+    }
+
+    /// Ticks what the search shows and unticks the rest.
+    pub fn types_only_found(self, found: usize) -> String {
+        match self.0 {
+            Lang::It => format!("Solo i trovati ({found})"),
+            Lang::En => format!("Only those found ({found})"),
+        }
     }
 
     pub fn selection_count(self, selected: usize, total: usize) -> String {
@@ -1081,6 +1146,31 @@ impl UiLang {
         match self.0 {
             Lang::It => format!("Non trovati: {invalid}. Anni disponibili: {available}"),
             Lang::En => format!("Not found: {invalid}. Available years: {available}"),
+        }
+    }
+
+    pub fn cli_unknown_exam(self, unknown: &str, available: &str) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Tipo di esame non trovato: {unknown}. Non ho scritto nessun file. Tipi presenti: {available}"
+            ),
+            Lang::En => format!(
+                "Exam type not found: {unknown}. No file was written. Types found: {available}"
+            ),
+        }
+    }
+
+    pub fn cli_selected_types(self, n: usize, types: &str) -> String {
+        match self.0 {
+            Lang::It => format!("{} dei tipi: {types}.", self.studies_count(n)),
+            Lang::En => format!("{} of type(s): {types}.", self.studies_count(n)),
+        }
+    }
+
+    pub fn cli_image_count_by_month(self) -> &'static str {
+        match self.0 {
+            Lang::It => "Conteggio immagini per mese:",
+            Lang::En => "Image count by month:",
         }
     }
 

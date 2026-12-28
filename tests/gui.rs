@@ -504,7 +504,7 @@ fn a_large_summary_table_builds_only_what_is_visible() {
             },
         );
     }
-    // The real window height: the table starts below the fold.
+    // The real window height: the tables start below the fold.
     let mut window = open_sized(
         GuiOverrides {
             ui_lang: Some(Lang::En),
@@ -514,17 +514,24 @@ fn a_large_summary_table_builds_only_what_is_visible() {
         800.0,
     );
     let built = |window: &Window| window.get_all_by_role(Role::Label).count();
+    // Exams and images: two tables of the same shape.
     let names = window.query_all_by_label_contains("RX AREA").count();
-    assert!((14..=16).contains(&names), "{names} rows built");
-    window.get_by_label("Age groups").scroll_to_me();
+    assert!((28..=32).contains(&names), "{names} rows built");
+    window.get_by_label("Images per month").scroll_to_me();
     window.run_steps(60);
-    assert!(shows(&window, "EXAM TYPE"));
-    assert!(shows(&window, "01/2020"));
-    assert!(!shows(&window, "12/2023"), "the last month is off screen");
-    assert!(built(&window) < 600, "{} labels", built(&window));
+    assert_eq!(times(&window, "EXAM TYPE"), 2);
+    assert_eq!(times(&window, "01/2020"), 2);
+    assert_eq!(times(&window, "12/2023"), 0, "the last month is off screen");
+    assert!(built(&window) < 1200, "{} labels", built(&window));
 
-    // Scroll to the far corner: the header and the frozen columns stay.
-    let table = window.get_by_label("EXAM TYPE").rect().center();
+    // Scroll the upper one to the far corner: its header and frozen columns
+    // stay, and the other table does not move.
+    let table = upper(&window, "EXAM TYPE").center();
+    // The page itself may scroll on: measured from the table's own title.
+    let below = |window: &Window| {
+        upper(window, "EXAM TYPE").center() - window.get_by_label("Exams per month").rect().center()
+    };
+    let held = below(&window);
     window.hover_at(table + egui::vec2(150.0, 60.0));
     window.step();
     window.event(egui::Event::MouseWheel {
@@ -535,14 +542,29 @@ fn a_large_summary_table_builds_only_what_is_visible() {
         modifiers: egui::Modifiers::NONE,
     });
     window.run_steps(60);
-    assert!(shows(&window, "12/2023"), "the last month");
-    assert!(!shows(&window, "01/2020"));
+    assert_eq!(times(&window, "12/2023"), 1, "the last month");
+    assert_eq!(times(&window, "01/2020"), 1);
     for frozen in ["EXAM TYPE", "TOTAL"] {
-        assert!(shows(&window, frozen), "{frozen}");
+        // One header per table, and the bottom row is called TOTAL too.
+        assert!(times(&window, frozen) >= 2, "{frozen}");
     }
-    let moved = window.get_by_label("EXAM TYPE").rect().center() - table;
+    let moved = below(&window) - held;
     assert!(moved.length() < 1.0, "the header moved by {moved:?}");
-    assert!(built(&window) < 600, "{} labels", built(&window));
+    assert!(built(&window) < 1200, "{} labels", built(&window));
+}
+
+/// How many widgets read exactly `label`.
+fn times(window: &Window, label: &str) -> usize {
+    window.query_all_by_label(label).count()
+}
+
+/// Where the higher of the widgets reading `label` is.
+fn upper(window: &Window, label: &str) -> egui::Rect {
+    window
+        .query_all_by_label(label)
+        .map(|node| node.rect())
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .expect(label)
 }
 
 /// Days are rows and exam types columns; neither is laid out off screen.
@@ -576,17 +598,26 @@ fn a_large_daily_table_builds_only_what_is_visible() {
         800.0,
     );
     let built = |window: &Window| window.get_all_by_role(Role::Label).count();
-    window.get_by_label("Age groups").scroll_to_me();
+    window.get_by_label("Images per day").scroll_to_me();
     window.run_steps(60);
-    assert!(shows(&window, "EXAM DATE"));
-    assert!(shows(&window, "01/01/2020"));
-    assert!(shows(&window, "RX AREA 00"));
-    assert!(!shows(&window, "10/12/2021"), "the last day is off screen");
-    assert!(!shows(&window, "RX AREA 59"), "so is the last type");
-    assert!(built(&window) < 600, "{} labels", built(&window));
+    assert_eq!(times(&window, "EXAM DATE"), 2);
+    assert_eq!(times(&window, "01/01/2020"), 2);
+    assert_eq!(times(&window, "RX AREA 00"), 2);
+    assert_eq!(
+        times(&window, "10/12/2021"),
+        0,
+        "the last day is off screen"
+    );
+    assert_eq!(times(&window, "RX AREA 59"), 0, "so is the last type");
+    assert!(built(&window) < 1200, "{} labels", built(&window));
 
     // Scroll to the far corner: the header and the frozen columns stay.
-    let table = window.get_by_label("EXAM DATE").rect().center();
+    let table = upper(&window, "EXAM DATE").center();
+    // The page itself may scroll on: measured from the table's own title.
+    let below = |window: &Window| {
+        upper(window, "EXAM DATE").center() - window.get_by_label("Exams per day").rect().center()
+    };
+    let held = below(&window);
     window.hover_at(table + egui::vec2(150.0, 60.0));
     window.step();
     window.event(egui::Event::MouseWheel {
@@ -597,16 +628,17 @@ fn a_large_daily_table_builds_only_what_is_visible() {
         modifiers: egui::Modifiers::NONE,
     });
     window.run_steps(60);
-    assert!(shows(&window, "10/12/2021"), "the last day");
-    assert!(shows(&window, "RX AREA 59"), "the last type");
-    assert!(!shows(&window, "01/01/2020"));
-    assert!(!shows(&window, "RX AREA 00"));
+    assert_eq!(times(&window, "10/12/2021"), 1, "the last day");
+    assert_eq!(times(&window, "RX AREA 59"), 1, "the last type");
+    assert_eq!(times(&window, "01/01/2020"), 1);
+    assert_eq!(times(&window, "RX AREA 00"), 1);
     for frozen in ["EXAM DATE", "TOTAL"] {
-        assert!(shows(&window, frozen), "{frozen}");
+        // One header per table, and the bottom row is called TOTAL too.
+        assert!(times(&window, frozen) >= 2, "{frozen}");
     }
-    let moved = window.get_by_label("EXAM DATE").rect().center() - table;
+    let moved = below(&window) - held;
     assert!(moved.length() < 1.0, "the header moved by {moved:?}");
-    assert!(built(&window) < 600, "{} labels", built(&window));
+    assert!(built(&window) < 1200, "{} labels", built(&window));
 }
 
 /// The logs and debug output sit below the fold; they must still open at a
@@ -901,4 +933,104 @@ fn a_long_list_of_days_builds_only_the_rows_in_view() {
         .click();
     window.run();
     assert!(shows(&window, "240 of 240 studies selected"));
+}
+
+/// Replace what is in the search box of the exam list: the one text field with
+/// no label of its own.
+fn search(window: &mut Window, text: &str) {
+    let found = |window: &Window| {
+        window
+            .get_all_by_role(Role::TextInput)
+            .position(|node| node.accesskit_node().label().is_none())
+            .expect("the search box")
+    };
+    let at = found(window);
+    window
+        .get_all_by_role(Role::TextInput)
+        .nth(at)
+        .unwrap()
+        .focus();
+    settle(window);
+    window.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    window.step();
+    let at = found(window);
+    window
+        .get_all_by_role(Role::TextInput)
+        .nth(at)
+        .unwrap()
+        .type_text(text);
+    settle(window);
+}
+
+/// The exam types of the archive sheet and the image table's grand total.
+fn exported(path: &Path) -> (Vec<String>, String) {
+    let mut book: Xlsx<_> = open_workbook(path).expect("open the workbook");
+    let names = book.sheet_names();
+    let archive = book.worksheet_range(&names[0]).unwrap();
+    let types = archive
+        .rows()
+        .skip(2)
+        .map(|row| row[1].to_string())
+        .collect();
+    let summary = book.worksheet_range(&names[1]).unwrap();
+    let total = summary
+        .rows()
+        .next_back()
+        .unwrap()
+        .last()
+        .unwrap()
+        .to_string();
+    (types, total)
+}
+
+#[test]
+fn exam_types_can_be_ticked_and_searched() {
+    let (_dir, mut window, target) = scanned(Lang::En, Lang::En);
+    let export = |window: &mut Window| {
+        click(window, "Export Excel");
+        if shows(window, "Overwrite") {
+            click(window, "Overwrite");
+        }
+    };
+
+    // Everything is ticked after a scan, and the list is closed.
+    assert!(!shows(&window, "XR FOOT AP  (1)"));
+    assert!(shows(&window, "Images per month"));
+    click(&mut window, "Exam types: all (3)");
+    window.run_steps(20);
+
+    click(&mut window, "XR FOOT AP  (1)");
+    assert!(shows(&window, "Exam types: 2 of 3"));
+    export(&mut window);
+    let (types, images) = exported(&target);
+    assert_eq!(types, ["XR CHEST PA", "XR KNEE LAT"]);
+    assert_eq!(images, "3", "the chest exam has two pictures");
+    assert!(
+        first_note(&target).ends_with("Only these exam types: XR CHEST PA; XR KNEE LAT."),
+        "{}",
+        first_note(&target)
+    );
+
+    // Search, then keep only what it found. The Italian name works too.
+    search(&mut window, "ginocchio");
+    assert!(!shows(&window, "XR CHEST PA  (1)"));
+    click(&mut window, "Only those found (1)");
+    assert!(shows(&window, "Exam types: 1 of 3"));
+    export(&mut window);
+    assert_eq!(exported(&target).0, ["XR KNEE LAT"]);
+    search(&mut window, "nothing like this");
+    assert!(shows(&window, "No exam type matches."));
+    assert!(!shows(&window, "Only those found"));
+
+    click(&mut window, "No exams");
+    assert!(shows(&window, "Exam types: 0 of 3"));
+    assert!(shows(&window, "No exam type is ticked."));
+    assert!(disabled(&window, "Export Excel"));
+    click(&mut window, "All exams");
+    assert!(shows(&window, "Exam types: all (3)"));
+
+    // A new scan forgets the ticks.
+    click(&mut window, "No exams");
+    click(&mut window, "Scan");
+    assert!(shows(&window, "Exam types: all (3)"));
 }

@@ -37,24 +37,22 @@
 
 ## Novità di questa versione
 
-- **Più valori trovati**: si leggono anche i file privi dell'intestazione DICOM
-  e, se il campo consueto è vuoto o zero, un valore tenuto in un elenco interno
-  al file. Nessun valore è calcolato o stimato.
-- **Il foglio *Note* dice cosa controllare**: le righe con lo stesso scatto (un
-  esame salvato due volte conta la dose due volte; nulla viene tolto), gli
-  esami senza DAP o con un valore preso da un elenco, i file con un DAP che non
-  sono immagini radiografiche, i file illeggibili o troncati.
+- **Scelta dei tipi di esame**: in «Anni e filtri» si spuntano quelli da
+  esportare, con una casella di ricerca (da riga di comando `--exam`). La scelta
+  non viene ricordata, e il file filtrato lo dice.
+- **Numero di immagini** nel *Riepilogo Mensile* (e Giornaliero): sotto la
+  tabella degli esami, la stessa tabella conta le immagini eseguite, comprese
+  quelle che risultano solo dal report di dose.
 - Provato con file di prova: controllare qualche esame sulla console.
 
 ## New in this version
 
-- **More values found**: files that lack the DICOM header are read too and, when
-  the usual field is empty or zero, a value kept in a list inside the file. No
-  value is calculated or estimated.
-- **The *Notes* sheet says what to check**: rows that hold the same shot (an
-  exam saved twice counts its dose twice; nothing is removed), exams with no DAP
-  or with a value taken from a list, files with a DAP that are not X-ray images,
-  and unreadable or truncated files.
+- **Choose the exam types**: tick the ones to export under Years & Filters, with
+  a search box (`--exam` on the command line). The choice is not remembered, and
+  a filtered workbook says so.
+- **Number of images** in the *Monthly* (and Daily) *Summary*: under the exam
+  table, the same table counts the images taken, including shots that only the
+  dose report lists.
 - Tested with generated files: check a few exams on the console.
 
 ## Download
