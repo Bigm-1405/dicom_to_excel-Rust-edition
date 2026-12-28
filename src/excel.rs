@@ -289,6 +289,9 @@ pub fn build_workbook(
         .chain((!mixed.is_empty()).then(|| lang.note_mixed_names(mixed.len(), &listed(&mixed))))
         .chain((!odd.is_empty()).then(|| lang.note_report_disagrees(odd.len(), &listed(&odd))))
         .chain((unread > 0).then(|| lang.note_unread_reports(unread)))
+        .chain(
+            (scan.unplaced_reports > 0).then(|| lang.note_unplaced_reports(scan.unplaced_reports)),
+        )
         .chain((!shared.is_empty()).then(|| lang.note_shared_shots(&listed(&shared))))
         .chain(
             (!conflicting.is_empty())

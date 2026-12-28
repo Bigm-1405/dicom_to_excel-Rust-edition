@@ -238,6 +238,8 @@ pub struct ScanReport {
     pub report_only_studies: usize,
     /// Dose reports holding a value that could not be read.
     pub unread_reports: u64,
+    /// Those of them that name no exam, so that nothing of theirs is listed.
+    pub unplaced_reports: u64,
     pub unread_examples: Vec<PathBuf>,
     /// Studies whose dose report speaks against dGy·cm².
     pub unit_doubt_dgycm2: usize,
@@ -967,11 +969,15 @@ pub fn scan(
                 let cut = header.truncated || dose_report.as_ref().is_some_and(|f| f.truncated);
                 report.truncated_files += u64::from(cut);
                 match dose_report {
-                    Some(dose_report)
-                        if dose_report.has_dose() && header_uid(&header).is_some() =>
-                    {
-                        report.dose_reports += 1;
-                        add_report(path, &header, dose_report, &mut found);
+                    Some(dose_report) if dose_report.has_dose() => {
+                        if header_uid(&header).is_some() {
+                            report.dose_reports += 1;
+                            add_report(path, &header, dose_report, &mut found);
+                        } else {
+                            // It cannot be listed with the exam it is of.
+                            report.unplaced_reports += 1;
+                            report.note_unread(Some(path));
+                        }
                     }
                     _ => add_file(path, &header, &mut found, &mut report),
                 }

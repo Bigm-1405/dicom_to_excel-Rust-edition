@@ -231,8 +231,9 @@ fn clock(dose: &ReportDose) -> Option<&str> {
     at.bytes().any(|b| matches!(b, b'1'..=b'9')).then_some(at)
 }
 
-/// A number and its unit as a dose, if both make sense.
-fn dose(number: &str, unit: &str) -> Option<ReportDose> {
+/// A unit as `UNITS` writes it: in lower case, without spaces and carets, and
+/// without the punctuation that may follow it, as in "Gy.m2)".
+fn plain_unit(unit: &str) -> String {
     let unit: String = unit
         .to_lowercase()
         .chars()
@@ -244,7 +245,24 @@ fn dose(number: &str, unit: &str) -> Option<ReportDose> {
             other => other,
         })
         .collect();
-    let (_, size) = UNITS.iter().find(|(name, _)| unit.starts_with(name))?;
+    unit.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '/')
+        .to_string()
+}
+
+/// Whether the unit is one per time, as of a dose rate: "uGy.m2/s".
+fn is_rate(unit: &str) -> bool {
+    let unit = plain_unit(unit);
+    unit.contains('/')
+        || ["s-1", "min-1", "h-1"]
+            .iter()
+            .any(|per| unit.ends_with(per))
+}
+
+/// A number and its unit as a dose, if both make sense. The whole unit counts:
+/// what only begins like a known one is another unit.
+fn dose(number: &str, unit: &str) -> Option<ReportDose> {
+    let unit = plain_unit(unit);
+    let (_, size) = UNITS.iter().find(|(name, _)| *name == unit)?;
     let number = number.trim().replace(',', ".");
     let value = number.parse::<f64>().ok()? * size;
     let step = matching::last_place(&number) * size;
@@ -288,6 +306,21 @@ const TOTAL_WORDS: [&str; 11] = [
     "exam",
     "examination",
 ];
+
+/// Whether a concept's name is one of a dose-area product.
+fn names_a_dap(name: &str) -> bool {
+    const NAMES: [&str; 4] = [
+        "dose area product",
+        "kerma area product",
+        "prodotto dose area",
+        "prodotto kerma area",
+    ];
+    let name = name.to_lowercase().replace('-', " ");
+    NAMES.iter().any(|known| name.contains(known))
+        || name
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| word == "dap" || word == "kap")
+}
 
 /// Whether a concept's name says that its figures are sums.
 fn names_a_total(name: &str) -> bool {
@@ -427,21 +460,22 @@ impl Collector {
             return;
         };
         let meaning = item.meaning.to_lowercase();
-        if item.code == CODE_DOSE
-            || item.code == CODE_TOTAL
-            || meaning.contains("dose area product")
-        {
-            let total = item.code == CODE_TOTAL || names_a_total(&meaning);
-            let before = item.found.len();
-            if !item.number.is_empty() {
+        let named = item.code == CODE_DOSE || item.code == CODE_TOTAL || names_a_dap(&meaning);
+        let total = item.code == CODE_TOTAL || names_a_total(&meaning);
+        if !item.number.is_empty() {
+            // The unit alone says what a number is, whatever it is called. A
+            // rate is no dose.
+            if !is_rate(&item.unit) {
                 let stated = dose(&item.number, &item.unit);
+                item.unread |= named && !total && stated.is_none();
                 item.found.extend(stated.map(|dose| (total, dose)));
-            } else if !item.text.is_empty() {
-                let words = format!("dose area product {}", item.text);
-                item.found
-                    .extend(stated_in_words(&words).map(|(_, dose)| (total, dose)));
             }
-            let figure = !item.number.is_empty() || item.text.chars().any(|c| c.is_ascii_digit());
+        } else if named && !item.text.is_empty() {
+            let before = item.found.len();
+            let words = format!("dose area product {}", item.text);
+            item.found
+                .extend(stated_in_words(&words).map(|(_, dose)| (total, dose)));
+            let figure = item.text.chars().any(|c| c.is_ascii_digit());
             item.unread |= !total && figure && item.found.len() == before;
         } else if item.code == CODE_STARTED || meaning == "datetime started" {
             parent.started = moment(&item.datetime);

@@ -503,6 +503,17 @@ impl ExcelLang {
         }
     }
 
+    pub fn note_unplaced_reports(self, files: u64) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: alcuni report di dose non indicano di quale esame sono, quindi i loro valori mancano in questo file. Report: {files}."
+            ),
+            Lang::En => format!(
+                "ATTENTION: some dose reports do not say which exam they are of, so their values are missing from this file. Reports: {files}."
+            ),
+        }
+    }
+
     pub fn note_report_only(self, n: usize) -> String {
         match self.0 {
             Lang::It => format!(
@@ -1155,10 +1166,10 @@ impl UiLang {
     pub fn warn_unread_reports(self, files: u64) -> String {
         match self.0 {
             Lang::It => format!(
-                "Report di dose con valori che non è stato possibile leggere (unità o dicitura sconosciuta): {files}"
+                "Report di dose con valori che non è stato possibile leggere (unità o dicitura sconosciuta, o nessun esame indicato): {files}"
             ),
             Lang::En => format!(
-                "Dose reports with values that could not be read (unit or wording not understood): {files}"
+                "Dose reports with values that could not be read (unit or wording not understood, or no exam named): {files}"
             ),
         }
     }

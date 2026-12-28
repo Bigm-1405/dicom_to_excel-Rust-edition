@@ -1217,6 +1217,82 @@ fn f14_an_impossible_report_value_is_highlighted() {
 }
 // <<< F-14
 
+// >>> F-16
+#[test]
+fn f16_a_dose_report_is_not_dropped_silently() {
+    let mut silent = Vec::new();
+    for (concept, study_uid) in [
+        ("DAP", STUDY),
+        ("Dose-Area Product", STUDY),
+        ("Kerma Area Product", STUDY),
+        ("Prodotto dose area", STUDY),
+        ("Dose Area Product", ""), // A good report that lost its StudyInstanceUID.
+    ] {
+        let exam = Folder::new();
+        exam.image(
+            "IM1",
+            Image {
+                dose: "1.5",
+                time: "101500",
+                ..Image::default()
+            },
+        );
+        exam.sr(
+            "SR",
+            XRAY_DOSE_SR,
+            study_uid,
+            vec![
+                container(
+                    EVENT,
+                    vec![
+                        number(("", concept), "1.5e-05", "Gy.m2"),
+                        started("20230115101500"),
+                    ],
+                ),
+                container(
+                    EVENT,
+                    vec![
+                        number(("", concept), "2.0e-05", "Gy.m2"),
+                        started("20230115101600"),
+                    ],
+                ),
+            ],
+        );
+        let result = exam.scan();
+        let read: usize = result.records.iter().map(|r| doses(r).len()).sum();
+        if read < 2 && result.report.unread_reports == 0 {
+            let said = warnings(&result);
+            silent.push(format!(
+                "{concept:?}, study UID {study_uid:?}: {}; warnings {said:?}",
+                rows(&result)[0]
+            ));
+        }
+    }
+    assert!(silent.is_empty(), "{silent:#?}");
+}
+
+#[test]
+fn f16_a_dose_rate_is_not_a_dose() {
+    // Today the name is enough. If the unit becomes enough, too, this matters even more.
+    let exam = Folder::new();
+    let rate = number(("", "Dose Area Product Rate"), "3", "uGy.m2/s");
+    exam.sr(
+        "SR",
+        XRAY_DOSE_SR,
+        STUDY,
+        vec![container(
+            EVENT,
+            vec![rate, number(DAP, "2.1e-07", "Gy.m2")],
+        )],
+    );
+    let result = exam.scan();
+    assert_eq!(
+        (doses(&result.records[0]), result.report.unread_reports),
+        (vec!["2.10e-07 (report)".to_string()], 0)
+    );
+}
+// <<< F-16
+
 // >>> F-17
 #[test]
 fn f17_a_report_of_another_procedure_is_not_an_xray_exam() {
@@ -2145,4 +2221,82 @@ fn f07_sums_under_other_names_leave_a_report_of_sums_only_with_no_exposure() {
     assert_eq!(doses(&result.records[0]), ["1.50e-05"]);
     assert_eq!(result.report.dose_reports, 1);
     assert_eq!(result.report.unread_reports, 0);
+}
+
+#[test]
+fn f16_only_a_dose_area_unit_makes_a_figure_a_dose() {
+    let exam = Folder::new();
+    exam.image(
+        "IM1",
+        Image {
+            dose: "1.5",
+            ..Image::default()
+        },
+    );
+    // The figures a CT report holds: none is a dose-area product.
+    exam.sr(
+        "SR",
+        XRAY_DOSE_SR,
+        STUDY,
+        vec![container(
+            EVENT,
+            vec![
+                number(("113838", "DLP"), "46.57", "mGy.cm"),
+                number(("113830", "Mean CTDIvol"), "5", "mGy"),
+                number(("113813", "CT Dose Length Product Total"), "100", "mGy.cm"),
+                number(("X1", "Dose Area Product Rate"), "3", "uGy.m2.s-1"),
+                number(("X2", "DAP rate"), "3", "uGy.m2/min"),
+            ],
+        )],
+    );
+    let result = exam.scan();
+    assert_eq!(doses(&result.records[0]), ["1.50e-05"]);
+    assert_eq!(result.report.unread_reports, 0);
+}
+
+#[test]
+fn f16_a_unit_may_end_in_punctuation_but_not_go_on() {
+    for (unit, read) in [
+        ("Gy.m2)", true),
+        ("Gy.m2.", true),
+        ("Gy.m2x", false),
+        ("Gy.m2.K", false),
+        ("Gy.m23", false),
+    ] {
+        let exam = Folder::new();
+        let report = number(("X1", "DAP"), "2.1e-05", unit);
+        exam.sr(
+            "SR",
+            XRAY_DOSE_SR,
+            STUDY,
+            vec![container(EVENT, vec![report])],
+        );
+        let result = exam.scan();
+        let found = result.records.first().map(doses).unwrap_or_default();
+        assert_eq!(!found.is_empty(), read, "{unit}");
+        assert_eq!(result.report.unread_reports, u64::from(!read), "{unit}");
+    }
+}
+
+#[test]
+fn f16_a_report_of_no_exam_is_named_in_the_notes() {
+    let exam = Folder::new();
+    exam.image(
+        "IM1",
+        Image {
+            dose: "1.5",
+            ..Image::default()
+        },
+    );
+    let report = number(DAP, "2.1e-05", "Gy.m2");
+    exam.sr(
+        "LOST",
+        XRAY_DOSE_SR,
+        "",
+        vec![container(EVENT, vec![report])],
+    );
+    let result = exam.scan();
+    assert_eq!(result.report.unplaced_reports, 1);
+    assert!(warnings(&result).contains("LOST"));
+    assert!(notes(&result).contains("do not say which exam"));
 }
