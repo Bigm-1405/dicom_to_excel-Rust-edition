@@ -11,16 +11,21 @@
 //! the original script skipped them without a word, and whatever dose they hold.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
+use std::rc::Rc;
 
+use dicom_core::header::DataElementHeader;
 use dicom_core::{Length, PrimitiveValue, Tag};
 use dicom_dictionary_std::tags;
-use dicom_parser::dataset::DataToken;
+use dicom_parser::dataset::lazy_read::LazyDataSetReader;
 use dicom_parser::dataset::read::{DataSetReader, DataSetReaderOptions};
+use dicom_parser::dataset::{DataToken, LazyDataToken};
+use dicom_parser::stateful::decode::DynStatefulDecoder;
 use dicom_transfer_syntax_registry::{TransferSyntax, entries};
 use flate2::read::DeflateDecoder;
 
@@ -67,6 +72,10 @@ const MAX_INFLATED_VALUE: u64 = 256 * 1024 * 1024;
 /// Upper bound on how much of a deflated stream is inflated at all, so a small
 /// crafted file cannot keep the scan busy for hours.
 const MAX_INFLATED_STREAM: u64 = 1024 * 1024 * 1024;
+
+/// A value larger than this is not read just to be thrown away: the file is
+/// read again, passing over every value that nobody asks for.
+const MAX_EAGER_VALUE: u64 = 16 * 1024 * 1024;
 
 /// Magic code preceding the file meta group.
 const MAGIC: &[u8] = b"DICM";
@@ -158,6 +167,10 @@ pub(crate) trait Visitor {
     /// Whether anything is collected yet. A file that is cut short is then
     /// still of use.
     fn has_values(&self) -> bool;
+    /// Whether the value of the element just announced is used.
+    fn needs(&self, header: &DataElementHeader) -> bool;
+    /// Forget everything: the file is about to be read a second time.
+    fn reset(&mut self);
 }
 
 /// Read the wanted header values of one file.
@@ -201,16 +214,27 @@ pub(crate) fn read_data_set(path: &Path, visitor: &mut dyn Visitor) -> Result<En
     }
 
     // A malformed file must never take the whole scan down.
-    let truncated = catch_unwind(AssertUnwindSafe(|| {
-        let reader = BufReader::new(file);
-        if bare && !meta_first {
-            walk_little_endian(reader, true, file_len, visitor)
-        } else {
-            parse_after_magic(reader, file_len, visitor)
-        }
-    }))
-    .unwrap_or_else(|_| Err(ReadError::Unreadable("parser panicked".to_string())));
-    match truncated {
+    let parse = |file: File, visitor: &mut dyn Visitor, skipping: bool| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let reader = BufReader::new(file);
+            if bare && !meta_first {
+                walk_little_endian(reader, true, file_len, visitor, skipping)
+            } else {
+                parse_after_magic(reader, file_len, visitor, skipping)
+            }
+        }))
+        .unwrap_or_else(|_| Err(ReadError::Unreadable("parser panicked".to_string())))
+    };
+    let start = file.stream_position().map_err(unreadable)?;
+    let mut truncated = parse(file, visitor, false);
+    if matches!(truncated, Ok(None)) {
+        let mut file = File::open(path).map_err(unreadable)?;
+        file.seek(SeekFrom::Start(start)).map_err(unreadable)?;
+        visitor.reset();
+        truncated = parse(file, visitor, true);
+    }
+    // Skipping, nothing is too large to go on.
+    match truncated.map(Option::unwrap_or_default) {
         Ok(truncated) => Ok(Ending { truncated, bare }),
         // Without the magic code nothing says the file was DICOM at all.
         Err(_) if bare => Err(ReadError::NotDicom),
@@ -248,7 +272,8 @@ fn parse_after_magic(
     mut reader: BufReader<File>,
     file_len: u64,
     visitor: &mut dyn Visitor,
-) -> Result<bool, ReadError> {
+    skipping: bool,
+) -> Result<Option<bool>, ReadError> {
     let syntax = read_meta_group(&mut reader).map_err(unreadable)?;
     match syntax.as_deref() {
         Some("1.2.840.10008.1.2.2") => walk(
@@ -256,12 +281,14 @@ fn parse_after_magic(
             &entries::EXPLICIT_VR_BIG_ENDIAN.erased(),
             file_len,
             visitor,
+            skipping,
         ),
         Some("1.2.840.10008.1.2.1.99") => walk_little_endian(
             BufReader::new(DeflateDecoder::new(reader).take(MAX_INFLATED_STREAM)),
             false,
             MAX_INFLATED_VALUE,
             visitor,
+            skipping,
         ),
         // Compressed and private syntaxes encode the data set as explicit VR.
         declared => walk_little_endian(
@@ -269,6 +296,7 @@ fn parse_after_magic(
             declared == Some("1.2.840.10008.1.2"),
             file_len,
             visitor,
+            skipping,
         ),
     }
 }
@@ -282,7 +310,8 @@ fn walk_little_endian<R: Read>(
     declared_implicit: bool,
     max_value: u64,
     visitor: &mut dyn Visitor,
-) -> Result<bool, ReadError> {
+    skipping: bool,
+) -> Result<Option<bool>, ReadError> {
     let mut head = Vec::with_capacity(6);
     source
         .by_ref()
@@ -303,6 +332,7 @@ fn walk_little_endian<R: Read>(
         &syntax,
         max_value,
         visitor,
+        skipping,
     )
 }
 
@@ -379,14 +409,29 @@ fn is_truncation(error: &(dyn std::error::Error + 'static)) -> bool {
         .any(|e| e.kind() == io::ErrorKind::UnexpectedEof)
 }
 
+/// The size a header declares, checked before the value is read and so before
+/// it is allocated.
+fn check_length(tag: Tag, length: Length, max_value: u64) -> Result<(), ReadError> {
+    if exceeds(length, max_value) {
+        return Err(ReadError::Unreadable(format!(
+            "element {tag} declares more bytes than the file holds"
+        )));
+    }
+    Ok(())
+}
+
 /// Give each token of the data set to `visitor`. Returns whether the data ends
-/// early.
+/// early, or `None` if a value is too large to be read and `skipping` is off.
 fn walk<R: Read>(
     source: R,
     syntax: &TransferSyntax,
     max_value: u64,
     visitor: &mut dyn Visitor,
-) -> Result<bool, ReadError> {
+    skipping: bool,
+) -> Result<Option<bool>, ReadError> {
+    if skipping {
+        return walk_skipping(source, syntax, max_value, visitor).map(Some);
+    }
     let reader =
         DataSetReader::new_with_ts_options(source, syntax, DataSetReaderOptions::default())
             .map_err(unreadable)?;
@@ -398,7 +443,7 @@ fn walk<R: Read>(
             Ok(token) => token,
             // As pydicom does, keep what a truncated file still holds. The
             // half-read value is dropped, unlike pydicom: it would be wrong.
-            Err(error) if is_truncation(&error) && visitor.has_values() => return Ok(true),
+            Err(error) if is_truncation(&error) && visitor.has_values() => return Ok(Some(true)),
             Err(error) => return Err(unreadable(error)),
         };
         let declared = match &token {
@@ -414,19 +459,122 @@ fn walk<R: Read>(
         }
         if !visitor.token(token) {
             // It has all it wants: what follows does not matter.
-            return Ok(false);
+            return Ok(Some(false));
         }
-        // Checked before the value is read, and so before it is allocated.
-        if let Some((tag, length)) = declared
-            && exceeds(length, max_value)
-        {
-            return Err(ReadError::Unreadable(format!(
-                "element {tag} declares more bytes than the file holds"
-            )));
+        if let Some((tag, length)) = declared {
+            check_length(tag, length, max_value)?;
+            if exceeds(length, MAX_EAGER_VALUE) {
+                return Ok(None);
+            }
         }
     }
     // The parser takes an end just before an element, or within its tag, for
     // the end of the data set, even inside a list.
+    Ok(Some(open > 0))
+}
+
+/// Counts the bytes really read: skipping does not say when a file ends early.
+struct Counted<R> {
+    source: R,
+    read: Rc<Cell<u64>>,
+}
+
+impl<R: Read> Read for Counted<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let n = self.source.read(buffer)?;
+        self.read.set(self.read.get() + n as u64);
+        Ok(n)
+    }
+}
+
+/// `walk`, passing over the values nobody asks for instead of reading them into
+/// memory: a file may hold an element of gigabytes.
+fn walk_skipping<R: Read>(
+    source: R,
+    syntax: &TransferSyntax,
+    max_value: u64,
+    visitor: &mut dyn Visitor,
+) -> Result<bool, ReadError> {
+    let read = Rc::new(Cell::new(0));
+    let source = Counted {
+        source,
+        read: Rc::clone(&read),
+    };
+    let decoder = DynStatefulDecoder::new_with_ts(source, syntax, 0).map_err(unreadable)?;
+    let mut reader = LazyDataSetReader::new(decoder);
+
+    let mut open = 0u64;
+    // Whether an error means that the file is cut short, as `walk` has it.
+    let cut = |error: &(dyn std::error::Error + 'static), visitor: &dyn Visitor| {
+        is_truncation(error) && visitor.has_values()
+    };
+    loop {
+        let Some(token) = reader.advance() else {
+            break;
+        };
+        let token = match token {
+            Ok(token) => token,
+            Err(error) if cut(&error, visitor) => return Ok(true),
+            Err(error) => return Err(unreadable(error)),
+        };
+        // An item delimiter outside any list: `walk`'s parser ignores it, this
+        // one would now expect an item, so a new one takes over.
+        if open == 0 && matches!(token, LazyDataToken::ItemEnd) {
+            reader = LazyDataSetReader::new(reader.into_decoder());
+            continue;
+        }
+        let mut declared = None;
+        let token = match token {
+            LazyDataToken::ElementHeader(header) => {
+                declared = Some((header.tag, header.len));
+                DataToken::ElementHeader(header)
+            }
+            LazyDataToken::SequenceStart { tag, len } => DataToken::SequenceStart { tag, len },
+            LazyDataToken::PixelSequenceStart => DataToken::PixelSequenceStart,
+            LazyDataToken::ItemStart { len } => DataToken::ItemStart { len },
+            LazyDataToken::ItemEnd => DataToken::ItemEnd,
+            LazyDataToken::SequenceEnd => DataToken::SequenceEnd,
+            value => {
+                let (wanted, length) = match &value {
+                    LazyDataToken::LazyValue { header, .. } => {
+                        (visitor.needs(header), header.len.0)
+                    }
+                    LazyDataToken::LazyItemValue { len, .. } => (false, *len),
+                    _ => (false, 0),
+                };
+                if wanted {
+                    match value.into_value() {
+                        Ok(value) => DataToken::PrimitiveValue(value),
+                        Err(error) if cut(&error, visitor) => return Ok(true),
+                        Err(error) => return Err(unreadable(error)),
+                    }
+                } else {
+                    let before = read.get();
+                    match value.skip() {
+                        Ok(()) if read.get() - before >= u64::from(length) => continue,
+                        // Passed over past the end of the file, without a word.
+                        Ok(()) if visitor.has_values() => return Ok(true),
+                        Ok(()) => return Err(unreadable("the file ends inside a value")),
+                        Err(error) if cut(&error, visitor) => return Ok(true),
+                        Err(error) => return Err(unreadable(error)),
+                    }
+                }
+            }
+        };
+        match token {
+            DataToken::SequenceStart { .. }
+            | DataToken::PixelSequenceStart
+            | DataToken::ItemStart { .. } => open += 1,
+            DataToken::SequenceEnd | DataToken::ItemEnd => open = open.saturating_sub(1),
+            _ => {}
+        }
+        if !visitor.token(token) {
+            return Ok(false);
+        }
+        if let Some((tag, length)) = declared {
+            check_length(tag, length, max_value)?;
+        }
+    }
     Ok(open > 0)
 }
 
@@ -501,5 +649,14 @@ impl Visitor for HeaderCollector {
 
     fn has_values(&self) -> bool {
         !self.header.values.is_empty()
+    }
+
+    fn needs(&self, header: &DataElementHeader) -> bool {
+        // The parser itself needs the character set.
+        self.pending.is_some() || header.tag == tags::SPECIFIC_CHARACTER_SET
+    }
+
+    fn reset(&mut self) {
+        *self = Self::default();
     }
 }

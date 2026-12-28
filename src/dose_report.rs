@@ -7,7 +7,8 @@
 use std::path::Path;
 use std::sync::LazyLock;
 
-use dicom_core::{PrimitiveValue, Tag};
+use dicom_core::header::DataElementHeader;
+use dicom_core::{PrimitiveValue, Tag, VR};
 use dicom_dictionary_std::tags;
 use dicom_parser::dataset::DataToken;
 use regex::Regex;
@@ -727,6 +728,20 @@ impl Visitor for Collector {
 
     fn has_values(&self) -> bool {
         self.any_value
+    }
+
+    fn needs(&self, header: &DataElementHeader) -> bool {
+        // Any text may state a dose; what is binary states none, unless it is
+        // one of the tree's elements stored as `UN`.
+        !matches!(
+            header.vr,
+            VR::OB | VR::OW | VR::OF | VR::OD | VR::OL | VR::OV | VR::UN
+        ) || TREE_TAGS.contains(&header.tag)
+            || header.tag == tags::SPECIFIC_CHARACTER_SET
+    }
+
+    fn reset(&mut self) {
+        *self = Self::new();
     }
 }
 
