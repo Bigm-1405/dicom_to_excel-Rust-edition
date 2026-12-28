@@ -335,6 +335,18 @@ impl ExcelLang {
     }
 
     /// `named` tells which exams they are.
+    pub fn note_equal_doses(self, studies: usize, named: &str) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: in alcuni esami ci sono dosi uguali che nulla distingue: possono essere due esposizioni o la stessa salvata due volte. Sono elencate entrambe. Esami: {studies} ({named})."
+            ),
+            Lang::En => format!(
+                "ATTENTION: some exams have equal doses that nothing tells apart: they may be two exposures or one saved twice. Both are listed. Exams: {studies} ({named})."
+            ),
+        }
+    }
+
+    /// `named` tells which exams they are.
     pub fn note_mixed_names(self, studies: usize, named: &str) -> String {
         match self.0 {
             Lang::It => format!(

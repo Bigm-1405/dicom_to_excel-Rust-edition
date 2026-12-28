@@ -15,6 +15,7 @@ use crate::domain::{
 };
 use crate::dose_report::{self, DoseReport, ReportDose, Source, read_dose_report};
 use crate::i18n::UiLang;
+use crate::matching;
 use crate::names::{self, Name};
 
 /// Exam description tags, highest priority first.
@@ -77,6 +78,8 @@ pub struct StudyRecord {
     /// Its pictures are described as different things, such as a chest and a
     /// knee, so one type cannot describe them all.
     pub mixed_names: bool,
+    /// It lists equal doses that may be two exposures or one saved twice.
+    pub indistinct_doses: bool,
 }
 
 /// What automatic mode goes by, best first.
@@ -549,10 +552,12 @@ const DEVICE_TAGS: [dicom_core::Tag; 4] = [
 struct Dose {
     /// When it was taken: date, time and instance number.
     taken: (String, String, u64),
-    /// Acquisition date and time; empty if the image has no acquisition time.
+    /// Acquisition date and time, to the second or finer; empty otherwise.
     acquired: String,
     raw: String,
     value: f64,
+    /// One unit of the last digit that `raw` writes.
+    step: f64,
     /// Found inside a sequence, not where the standard puts it.
     nested: bool,
     /// Irradiation Event UID.
@@ -573,45 +578,132 @@ struct Undosed {
     copy: bool,
 }
 
-/// What two images of one exposure have in common. All include the value, so
-/// images that disagree about the dose are always listed separately.
-#[derive(PartialEq, Eq, Hash)]
-enum Exposure {
-    /// The device says they are one irradiation.
-    Event(String, u64),
-    /// Acquired at the same instant: a second rendering of one shot.
-    Instant(String, u64),
-    /// The same image stored twice.
-    Image(String, u64),
-    Unknown(usize),
+/// The exposures already listed, by what tells one from another. Two images are
+/// one exposure if they are the same file with the same value; or name the same
+/// irradiation with values equal but for rounding; or were acquired in the same
+/// second with the same value, unless both name an irradiation. Each entry says
+/// which exposure it belongs to.
+#[derive(Default)]
+struct Listed<'a> {
+    files: HashMap<(&'a str, u64), usize>,
+    /// The values and their last digits of each irradiation.
+    events: HashMap<&'a str, Vec<(f64, f64, usize)>>,
+    /// By moment and value: whether an image there names no irradiation.
+    moments: HashMap<(&'a str, u64), (bool, usize)>,
 }
 
-impl Dose {
-    fn exposure(&self, position: usize) -> Exposure {
-        let value = self.value.to_bits();
-        if !self.event.is_empty() {
-            Exposure::Event(self.event.clone(), value)
-        } else if !self.acquired.is_empty() {
-            Exposure::Instant(self.acquired.clone(), value)
-        } else if !self.instance.is_empty() {
-            Exposure::Image(self.instance.clone(), value)
-        } else {
-            Exposure::Unknown(position)
+/// No irradiation has this many values: a crafted file must not make every
+/// image be compared with every other.
+const MAX_VALUES_OF_ONE_EVENT: usize = 64;
+
+impl<'a> Listed<'a> {
+    /// Takes in the image at `place`. Returns the place of its exposure: its own,
+    /// or that of the image it repeats.
+    fn take(&mut self, dose: &'a Dose, place: usize) -> usize {
+        let value = dose.value.to_bits();
+        let named = !dose.event.is_empty();
+        let file = (dose.instance.as_str(), value);
+        let moment = (dose.acquired.as_str(), value);
+        let known = self
+            .files
+            .get(&file)
+            .copied()
+            .or_else(|| {
+                let same = self.events.get(dose.event.as_str())?;
+                same.iter()
+                    .find(|&&(other, step, _)| matching::close(dose.value, dose.step, other, step))
+                    .map(|&(.., of)| of)
+            })
+            .or_else(|| {
+                let &(unnamed, of) = self.moments.get(&moment)?;
+                (unnamed || !named).then_some(of)
+            });
+        let of = known.unwrap_or(place);
+        // A copy of this file is the same exposure, also if it is not listed itself.
+        if !dose.instance.is_empty() {
+            self.files.entry(file).or_insert(of);
         }
+        // So is one of its second: but a copy that is not listed may only add the
+        // moment, never open it to other irradiations.
+        if !dose.acquired.is_empty() {
+            let entry = self.moments.entry(moment).or_insert((false, of));
+            entry.0 |= known.is_none() && !named;
+        }
+        if known.is_none() && named {
+            let values = self.events.entry(&dose.event).or_default();
+            if values.len() < MAX_VALUES_OF_ONE_EVENT {
+                values.push((dose.value, dose.step, of));
+            }
+        }
+        of
     }
 }
 
 /// The images of a study's exposures, first taken first, each exposure once.
 fn exposures(mut doses: Vec<Dose>) -> Vec<Dose> {
     // Images of the same moment go by their identifier, never by file name.
-    doses.sort_by(|a, b| (&a.taken, &a.instance, &a.raw).cmp(&(&b.taken, &b.instance, &b.raw)));
-    let mut seen = HashSet::new();
-    doses
+    fn order(a: &Dose, b: &Dose) -> std::cmp::Ordering {
+        (&a.taken, &a.instance, &a.raw, &a.event).cmp(&(&b.taken, &b.instance, &b.raw, &b.event))
+    }
+    // Those that say most are looked at first: with an irradiation id, then with
+    // a time, so that a poorer copy finds them.
+    doses.sort_by(|a, b| {
+        let poor = |dose: &Dose| (dose.event.is_empty(), dose.acquired.is_empty());
+        poor(a).cmp(&poor(b)).then_with(|| order(a, b))
+    });
+    let of: Vec<usize> = {
+        let mut listed = Listed::default();
+        let places = doses.iter().enumerate();
+        places
+            .map(|(place, dose)| listed.take(dose, place))
+            .collect()
+    };
+    // Of an exposure's copies, the value is that of the best one: in the standard
+    // place, and most precise.
+    let mut best: Vec<usize> = (0..doses.len()).collect();
+    for (place, &of) in of.iter().enumerate() {
+        let rank = |dose: &Dose| (dose.nested, dose.step);
+        if rank(&doses[place]) < rank(&doses[best[of]]) {
+            best[of] = place;
+        }
+    }
+    for (place, &from) in best.iter().enumerate() {
+        if from != place {
+            let Dose {
+                value,
+                step,
+                nested,
+                ..
+            } = doses[from];
+            let raw = doses[from].raw.clone();
+            let dose = &mut doses[place];
+            (dose.raw, dose.value, dose.step, dose.nested) = (raw, value, step, nested);
+        }
+    }
+    let mut kept: Vec<Dose> = doses
         .into_iter()
+        .zip(of)
         .enumerate()
-        .filter(|(position, dose)| seen.insert(dose.exposure(*position)))
-        .map(|(_, dose)| dose)
-        .collect()
+        .filter_map(|(place, (dose, of))| (of == place).then_some(dose))
+        .collect();
+    kept.sort_by(order);
+    kept
+}
+
+/// Whether equal doses remain of which nothing says whether they are two
+/// exposures or one picture saved twice: no irradiation id, no time to the
+/// second and no line in the report. `stated` tells which images have one.
+fn indistinct(images: &[Dose], stated: &[bool]) -> bool {
+    // By value: how many images with an identifier, and whether one says nothing.
+    let mut equal: HashMap<u64, (usize, bool)> = HashMap::new();
+    for (dose, stated) in images.iter().zip(stated) {
+        if !dose.instance.is_empty() {
+            let same = equal.entry(dose.value.to_bits()).or_default();
+            same.0 += 1;
+            same.1 |= dose.event.is_empty() && dose.acquired.is_empty() && !stated;
+        }
+    }
+    equal.values().any(|&(images, silent)| images > 1 && silent)
 }
 
 /// Whether a time of day says at least the second, and is not the zeros that
@@ -674,12 +766,7 @@ impl<'a> Seen<'a> {
 fn silent_shots(doses: &[Dose], others: &[Undosed]) -> usize {
     let mut seen = Seen::default();
     for dose in doses {
-        let exact = dose
-            .acquired
-            .split_once(' ')
-            .is_some_and(|(_, time)| to_the_second(time));
-        let acquired = if exact { dose.acquired.as_str() } else { "" };
-        seen.add(&dose.event, acquired, &dose.instance);
+        seen.add(&dose.event, &dose.acquired, &dose.instance);
     }
     let radiographs = !doses.is_empty() || others.iter().any(|picture| !picture.copy);
     let mut pictures: Vec<&Undosed> = others
@@ -720,16 +807,20 @@ fn images_taken(with_value: usize, without: usize, report_only: usize, unrelated
     }
 }
 
-/// A study's values as the workbook lists them, the images' read in `unit`.
-fn list(images: &[Dose], reported: &[ReportDose], unit: DapUnit) -> Vec<Dap> {
-    let values: Vec<_> = images
+/// The images' values in `unit`, with when each was taken, as matching needs them.
+fn in_unit(images: &[Dose], unit: DapUnit) -> Vec<(f64, (&str, &str))> {
+    images
         .iter()
         .map(|dose| {
             let taken = (dose.taken.0.as_str(), dose.taken.1.as_str());
             (unit.in_gym2(dose.value), taken)
         })
-        .collect();
-    dose_report::listing(&values, reported)
+        .collect()
+}
+
+/// A study's values as the workbook lists them, the images' read in `unit`.
+fn list(images: &[Dose], reported: &[ReportDose], unit: DapUnit) -> Vec<Dap> {
+    dose_report::listing(&in_unit(images, unit), reported)
         .into_iter()
         .map(|source| match source {
             Source::Image(i) => Dap {
@@ -893,6 +984,8 @@ pub fn scan(
             && disagrees_in(&images, &study.reported, DapUnit::DGyCm2)
             && disagrees_in(&images, &study.reported, DapUnit::GyM2);
         let images_taken = images_taken(images.len(), silent, report_only, unrelated);
+        let stated = dose_report::stated(&in_unit(&images, auto_unit), &study.reported);
+        let indistinct_doses = indistinct(&images, &stated);
         records.push(StudyRecord {
             date: domain::format_date(&date),
             age,
@@ -913,6 +1006,7 @@ pub fn scan(
             images_taken,
             contradictory,
             mixed_names,
+            indistinct_doses,
         });
     }
     report.shared_shots = same_shots(&records.iter().collect::<Vec<_>>())
@@ -1246,16 +1340,40 @@ fn attach_reports(found: &mut Found, report: &mut ScanReport) {
     }
 }
 
+/// Date and time of day of the acquisition, without the zeros a fraction of a
+/// second ends in; from AcquisitionDateTime where only that has a time.
+fn acquisition(header: &DicomHeader) -> (String, String) {
+    let text = |tag| header.value(tag).unwrap_or("");
+    let time = text(tags::ACQUISITION_TIME);
+    if time.is_empty()
+        && let Some((day, time)) = dose_report::moment(text(tags::ACQUISITION_DATE_TIME))
+        && !time.is_empty()
+    {
+        return (day, time);
+    }
+    (
+        text(tags::ACQUISITION_DATE).to_string(),
+        dose_report::trimmed(time),
+    )
+}
+
 /// When a file was made: acquisition (or else content) date and time, instance
 /// number and SOP Instance UID.
 fn taken(header: &DicomHeader) -> (String, String, u64, String) {
-    let text = |tags: &[dicom_core::Tag]| header.first(tags).unwrap_or("").to_string();
+    let (mut date, mut time) = acquisition(header);
+    let text = |tag| header.value(tag).unwrap_or("").to_string();
+    if date.is_empty() {
+        date = text(tags::CONTENT_DATE);
+    }
+    if time.is_empty() {
+        time = dose_report::trimmed(&text(tags::CONTENT_TIME));
+    }
     let number = header.value(tags::INSTANCE_NUMBER);
     (
-        text(&[tags::ACQUISITION_DATE, tags::CONTENT_DATE]),
-        text(&[tags::ACQUISITION_TIME, tags::CONTENT_TIME]),
+        date,
+        time,
         number.and_then(|n| n.parse().ok()).unwrap_or(0),
-        text(&[tags::SOP_INSTANCE_UID]),
+        text(tags::SOP_INSTANCE_UID),
     )
 }
 
@@ -1425,44 +1543,36 @@ fn add_file(path: &Path, header: &DicomHeader, found: &mut Found, report: &mut S
         study.take_name(names::of_file(&texts), origin, taken(header));
     }
 
+    // Only a time that says the second tells one shot from another.
+    let (day, time) = acquisition(header);
+    let acquired = if to_the_second(&time) {
+        format!("{day} {time}")
+    } else {
+        String::new()
+    };
+    let text = |tag| header.value(tag).unwrap_or("").to_string();
+    let event = text(tags::IRRADIATION_EVENT_UID);
     // Text that is not a number has nothing to export.
     if let Some((raw, value, nested)) = recorded_dose(header) {
-        let text = |tags: &[dicom_core::Tag]| header.first(tags).unwrap_or("").to_string();
-        let time = text(&[tags::ACQUISITION_TIME]);
-        let acquired = if time.is_empty() {
-            String::new()
-        } else {
-            format!("{} {time}", text(&[tags::ACQUISITION_DATE]))
-        };
-        let number = header.value(tags::INSTANCE_NUMBER);
         if study.doses.is_empty() {
-            study.device = DEVICE_TAGS.map(|tag| header.value(tag).unwrap_or("").to_string());
+            study.device = DEVICE_TAGS.map(text);
         }
+        let (date, time, number, instance) = taken(header);
         study.doses.push(Dose {
-            taken: (
-                text(&[tags::ACQUISITION_DATE, tags::CONTENT_DATE]),
-                text(&[tags::ACQUISITION_TIME, tags::CONTENT_TIME]),
-                number.and_then(|n| n.parse().ok()).unwrap_or(0),
-            ),
+            taken: (date, time, number),
             acquired,
             raw: raw.to_string(),
             value,
+            step: matching::last_place(raw),
             nested,
-            event: text(&[tags::IRRADIATION_EVENT_UID]),
-            instance: text(&[tags::SOP_INSTANCE_UID]),
+            event,
+            instance,
         });
     } else {
-        let text = |tags: &[dicom_core::Tag]| header.first(tags).unwrap_or("").to_string();
-        let time = text(&[tags::ACQUISITION_TIME]);
-        let acquired = if to_the_second(&time) {
-            format!("{} {time}", text(&[tags::ACQUISITION_DATE]))
-        } else {
-            String::new()
-        };
         study.undosed.push(Undosed {
-            event: text(&[tags::IRRADIATION_EVENT_UID]),
+            event,
             acquired,
-            instance: text(&[tags::SOP_INSTANCE_UID]),
+            instance: text(tags::SOP_INSTANCE_UID),
             copy,
         });
     }

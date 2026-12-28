@@ -24,11 +24,12 @@ use dicom_transfer_syntax_registry::{TransferSyntax, entries};
 use flate2::read::DeflateDecoder;
 
 /// Every tag the program reads. All sit below pixel data.
-pub const WANTED: [Tag; 27] = [
+pub const WANTED: [Tag; 28] = [
     tags::SOP_CLASS_UID,
     tags::SOP_INSTANCE_UID,
     tags::STUDY_DATE,
     tags::ACQUISITION_DATE,
+    tags::ACQUISITION_DATE_TIME,
     tags::CONTENT_DATE,
     tags::ACQUISITION_TIME,
     tags::CONTENT_TIME,

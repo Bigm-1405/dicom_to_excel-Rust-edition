@@ -14,6 +14,7 @@ use dicom_parser::dataset::DataToken;
 use regex::Regex;
 
 use crate::dicom_read::{DicomHeader, ReadError, Visitor, read_data_set};
+use crate::matching;
 
 /// The SOP Class UIDs of all structured reports start like this.
 const REPORT_CLASSES: &str = "1.2.840.10008.5.1.4.1.1.88.";
@@ -26,11 +27,15 @@ const CODE_TOTAL: &str = "113722";
 const CODE_STARTED: &str = "111526";
 /// Of Acquisition Protocol.
 const CODE_PROTOCOL: &str = "125203";
+/// Of Irradiation Event UID.
+const CODE_EVENT: &str = "113769";
 
 /// Bounds for a crafted file.
 const MAX_DEPTH: usize = 64;
 const MAX_DOSES: usize = 10_000;
 const MAX_TEXTS: usize = 1_000;
+/// A DICOM identifier holds no more than 64 characters.
+const MAX_EVENT: usize = 100;
 
 /// The units a dose-area product comes in, and their size in Gy·m².
 const UNITS: [(&str, f64); 20] = [
@@ -76,8 +81,12 @@ pub struct ReportDose {
     pub value: f64,
     /// How many significant digits the report wrote.
     pub digits: usize,
+    /// The worth of its last digit, in Gy·m².
+    pub step: f64,
     /// When the exposure started, if the report says.
     pub started: Option<Moment>,
+    /// Irradiation Event UID, empty if the report names none.
+    pub event: String,
 }
 
 impl ReportDose {
@@ -142,29 +151,71 @@ pub fn read_dose_report(path: &Path) -> Result<DoseReport, ReadError> {
 }
 
 /// Add one report's doses to those of the study's other reports. A dose that
-/// two reports state is one exposure (the same report sent again); one that a
-/// report states twice is two.
+/// two reports state is one exposure (the same report sent again, or one sent
+/// by two programs); one that a report states twice is two.
 pub fn add_report(all: &mut Vec<ReportDose>, doses: Vec<ReportDose>) {
     let earlier = all.len();
     let mut counted = vec![false; earlier];
     for dose in doses {
-        let same = (0..earlier).find(|&i| {
-            !counted[i]
-                && all[i].value.to_bits() == dose.value.to_bits()
-                && (all[i].started == dose.started
-                    || all[i].started.is_none()
-                    || dose.started.is_none())
+        // Figures that are the same before figures that are equal but for rounding.
+        let found = (0..2).find_map(|rank| {
+            (0..earlier).find(|&i| !counted[i] && same_exposure(&all[i], &dose) == Some(rank))
         });
-        match same {
-            Some(i) => {
-                counted[i] = true;
-                if all[i].started.is_none() {
-                    all[i].started = dose.started;
-                }
-            }
-            None => all.push(dose),
+        let Some(i) = found else {
+            all.push(dose);
+            continue;
+        };
+        counted[i] = true;
+        let kept = &mut all[i];
+        if kept.started.is_none() || (clock(kept).is_none() && clock(&dose).is_some()) {
+            kept.started = dose.started;
+        }
+        if kept.event.is_empty() {
+            kept.event = dose.event;
+        }
+        if dose.digits > kept.digits {
+            (kept.value, kept.digits, kept.step) = (dose.value, dose.digits, dose.step);
         }
     }
+}
+
+/// Whether two lines of different reports are of one exposure: 0 if nothing sets
+/// them apart, 1 if their values differ by rounding only.
+///
+/// The identifier of the irradiation decides where both name one. Else the same
+/// second with values equal but for rounding; with a start time missing, values
+/// equal but for the arithmetic.
+fn same_exposure(a: &ReportDose, b: &ReportDose) -> Option<u8> {
+    if !a.event.is_empty() && !b.event.is_empty() {
+        return (a.event == b.event).then_some(0);
+    }
+    if let (Some((day_a, _)), Some((day_b, _))) = (&a.started, &b.started)
+        && day_a != day_b
+    {
+        return None;
+    }
+    let equal = (a.value - b.value).abs() <= 1e-9 * a.value.max(b.value);
+    let (Some(at_a), Some(at_b)) = (clock(a), clock(b)) else {
+        return equal.then_some(0);
+    };
+    // Where one says less than the second, they are compared as far as it says.
+    let length = at_a.len().min(at_b.len());
+    if at_a[..length] != at_b[..length] {
+        None
+    } else if equal {
+        Some(0)
+    } else {
+        (length == 6 && matching::close(a.value, a.step, b.value, b.step)).then_some(1)
+    }
+}
+
+/// The time of day, to the second at most. `None` for no time, and for the
+/// zeros that stand for "unknown".
+fn clock(dose: &ReportDose) -> Option<&str> {
+    let (_, time) = dose.started.as_ref()?;
+    let digits = time.bytes().take_while(u8::is_ascii_digit).count();
+    let at = &time[..digits.min(6)];
+    at.bytes().any(|b| matches!(b, b'1'..=b'9')).then_some(at)
 }
 
 /// Where a listed value comes from.
@@ -176,11 +227,13 @@ pub enum Source {
     Report(usize),
 }
 
-/// The order in which a study's values are listed. `images` gives each image's
-/// value in Gy·m² and when it was taken, first taken first. Every image is
-/// listed; a report dose is added only if no image stands for it, where its
-/// time puts it, or at the end if it has none.
-pub fn listing(images: &[(f64, (&str, &str))], report: &[ReportDose]) -> Vec<Source> {
+/// For each image, whether a line of the report is its own.
+pub fn stated(images: &[(f64, (&str, &str))], report: &[ReportDose]) -> Vec<bool> {
+    pairs(images, report).1
+}
+
+/// Which report doses stand for an image, and which images have one.
+fn pairs(images: &[(f64, (&str, &str))], report: &[ReportDose]) -> (Vec<bool>, Vec<bool>) {
     // Each report dose stands for at most one image: first one it is written
     // like, then one within half a percent; of several, the closest. The most
     // precise doses choose first, so that "1.4" cannot take the image that
@@ -205,7 +258,15 @@ pub fn listing(images: &[(f64, (&str, &str))], report: &[ReportDose]) -> Vec<Sou
             }
         }
     }
+    (on_image, stated)
+}
 
+/// The order in which a study's values are listed. `images` gives each image's
+/// value in Gy·m² and when it was taken, first taken first. Every image is
+/// listed; a report dose is added only if no image stands for it, where its
+/// time puts it, or at the end if it has none.
+pub fn listing(images: &[(f64, (&str, &str))], report: &[ReportDose]) -> Vec<Source> {
+    let (on_image, _) = pairs(images, report);
     let mut listed: Vec<((&str, &str), Source)> = images
         .iter()
         .enumerate()
@@ -243,6 +304,7 @@ fn dose(number: &str, unit: &str) -> Option<ReportDose> {
     let (_, size) = UNITS.iter().find(|(name, _)| unit.starts_with(name))?;
     let number = number.trim().replace(',', ".");
     let value = number.parse::<f64>().ok()? * size;
+    let step = matching::last_place(&number) * size;
     let digits = number
         .split(['e', 'E'])
         .next()?
@@ -255,7 +317,9 @@ fn dose(number: &str, unit: &str) -> Option<ReportDose> {
     (value.is_finite() && value >= 0.0).then_some(ReportDose {
         value,
         digits,
+        step,
         started: None,
+        event: String::new(),
     })
 }
 
@@ -275,12 +339,20 @@ fn gives_a_figure(text: &str) -> bool {
 }
 
 /// A `DT` value, without its time zone.
-fn moment(value: &str) -> Option<Moment> {
+pub(crate) fn moment(value: &str) -> Option<Moment> {
     let local = value.split(['+', '-']).next()?;
     let date = local.get(..8)?;
     date.bytes()
         .all(|b| b.is_ascii_digit())
-        .then(|| (date.to_string(), local[8..].to_string()))
+        .then(|| (date.to_string(), trimmed(&local[8..])))
+}
+
+/// A time of day without the zeros that a fraction of a second ends in.
+pub(crate) fn trimmed(time: &str) -> String {
+    match time.split_once('.') {
+        Some(_) => time.trim_end_matches('0').trim_end_matches('.').to_string(),
+        None => time.to_string(),
+    }
 }
 
 /// One content item of the report's tree.
@@ -293,8 +365,11 @@ struct Item {
     unit: String,
     datetime: String,
     text: String,
+    uid: String,
     /// The DateTime Started of one of its children.
     started: Option<Moment>,
+    /// The Irradiation Event UID of one of its children.
+    event: String,
     /// Figures stated here or below, each with whether it is a total.
     found: Vec<(bool, ReportDose)>,
 }
@@ -348,6 +423,7 @@ impl Collector {
         let field = match (inner, tag) {
             (None | Some(tags::CONTENT_SEQUENCE), tags::DATE_TIME) => &mut item.datetime,
             (None | Some(tags::CONTENT_SEQUENCE), tags::TEXT_VALUE) => &mut item.text,
+            (None | Some(tags::CONTENT_SEQUENCE), tags::UID) => &mut item.uid,
             (None, tags::PATIENT_BIRTH_DATE) => &mut self.report.birth_date,
             (Some(tags::CONCEPT_NAME_CODE_SEQUENCE), tags::CODE_VALUE) if own => &mut item.code,
             (Some(tags::CONCEPT_NAME_CODE_SEQUENCE), tags::CODE_MEANING) if own => {
@@ -394,6 +470,10 @@ impl Collector {
             self.report.unread |= !total && figure && item.found.len() == before;
         } else if item.code == CODE_STARTED || meaning == "datetime started" {
             parent.started = moment(&item.datetime);
+        } else if item.code == CODE_EVENT || meaning == "irradiation event uid" {
+            if item.uid.len() <= MAX_EVENT {
+                parent.event = std::mem::take(&mut item.uid);
+            }
         } else if (item.code == CODE_PROTOCOL || meaning == "acquisition protocol")
             && self.report.protocol.is_empty()
         {
@@ -402,6 +482,13 @@ impl Collector {
         if let Some(started) = &item.started {
             for (_, dose) in &mut item.found {
                 dose.started.get_or_insert_with(|| started.clone());
+            }
+        }
+        if !item.event.is_empty() {
+            for (_, dose) in &mut item.found {
+                if dose.event.is_empty() {
+                    dose.event.clone_from(&item.event);
+                }
             }
         }
         if parent.found.len() < MAX_DOSES {
@@ -484,7 +571,9 @@ mod tests {
         ReportDose {
             value,
             digits: 3,
+            step: value / 100.0,
             started: started.map(|time| ("20240101".to_string(), time.to_string())),
+            event: String::new(),
         }
     }
 

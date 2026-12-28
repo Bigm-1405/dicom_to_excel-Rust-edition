@@ -474,6 +474,193 @@ fn f05_one_exam_without_study_uid_stays_together() {
 }
 // <<< F-05
 
+// >>> F-09
+#[test]
+fn f09_an_unknown_time_does_not_merge_two_exposures() {
+    let mut wrong = Vec::new();
+    for time in ["000000", "1015", "10"] {
+        // Two shots by hand technique: same settings, same dose.
+        let exam = Folder::new();
+        exam.image(
+            "IM1",
+            Image {
+                dose: "0.5",
+                time,
+                sop_instance: "1.1.1",
+                instance_number: "1",
+                ..Image::default()
+            },
+        );
+        exam.image(
+            "IM2",
+            Image {
+                dose: "0.5",
+                time,
+                sop_instance: "1.1.2",
+                instance_number: "2",
+                ..Image::default()
+            },
+        );
+        let result = exam.scan();
+        // They could also be two copies of one shot. Nothing in the files tells, so the exam has to be named.
+        let named = notes(&result).contains("15/01/2023");
+        if (
+            doses(&result.records[0]).len(),
+            result.records[0].images_taken,
+            named,
+        ) != (2, 2, true)
+        {
+            wrong.push(format!(
+                "AcquisitionTime {time:?}: {}, named in the notes: {named}",
+                rows(&result)[0]
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn f09_two_reported_irradiations_are_not_merged() {
+    // One report for each shot, no start time, but each names its own irradiation.
+    let exam = Folder::new();
+    for n in ["1", "2"] {
+        let shot = vec![
+            number(DAP, "2.1e-07", "Gy.m2"),
+            event_uid(&format!("1.9.{n}")),
+        ];
+        exam.sr(
+            &format!("SR{n}"),
+            XRAY_DOSE_SR,
+            STUDY,
+            vec![container(EVENT, shot)],
+        );
+    }
+    let result = exam.scan();
+    assert_eq!(doses(&result.records[0]).len(), 2, "{}", rows(&result)[0]);
+}
+// <<< F-09
+
+// >>> F-10
+#[test]
+fn f10_two_pictures_of_one_shot_are_listed_once() {
+    let one = Image {
+        dose: "2",
+        time: "101500",
+        sop_instance: "1.1.1",
+        ..Image::default()
+    };
+    let two = Image {
+        sop_instance: "1.1.2",
+        ..one
+    };
+    let mut wrong = Vec::new();
+    for (what, a, b) in [
+        (
+            "only one names the irradiation",
+            Image {
+                event: "1.9.1",
+                ..one
+            },
+            two,
+        ),
+        (
+            "time 101500 and 101500.000",
+            one,
+            Image {
+                time: "101500.000",
+                ..two
+            },
+        ),
+        (
+            "one irradiation, 0.821 and 0.82",
+            Image {
+                event: "1.9.1",
+                dose: "0.821",
+                ..one
+            },
+            Image {
+                event: "1.9.1",
+                dose: "0.82",
+                ..two
+            },
+        ),
+        (
+            "one file twice, once without its time",
+            one,
+            Image { time: "", ..one },
+        ),
+    ] {
+        let exam = Folder::new();
+        exam.image("IM1", a).image("IM2", b);
+        let result = exam.scan();
+        if doses(&result.records[0]).len() != 1 {
+            wrong.push(format!("{what}: {}", rows(&result)[0]));
+        }
+    }
+    // Many devices write the moment in AcquisitionDateTime (0008,002A) only.
+    let exam = Folder::new();
+    for (name, picture) in [("IM1", one), ("IM2", two)] {
+        exam.image(
+            name,
+            Image {
+                time: "",
+                ..picture
+            },
+        );
+        exam.edit(name, |o| {
+            o.put(words(Tag(0x0008, 0x002A), VR::DT, "20230115101500.000"));
+        });
+    }
+    let result = exam.scan();
+    if doses(&result.records[0]).len() != 1 {
+        wrong.push(format!("only AcquisitionDateTime: {}", rows(&result)[0]));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn f10_one_exposure_in_two_reports_is_listed_once() {
+    let first = Report {
+        protocol: "HAND PA",
+        doses: &[("1.5e-05", "101500")],
+        ..Report::default()
+    };
+    let mut wrong = Vec::new();
+    for (what, second) in [
+        (
+            "in Gy.m2 and in dGy.cm2",
+            Report {
+                unit: "dGy.cm2",
+                doses: &[("1.50", "101500")],
+                ..first
+            },
+        ),
+        (
+            "time with and without a fraction",
+            Report {
+                doses: &[("1.5e-05", "101500.000")],
+                ..first
+            },
+        ),
+        (
+            "with 2 and with 3 digits",
+            Report {
+                doses: &[("1.52e-05", "101500")],
+                ..first
+            },
+        ),
+    ] {
+        let exam = Folder::new();
+        exam.report("SR1", first).report("SR2", second);
+        let result = exam.scan();
+        if doses(&result.records[0]).len() != 1 {
+            wrong.push(format!("{what}: {}", rows(&result)[0]));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+// <<< F-10
+
 // >>> F-17
 #[test]
 fn f17_a_report_of_another_procedure_is_not_an_xray_exam() {
@@ -1004,4 +1191,48 @@ fn f33_a_renamed_folder_index_is_known_by_what_it_holds() {
         report.skipped_non_xray,
     );
     assert_eq!(counted, (0, 0, 1));
+}
+
+#[test]
+fn f10_of_two_copies_the_more_precise_value_is_kept() {
+    let exam = Folder::new();
+    let copy = Image {
+        event: "1.9.1",
+        time: "101500",
+        ..Image::default()
+    };
+    for (name, dose, sop_instance) in [("IM1", "0.82", "1.1.1"), ("IM2", "0.821", "1.1.2")] {
+        exam.image(
+            name,
+            Image {
+                dose,
+                sop_instance,
+                ..copy
+            },
+        );
+    }
+    assert_eq!(doses(&exam.scan().records[0]), ["8.21e-06"]);
+}
+
+#[test]
+fn f10_a_copy_is_found_through_another_copy() {
+    // One irradiation, saved at two moments; a third file names only the second moment.
+    let exam = Folder::new();
+    for (name, event, time, sop_instance) in [
+        ("IM1", "1.9.1", "101500", "1.1.1"),
+        ("IM2", "1.9.1", "101507", "1.1.2"),
+        ("IM3", "", "101507", "1.1.3"),
+    ] {
+        exam.image(
+            name,
+            Image {
+                dose: "2",
+                event,
+                time,
+                sop_instance,
+                ..Image::default()
+            },
+        );
+    }
+    assert_eq!(doses(&exam.scan().records[0]).len(), 1);
 }

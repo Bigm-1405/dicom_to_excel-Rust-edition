@@ -400,6 +400,7 @@ mod tests {
             nested_dose: false,
             contradictory: false,
             mixed_names: false,
+            indistinct_doses: false,
             shots: Vec::new(),
             images_taken: 0,
         }
