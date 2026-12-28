@@ -679,6 +679,72 @@ fn f06_a_composite_that_names_its_shots_is_not_an_exposure() {
 }
 // <<< F-06
 
+// >>> F-07
+#[test]
+fn f07_an_exam_total_is_never_an_exposure() {
+    let mut wrong = Vec::new();
+    for (concept, inside) in [
+        (("X1", "Cumulative Dose Area Product"), ACCUMULATED),
+        (("X1", "Accumulated Dose Area Product"), ACCUMULATED),
+        // The plain dose code, but in the container of accumulated data.
+        (DAP, ACCUMULATED),
+        (("X1", "Study Dose Area Product"), ("X2", "Summary")),
+        (
+            ("X1", "Dose Area Product (all exposures)"),
+            ("X2", "Summary"),
+        ),
+    ] {
+        let exam = Folder::new();
+        exam.image(
+            "IM1",
+            Image {
+                dose: "1.5",
+                time: "101500",
+                ..Image::default()
+            },
+        );
+        exam.image(
+            "IM2",
+            Image {
+                dose: "2",
+                time: "101600",
+                ..Image::default()
+            },
+        );
+        exam.sr(
+            "SR",
+            XRAY_DOSE_SR,
+            STUDY,
+            vec![
+                container(inside, vec![number(concept, "3.5e-05", "Gy.m2")]),
+                container(
+                    EVENT,
+                    vec![number(DAP, "1.5e-05", "Gy.m2"), started("20230115101500")],
+                ),
+                container(
+                    EVENT,
+                    vec![number(DAP, "2.0e-05", "Gy.m2"), started("20230115101600")],
+                ),
+            ],
+        );
+        let result = exam.scan();
+        if (
+            doses(&result.records[0]).len(),
+            result.records[0].images_taken,
+        ) != (2, 2)
+        {
+            wrong.push(format!(
+                "{:?} in {:?}: {}",
+                concept.1,
+                inside.1,
+                rows(&result)[0]
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+// <<< F-07
+
 // >>> F-08
 #[test]
 fn f08_fluoroscopy_is_not_counted_twice() {
@@ -2050,4 +2116,33 @@ fn f11_a_size_guess_for_the_second_device_is_said_too() {
     let result = archive.scan();
     assert_eq!(result.report.size_guessed_studies, 3);
     assert!(warnings(&result).contains("too small to be dGy·cm²: 3."));
+}
+
+#[test]
+fn f07_sums_under_other_names_leave_a_report_of_sums_only_with_no_exposure() {
+    let exam = Folder::new();
+    exam.image(
+        "IM1",
+        Image {
+            dose: "1.5",
+            ..Image::default()
+        },
+    );
+    exam.sr(
+        "SR",
+        XRAY_DOSE_SR,
+        STUDY,
+        vec![container(
+            ACCUMULATED,
+            vec![
+                number(("X1", "Dose Area Product"), "1.5e-05", "Gy.m2"),
+                // A sum in a unit that is not known loses no exposure.
+                number(("X2", "Dose Area Product"), "3", "rad.ft2"),
+            ],
+        )],
+    );
+    let result = exam.scan();
+    assert_eq!(doses(&result.records[0]), ["1.50e-05"]);
+    assert_eq!(result.report.dose_reports, 1);
+    assert_eq!(result.report.unread_reports, 0);
 }

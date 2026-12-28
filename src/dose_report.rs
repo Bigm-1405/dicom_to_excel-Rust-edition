@@ -23,6 +23,8 @@ const REPORT_CLASSES: &str = "1.2.840.10008.5.1.4.1.1.88.";
 const CODE_DOSE: &str = "122130";
 /// Of the exam's total.
 const CODE_TOTAL: &str = "113722";
+/// Of the container of an exam's accumulated doses.
+const CODE_ACCUMULATED: &str = "113702";
 /// Of DateTime Started.
 const CODE_STARTED: &str = "111526";
 /// Of Acquisition Protocol.
@@ -272,6 +274,36 @@ fn stated_in_words(text: &str) -> impl Iterator<Item = (bool, ReportDose)> {
     })
 }
 
+/// Words of a name that say its figure is a sum, not one exposure.
+const TOTAL_WORDS: [&str; 11] = [
+    "total",
+    "totale",
+    "cumulative",
+    "cumulativo",
+    "cumulativa",
+    "complessivo",
+    "complessiva",
+    "accumulated",
+    "study",
+    "exam",
+    "examination",
+];
+
+/// Whether a concept's name says that its figures are sums.
+fn names_a_total(name: &str) -> bool {
+    let words: Vec<String> = name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    words
+        .iter()
+        .any(|word| TOTAL_WORDS.contains(&word.as_str()))
+        || words
+            .windows(2)
+            .any(|pair| pair[0] == "all" && pair[1] == "exposures")
+}
+
 /// Whether text names a dose-area product and then gives a figure.
 fn gives_a_figure(text: &str) -> bool {
     text.to_lowercase()
@@ -313,6 +345,8 @@ struct Item {
     event: String,
     /// Figures stated here or below, each with whether it is a total.
     found: Vec<(bool, ReportDose)>,
+    /// An exposure's value here or below is not understood.
+    unread: bool,
 }
 
 /// Walks the content tree of a report.
@@ -397,7 +431,7 @@ impl Collector {
             || item.code == CODE_TOTAL
             || meaning.contains("dose area product")
         {
-            let total = item.code == CODE_TOTAL || meaning.contains("total");
+            let total = item.code == CODE_TOTAL || names_a_total(&meaning);
             let before = item.found.len();
             if !item.number.is_empty() {
                 let stated = dose(&item.number, &item.unit);
@@ -408,7 +442,7 @@ impl Collector {
                     .extend(stated_in_words(&words).map(|(_, dose)| (total, dose)));
             }
             let figure = !item.number.is_empty() || item.text.chars().any(|c| c.is_ascii_digit());
-            self.report.unread |= !total && figure && item.found.len() == before;
+            item.unread |= !total && figure && item.found.len() == before;
         } else if item.code == CODE_STARTED || meaning == "datetime started" {
             parent.started = moment(&item.datetime);
         } else if item.code == CODE_EVENT || meaning == "irradiation event uid" {
@@ -420,6 +454,15 @@ impl Collector {
         {
             self.report.protocol = std::mem::take(&mut item.text);
         }
+        // The container of accumulated data holds nothing but sums, whatever
+        // they are called; one that cannot be read loses no exposure.
+        if item.code == CODE_ACCUMULATED || meaning.contains("accumulated") {
+            for (total, _) in &mut item.found {
+                *total = true;
+            }
+            item.unread = false;
+        }
+        parent.unread |= item.unread;
         if let Some(started) = &item.started {
             for (_, dose) in &mut item.found {
                 dose.started.get_or_insert_with(|| started.clone());
@@ -442,7 +485,9 @@ impl Collector {
         while self.items.len() > 1 {
             self.close_item();
         }
-        let mut stated = self.items.pop().map(|root| root.found).unwrap_or_default();
+        let root = self.items.pop().unwrap_or_default();
+        self.report.unread |= root.unread;
+        let mut stated = root.found;
         if stated.is_empty() && !self.report.unread {
             for text in &self.texts {
                 let before = stated.len();
