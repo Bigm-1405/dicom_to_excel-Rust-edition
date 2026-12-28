@@ -1984,6 +1984,96 @@ fn f26_an_impossible_date_belongs_to_no_year_and_no_range() {
 }
 // <<< F-26
 
+// >>> F-27
+#[test]
+fn f27_an_overwrite_answer_applies_to_the_exams_it_was_asked_for() {
+    use dicom_to_excel::cli::GuiOverrides;
+    use dicom_to_excel::gui::App;
+    use eframe::egui;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    #[derive(Debug)]
+    struct Dropped(std::path::PathBuf);
+    impl egui::DroppedFile for Dropped {
+        fn path(&self) -> &Path {
+            &self.0
+        }
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            Err("a folder".into())
+        }
+    }
+    fn settle(window: &mut Harness<'static, App>) {
+        window.step();
+        while window.state().busy() {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            window.step();
+        }
+        window.run_steps(2);
+    }
+
+    let archive = Folder::new();
+    archive.image(
+        "a/IM1",
+        Image {
+            study_uid: "1.1",
+            description: "CHEST PA",
+            ..Image::default()
+        },
+    );
+    archive.image(
+        "b/IM1",
+        Image {
+            study_uid: "1.2",
+            description: "KNEE LAT",
+            ..Image::default()
+        },
+    );
+    let target = archive.path("out.xlsx");
+    std::fs::write(&target, "older").unwrap();
+    let folder = Some(archive.path("a"));
+    let mut window: Harness<'static, App> = Harness::builder()
+        .with_size(egui::vec2(1040.0, 1700.0))
+        .build_eframe(move |cc| {
+            App::new(
+                cc,
+                GuiOverrides {
+                    ui_lang: Some(Lang::En),
+                    excel_lang: Some(Lang::En),
+                    folder,
+                    ..GuiOverrides::default()
+                },
+            )
+        });
+    settle(&mut window);
+    window.state_mut().set_output_file(target.clone());
+    settle(&mut window);
+    window.get_by_label("Export Excel").click();
+    settle(&mut window);
+    assert!(
+        window.query_by_label("Overwrite").is_some(),
+        "the question is open"
+    );
+    // While it is open, another folder is dropped on the window.
+    window
+        .input_mut()
+        .dropped_files
+        .push(std::sync::Arc::new(Dropped(archive.path("b"))));
+    settle(&mut window);
+    if window.query_by_label("Overwrite").is_some() {
+        window.get_by_label("Overwrite").click();
+        settle(&mut window);
+    }
+    let bytes = std::fs::read(&target).unwrap();
+    if bytes != b"older" {
+        let exported = read_back(bytes)[0].1[2][1].clone();
+        assert_eq!(
+            exported, "XR CHEST PA",
+            "the file agreed to for folder a holds the exams of folder b"
+        );
+    }
+}
+// <<< F-27
+
 // >>> F-28
 #[test]
 fn f28_matching_a_report_to_images_is_not_quadratic() {

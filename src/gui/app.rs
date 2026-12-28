@@ -467,6 +467,8 @@ impl App {
             .push(LogEvent::Scanning(root.display().to_string()));
         self.scan_root = self.source.text.trim().to_string();
         self.progress = None;
+        // A question about the exams of the earlier scan is void.
+        self.overwrite_prompt = None;
         let debug = self.debug_enabled.then_some(self.debug_count);
         self.job = Some(worker::spawn_scan(root, debug, ctx.clone()));
     }
@@ -1436,8 +1438,11 @@ impl eframe::App for App {
                 .find(|p| p.is_dir())
                 .map(Path::to_path_buf)
         });
+        // While the question whether to overwrite is open, the exams it is about
+        // must stay: a folder dropped then is ignored.
         if let Some(folder) = dropped
             && !self.busy()
+            && self.overwrite_prompt.is_none()
         {
             self.source.set(folder);
             self.start_scan(ctx);
