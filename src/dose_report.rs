@@ -12,7 +12,7 @@ use dicom_dictionary_std::tags;
 use dicom_parser::dataset::DataToken;
 use regex::Regex;
 
-use crate::dicom_read::{DicomHeader, ReadError, Visitor, read_data_set};
+use crate::dicom_read::{DicomHeader, MAX_TEXT, ReadError, Visitor, cut, read_data_set};
 use crate::{domain, matching};
 
 /// The SOP Class UIDs of all structured reports start like this.
@@ -606,7 +606,7 @@ impl Collector {
         } else if (item.code == CODE_PROTOCOL || meaning == "acquisition protocol")
             && self.report.protocol.is_empty()
         {
-            self.report.protocol = std::mem::take(&mut item.text);
+            self.report.protocol = cut(&item.text, MAX_TEXT).to_string();
         }
         // The container of accumulated data holds nothing but sums, whatever
         // they are called; one that cannot be read loses no exposure.

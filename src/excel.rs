@@ -36,8 +36,14 @@ const AMBER: Color = Color::RGB(0xFFE699);
 /// A4 page, for people who print the sheet.
 const NOTES_WIDTH: u32 = 90;
 
-/// Excel's limit for the text in one cell.
+/// Excel's limit for the text in one cell, in UTF-16 units.
 const MAX_CELL_CHARS: usize = 32_767;
+
+/// Excel's limit for the width of a column, in characters.
+const MAX_COLUMN_CHARS: u32 = 255;
+
+/// The daily sheet has a column for each exam name, and a sheet has 16,384.
+const MAX_DAY_NAMES: usize = 16_000;
 
 /// Pixels per character of column width; gives the same widths as openpyxl.
 const PIXELS_PER_CHAR: u32 = 7;
@@ -75,7 +81,13 @@ fn header_format(background: Color, size: u32) -> Format {
 }
 
 fn clip(text: &str) -> String {
-    text.chars().take(MAX_CELL_CHARS).collect()
+    let mut units = 0;
+    text.chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= MAX_CELL_CHARS
+        })
+        .collect()
 }
 
 /// A bordered cell holding `text`, or left blank when there is nothing to say.
@@ -95,7 +107,7 @@ fn write_text(
 }
 
 fn set_width(sheet: &mut Worksheet, col: u16, chars: u32) -> Result<(), XlsxError> {
-    sheet.set_column_width_pixels(col, chars * PIXELS_PER_CHAR)?;
+    sheet.set_column_width_pixels(col, chars.min(MAX_COLUMN_CHARS) * PIXELS_PER_CHAR)?;
     Ok(())
 }
 
@@ -222,11 +234,17 @@ pub fn build_workbook(
         let images = image_table(&table, records, lang, Period::Month);
         write_summary_sheet(workbook.add_worksheet(), &table, &images, lang)?;
     }
+    // How many names are too many for a daily sheet, if they are.
+    let mut too_many_names = None;
     if period == Period::Day
         && let Some(table) = summary_table(records, lang, Period::Day)
     {
-        let images = image_table(&table, records, lang, Period::Day);
-        write_daily_sheet(workbook.add_worksheet(), &table, &images, lang)?;
+        if table.rows.len() > MAX_DAY_NAMES {
+            too_many_names = Some(table.rows.len());
+        } else {
+            let images = image_table(&table, records, lang, Period::Day);
+            write_daily_sheet(workbook.add_worksheet(), &table, &images, lang)?;
+        }
     }
     // What has been left out, or may be wrong, comes first.
     // Automatic mode follows the reports, so only a forced unit can be doubted.
@@ -298,6 +316,7 @@ pub fn build_workbook(
     let left_out: Vec<String> = filtered_note(records.len(), lang, selection)
         .into_iter()
         .chain((cut_short > 0).then(|| lang.note_first_values(dose_columns, cut_short)))
+        .chain(too_many_names.map(|names| lang.note_no_daily_sheet(names)))
         .chain(doubt)
         .chain((guessed > 0).then(|| lang.note_size_guess(guessed)))
         .chain(

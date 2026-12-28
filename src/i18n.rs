@@ -395,6 +395,17 @@ impl ExcelLang {
         }
     }
 
+    pub fn note_no_daily_sheet(self, names: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: riepilogo giornaliero non creato: un foglio non può avere una colonna per ciascuno dei {names} nomi di esame."
+            ),
+            Lang::En => format!(
+                "ATTENTION: no daily summary: a sheet cannot hold a column for each of {names} exam names."
+            ),
+        }
+    }
+
     pub fn note_no_date(self, studies: usize) -> String {
         match self.0 {
             Lang::It => format!(

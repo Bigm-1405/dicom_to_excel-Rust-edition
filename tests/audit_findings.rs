@@ -1976,6 +1976,64 @@ fn f28_matching_a_report_to_images_is_not_quadratic() {
 }
 // <<< F-28
 
+// >>> F-29
+#[test]
+fn f29_a_long_exam_name_does_not_stop_the_program() {
+    // Longer than a DICOM name may be (64 characters), but the file is readable.
+    let archive = Folder::new();
+    archive.image(
+        "in/IM1",
+        Image {
+            description: &"A".repeat(65_532),
+            ..Image::default()
+        },
+    );
+    let output = run(&archive.path("in"), &archive.path("out.xlsx"));
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "{}: {}",
+        output.status,
+        said.trim()
+    );
+}
+
+#[test]
+fn f29_an_exam_name_of_many_emoji_does_not_block_the_export() {
+    let archive = Folder::new();
+    archive.image("IM1", Image::default());
+    let mut result = archive.scan();
+    // 32,769 UTF-16 units: under the limit in characters, over it as Excel counts.
+    result.records[0].exam_type = format!("RX {}", "\u{1F600}".repeat(16_383));
+    let built = std::panic::catch_unwind(|| workbook(&result, Lang::It));
+    assert!(
+        built.is_ok(),
+        "no workbook can be made of the whole archive"
+    );
+}
+
+#[test]
+fn f29_many_exam_names_do_not_block_the_daily_workbook() {
+    use dicom_to_excel::scan::StudyRecord;
+    let archive = Folder::new();
+    archive.image("IM1", Image::default());
+    let mut result = archive.scan();
+    let one = result.records[0].clone();
+    // The daily sheet has a column for each exam name, and a sheet has 16,384 columns.
+    result.records = (0..17_000)
+        .map(|n| StudyRecord {
+            exam_type: format!("RX {n}"),
+            ..one.clone()
+        })
+        .collect();
+    let built = std::panic::catch_unwind(|| workbook(&result, Lang::It));
+    assert!(
+        built.is_ok(),
+        "no workbook can be made of the whole archive"
+    );
+}
+// <<< F-29
+
 // >>> F-31
 #[test]
 fn f31_one_exam_under_two_spellings_is_one_type() {
@@ -2994,4 +3052,28 @@ fn f23_an_exam_with_every_value_is_not_named_and_one_without_any_only_once() {
     let none = exam("", "");
     assert!(none.contains("no recorded DAP") && !none.contains("fewer DAP values"));
     assert!(exam("", "1.5").contains("fewer DAP values than images taken"));
+}
+
+#[test]
+fn f29_a_workbook_without_a_daily_sheet_says_why() {
+    use dicom_to_excel::scan::StudyRecord;
+    let archive = Folder::new();
+    archive.image("IM1", Image::default());
+    let mut result = archive.scan();
+    let one = result.records[0].clone();
+    let mut names = |count: usize| {
+        result.records = (0..count)
+            .map(|n| StudyRecord {
+                exam_type: format!("RX {n}"),
+                ..one.clone()
+            })
+            .collect();
+        let sheets = workbook(&result, Lang::En);
+        (sheets.len(), notes(&result))
+    };
+    let (sheets, said) = names(16_000);
+    assert!(sheets == 4 && !said.contains("no daily summary"), "{said}");
+    let (sheets, said) = names(16_001);
+    assert_eq!(sheets, 3);
+    assert!(said.contains("no daily summary"), "{said}");
 }

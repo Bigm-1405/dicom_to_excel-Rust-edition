@@ -84,6 +84,20 @@ const NOT_ITS_OWN: [Tag; 3] = [
 /// More values inside sequences than any image has.
 const MAX_NESTED: usize = 16;
 
+/// The characters of a text that are kept. DICOM allows names 64; a damaged
+/// or hostile file can hold millions, which would be copied all over.
+pub(crate) const MAX_TEXT: usize = 1_000;
+
+/// A picture made of several shots names all their identifiers in one value.
+const MAX_UID_LIST: usize = 10_000;
+
+/// The first `limit` characters of `text`.
+pub(crate) fn cut(text: &str, limit: usize) -> &str {
+    text.char_indices()
+        .nth(limit)
+        .map_or(text, |(end, _)| &text[..end])
+}
+
 #[derive(Debug, Default)]
 pub struct DicomHeader {
     values: BTreeMap<Tag, String>,
@@ -429,6 +443,12 @@ impl Visitor for HeaderCollector {
                 if let Some(tag) = self.pending.take() {
                     let text = value.to_str();
                     let text = text.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+                    let limit = if tag == tags::IRRADIATION_EVENT_UID {
+                        MAX_UID_LIST
+                    } else {
+                        MAX_TEXT
+                    };
+                    let text = cut(text, limit);
                     if self.sequences.is_empty() {
                         self.header.values.insert(tag, text.to_string());
                     } else if self.header.nested_doses.len() < MAX_NESTED {

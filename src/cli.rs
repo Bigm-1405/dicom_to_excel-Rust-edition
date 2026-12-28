@@ -424,7 +424,8 @@ fn print_months(ui: UiLang, title: &str, table: &SummaryTable) {
         .map(|r| r.exam_type.chars().count())
         .chain([total_label.chars().count()])
         .max()
-        .map_or(20, |w| (w + 2).max(20));
+        // Rust cannot pad to more than 65,535 characters.
+        .map_or(20, |w| (w + 2).clamp(20, 1_000));
     let columns: Vec<&str> = table
         .periods
         .iter()
