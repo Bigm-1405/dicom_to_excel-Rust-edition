@@ -291,10 +291,10 @@ impl ExcelLang {
     pub fn note_unit_uncertain(self, studies: usize, named: &str) -> String {
         match self.0 {
             Lang::It => format!(
-                "ATTENZIONE: per alcuni esami l'unità non è certa: altri report di dose dello stesso apparecchio mostrano l'altra unità. Sono letti secondo lo standard DICOM (dGy·cm²) e le dosi prese dalle immagini sono evidenziate. Controllarle. Esami: {studies} ({named})."
+                "ATTENZIONE: per alcuni esami l'unità non è certa: report di dose di altri esami, dello stesso apparecchio o di uno che i file non identificano, mostrano l'altra unità. Sono letti secondo lo standard DICOM (dGy·cm²) e le dosi prese dalle immagini sono evidenziate. Controllarle. Esami: {studies} ({named})."
             ),
             Lang::En => format!(
-                "ATTENTION: the unit of some exams is not certain: other dose reports of the same device show the other unit. They are read by the DICOM standard (dGy·cm²) and the doses taken from their images are highlighted. Check them. Exams: {studies} ({named})."
+                "ATTENTION: the unit of some exams is not certain: dose reports of other exams, from the same device or from one the files do not name, show the other unit. They are read by the DICOM standard (dGy·cm²) and the doses taken from their images are highlighted. Check them. Exams: {studies} ({named})."
             ),
         }
     }

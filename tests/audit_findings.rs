@@ -950,6 +950,78 @@ fn f10_one_exposure_in_two_reports_is_listed_once() {
 }
 // <<< F-10
 
+// >>> F-12
+#[test]
+fn f12_unnamed_devices_are_not_one_device() {
+    let mut wrong = Vec::new();
+    // No file says which device made it, or only who built it.
+    for maker in ["", "FUJIFILM"] {
+        let image = Image {
+            device: [maker, "", "", ""],
+            ..Image::default()
+        };
+        // The report of the first exam proves Gy·m². The second exam may come from the same device or from another.
+        let archive = Folder::new();
+        archive.image(
+            "1/IM1",
+            Image {
+                study_uid: "1.1",
+                dose: "0.000015",
+                ..image
+            },
+        );
+        archive.report(
+            "1/SR",
+            Report {
+                study_uid: "1.1",
+                doses: &[("1.5e-05", "")],
+                ..Report::default()
+            },
+        );
+        archive.image(
+            "2/IM1",
+            Image {
+                study_uid: "1.2",
+                dose: "0.005",
+                date: "20230116",
+                ..image
+            },
+        );
+        let result = archive.scan();
+        // The DICOM standard decides, and the user is told that the unit is not certain.
+        let other = doses(&result.records[1]).join(", ");
+        let told = other.contains("HIGHLIGHTED") || notes(&result).contains("16/01/2023");
+        if !other.starts_with("5.00e-08") || !told {
+            wrong.push(format!(
+                "maker {maker:?}, second exam: {other}, {:?}, told: {told}",
+                result.records[1].auto_basis
+            ));
+        }
+
+        // Already right, and must stay so: not one of these values is possible in dGy·cm², so all are Gy·m².
+        let archive = Folder::new();
+        for (study_uid, dose) in [("1.1", "0.000015"), ("1.2", "0.00002"), ("1.3", "0.000008")] {
+            archive.image(
+                study_uid,
+                Image {
+                    study_uid,
+                    dose,
+                    ..image
+                },
+            );
+        }
+        let mut found: Vec<String> = archive.scan().records.iter().flat_map(doses).collect();
+        found.sort();
+        if found != ["1.50e-05", "2.00e-05", "8.00e-06"] {
+            wrong.push(format!(
+                "maker {maker:?}, three exams with small values: {found:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+// <<< F-12
+
 // >>> F-13
 #[test]
 fn f13_a_device_with_two_proven_units_is_pointed_out() {

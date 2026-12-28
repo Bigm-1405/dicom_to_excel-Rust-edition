@@ -1233,7 +1233,8 @@ struct Decided {
     basis: Option<UnitBasis>,
     /// Some report of this device has agreed with its pictures.
     device_agrees: bool,
-    /// The device's reports show both units, and the exam has none of its own.
+    /// The standard is all there is for it, although a report that may speak
+    /// for its device shows Gy·m².
     uncertain: bool,
 }
 
@@ -1275,9 +1276,10 @@ fn disagrees_in(images: &[Dose], reported: &[ReportDose], unit: DapUnit) -> bool
 /// The unit automatic mode reads each study's images in, and why.
 ///
 /// A study's own report decides. Without one, the reports of the same device's
-/// other studies do, if they agree with each other. A device no report speaks
-/// for is read as the standard says, unless every one of its values would then
-/// be impossibly small.
+/// other studies do, if they agree with each other and the files name the device
+/// by model, station or serial number. Otherwise the standard does, unless the
+/// values of the device (or, unnamed, of its maker) would then be impossibly
+/// small and no report has shown dGy·cm².
 fn decide_units(studies: &[Judged]) -> Vec<Decided> {
     // Per device: the units its reports have shown and every value it wrote.
     let mut devices: HashMap<&Device, (Vec<DapUnit>, Vec<&str>)> = HashMap::new();
@@ -1291,22 +1293,26 @@ fn decide_units(studies: &[Judged]) -> Vec<Decided> {
         .map(|(device, (shown, raws))| {
             let dgycm2 = shown.contains(&DapUnit::DGyCm2);
             let gym2 = shown.contains(&DapUnit::GyM2);
-            let decided = match (dgycm2, gym2) {
-                (true, false) => (DapUnit::DGyCm2, UnitBasis::Device),
-                (false, true) => (DapUnit::GyM2, UnitBasis::Device),
-                (false, false) if domain::only_gym2_fits(raws.iter().copied()) => {
+            // Without a model, a station name or a serial number the files may
+            // come from any number of devices of that maker: no exam's report
+            // speaks for the others. The size of all their numbers still does.
+            let named = device[1..].iter().any(|part| !part.is_empty());
+            let (unit, basis) = match (dgycm2, gym2) {
+                (true, false) if named => (DapUnit::DGyCm2, UnitBasis::Device),
+                (false, true) if named => (DapUnit::GyM2, UnitBasis::Device),
+                (false, _) if domain::only_gym2_fits(raws.iter().copied()) => {
                     (DapUnit::GyM2, UnitBasis::Size)
                 }
                 _ => (DapUnit::DGyCm2, UnitBasis::Standard),
             };
-            let (unit, basis) = decided;
-            (device, (unit, basis, dgycm2 || gym2, dgycm2 && gym2))
+            let uncertain = unit == DapUnit::DGyCm2 && gym2;
+            (device, (unit, basis, dgycm2 || gym2, uncertain))
         })
         .collect();
     studies
         .iter()
         .map(|judged| {
-            let (unit, basis, device_agrees, both_shown) = devices[&judged.study.device];
+            let (unit, basis, device_agrees, uncertain) = devices[&judged.study.device];
             if let Some(unit) = judged.proven {
                 return Decided {
                     unit,
@@ -1321,7 +1327,7 @@ fn decide_units(studies: &[Judged]) -> Vec<Decided> {
                 unit,
                 basis: matters.then_some(basis),
                 device_agrees,
-                uncertain: matters && both_shown,
+                uncertain: matters && uncertain,
             }
         })
         .collect()
