@@ -474,6 +474,87 @@ fn f05_one_exam_without_study_uid_stays_together() {
 }
 // <<< F-05
 
+// >>> F-06
+#[test]
+fn f06_a_dose_screenshot_is_not_an_exposure() {
+    let found = [["1.5", "2"], ["", ""]].map(|doses| {
+        let exam = Folder::new();
+        exam.image(
+            "IM1",
+            Image {
+                dose: doses[0],
+                time: "101500",
+                ..Image::default()
+            },
+        );
+        exam.image(
+            "IM2",
+            Image {
+                dose: doses[1],
+                time: "101600",
+                ..Image::default()
+            },
+        );
+        // The screen that sums up the exam: 1.5 + 2.
+        exam.image(
+            "IM3",
+            Image {
+                class: SECONDARY_CAPTURE,
+                dose: "3.5",
+                time: "101700",
+                ..Image::default()
+            },
+        );
+        rows(&exam.scan()).remove(0)
+    });
+    // In the second exam it has the only value there is. It still is no picture of the patient.
+    let expected = ["1.50e-05, 2.00e-05", "3.50e-05"]
+        .map(|doses| format!("15/01/2023 | RX TORACE PA | 16 - 60 | {doses} | images 2"));
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn f06_a_composite_that_names_its_shots_is_not_an_exposure() {
+    // Irradiation Event UID may hold several values: IM3 is made of both shots.
+    let found = ["3.5", ""].map(|dose| {
+        let exam = Folder::new();
+        exam.image(
+            "IM1",
+            Image {
+                dose: "1.5",
+                time: "101500",
+                event: "1.9.1",
+                ..Image::default()
+            },
+        );
+        exam.image(
+            "IM2",
+            Image {
+                dose: "2",
+                time: "101502",
+                event: "1.9.2",
+                ..Image::default()
+            },
+        );
+        exam.image(
+            "IM3",
+            Image {
+                dose,
+                time: "101503",
+                event: "1.9.1\\1.9.2",
+                ..Image::default()
+            },
+        );
+        rows(&exam.scan()).remove(0)
+    });
+    let expected = "15/01/2023 | RX TORACE PA | 16 - 60 | 1.50e-05, 2.00e-05 | images 2";
+    assert_eq!(
+        found, [expected; 2],
+        "a composite with a value, and one without"
+    );
+}
+// <<< F-06
+
 // >>> F-09
 #[test]
 fn f09_an_unknown_time_does_not_merge_two_exposures() {
@@ -1235,4 +1316,50 @@ fn f10_a_copy_is_found_through_another_copy() {
         );
     }
     assert_eq!(doses(&exam.scan().records[0]).len(), 1);
+}
+
+#[test]
+fn f06_the_value_of_a_composite_counts_when_no_shot_has_one() {
+    let exam = Folder::new();
+    for (name, dose, time, event) in [
+        ("IM1", "", "101500", "1.9.1"),
+        ("IM2", "", "101502", "1.9.2"),
+        ("IM3", "3.5", "101503", "1.9.1\\1.9.2"),
+    ] {
+        exam.image(
+            name,
+            Image {
+                dose,
+                time,
+                event,
+                ..Image::default()
+            },
+        );
+    }
+    assert_eq!(
+        rows(&exam.scan()),
+        ["15/01/2023 | RX TORACE PA | 16 - 60 | 3.50e-05 | images 2"]
+    );
+}
+
+#[test]
+fn f06_a_picture_of_several_shots_that_have_no_picture_is_one() {
+    // It names two irradiations, but nothing else was saved of either.
+    let exam = Folder::new();
+    exam.image(
+        "IM1",
+        Image {
+            event: "1.9.1\\1.9.2",
+            ..Image::default()
+        },
+    );
+    exam.image(
+        "IM2",
+        Image {
+            event: "1.9.1",
+            time: "101600",
+            ..Image::default()
+        },
+    );
+    assert_eq!(doses(&exam.scan().records[0]).len(), 2);
 }

@@ -564,6 +564,9 @@ struct Dose {
     event: String,
     /// SOP Instance UID.
     instance: String,
+    /// A screenshot, a picture made from several shots, or another file that is
+    /// not a radiograph.
+    copy: bool,
 }
 
 /// A saved picture with no dose value of its own: it was taken all the same.
@@ -574,7 +577,7 @@ struct Undosed {
     acquired: String,
     /// SOP Instance UID.
     instance: String,
-    /// A screenshot or other file that is not a radiograph.
+    /// Not a radiograph, as for [`Dose`].
     copy: bool,
 }
 
@@ -722,6 +725,32 @@ fn not_a_radiograph(class: &str) -> bool {
     matches!(kind, "7" | "9" | "11" | "66" | "88" | "104") || class == "1.2.840.10008.1.3.10"
 }
 
+/// A picture made from several shots names them all, as `1.9.1\1.9.2`. If each
+/// of them has a picture of its own, it is a copy: no exposure and no image.
+fn mark_composites(doses: &mut [Dose], others: &mut [Undosed]) {
+    let single: HashSet<String> = doses
+        .iter()
+        .map(|dose| &dose.event)
+        .chain(others.iter().map(|picture| &picture.event))
+        .filter(|event| !event.is_empty() && !event.contains('\\'))
+        .cloned()
+        .collect();
+    let composite =
+        |event: &str| event.contains('\\') && event.split('\\').all(|one| single.contains(one));
+    for dose in doses {
+        dose.copy |= composite(&dose.event);
+    }
+    for picture in others {
+        picture.copy |= composite(&picture.event);
+    }
+}
+
+/// Whether a study has a radiograph. Beside one, a file that is not one says
+/// nothing of the shots that were taken.
+fn has_radiographs(doses: &[Dose], others: &[Undosed]) -> bool {
+    doses.iter().any(|dose| !dose.copy) || others.iter().any(|picture| !picture.copy)
+}
+
 /// What has been seen of the pictures of a study.
 #[derive(Default)]
 struct Seen<'a> {
@@ -764,11 +793,11 @@ impl<'a> Seen<'a> {
 /// are not of the same irradiation, moment or file as one another or as a
 /// picture that has a value. A screenshot counts only if there is nothing else.
 fn silent_shots(doses: &[Dose], others: &[Undosed]) -> usize {
+    let radiographs = has_radiographs(doses, others);
     let mut seen = Seen::default();
-    for dose in doses {
+    for dose in doses.iter().filter(|dose| !(dose.copy && radiographs)) {
         seen.add(&dose.event, &dose.acquired, &dose.instance);
     }
-    let radiographs = !doses.is_empty() || others.iter().any(|picture| !picture.copy);
     let mut pictures: Vec<&Undosed> = others
         .iter()
         .filter(|picture| !(picture.copy && radiographs))
@@ -907,12 +936,28 @@ pub fn scan(
         if name.is_empty() {
             report.studies_without_type += 1;
         }
+        mark_composites(&mut study.doses, &mut study.undosed);
+        let radiographs = has_radiographs(&study.doses, &study.undosed);
+        // A screenshot's or composite's dose is that of the exam or of several
+        // shots. It counts only if no radiograph of the exam has a dose.
+        if study
+            .doses
+            .iter()
+            .any(|dose| !dose.copy && dose.value > 0.0)
+        {
+            study.doses.retain(|dose| !dose.copy);
+        }
         let silent = silent_shots(&study.doses, &study.undosed);
         let images = exposures(std::mem::take(&mut study.doses));
+        let pictured = images
+            .iter()
+            .filter(|dose| !(dose.copy && radiographs))
+            .count();
         let proven = judge(&images, &study.reported);
         judged.push(Judged {
             study,
             images,
+            pictured,
             silent,
             proven,
             date,
@@ -936,6 +981,7 @@ pub fn scan(
         let Judged {
             study,
             images,
+            pictured,
             silent,
             proven,
             date,
@@ -983,7 +1029,7 @@ pub fn scan(
         let unrelated = !device_agrees
             && disagrees_in(&images, &study.reported, DapUnit::DGyCm2)
             && disagrees_in(&images, &study.reported, DapUnit::GyM2);
-        let images_taken = images_taken(images.len(), silent, report_only, unrelated);
+        let images_taken = images_taken(pictured, silent, report_only, unrelated);
         let stated = dose_report::stated(&in_unit(&images, auto_unit), &study.reported);
         let indistinct_doses = indistinct(&images, &stated);
         records.push(StudyRecord {
@@ -1102,6 +1148,8 @@ fn recorded_dose(header: &DicomHeader) -> Option<(&str, f64, bool)> {
 struct Judged {
     study: Study,
     images: Vec<Dose>,
+    /// How many of those are pictures of a shot.
+    pictured: usize,
     /// Shots known only from pictures without a value.
     silent: usize,
     proven: Option<DapUnit>,
@@ -1567,6 +1615,7 @@ fn add_file(path: &Path, header: &DicomHeader, found: &mut Found, report: &mut S
             nested,
             event,
             instance,
+            copy,
         });
     } else {
         study.undosed.push(Undosed {
