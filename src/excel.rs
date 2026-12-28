@@ -321,6 +321,9 @@ pub fn build_workbook(
             (scan.other_procedure_reports > 0)
                 .then(|| lang.note_other_procedure_reports(scan.other_procedure_reports)),
         )
+        .chain(
+            (scan.studies_without_date > 0).then(|| lang.note_no_date(scan.studies_without_date)),
+        )
         .chain((scan.files_without_uid > 0).then(|| lang.note_no_uid(scan.files_without_uid)))
         .chain(
             (scan.unreadable_files > 0).then(|| lang.note_unreadable_files(scan.unreadable_files)),

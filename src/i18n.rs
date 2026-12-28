@@ -385,10 +385,21 @@ impl ExcelLang {
     pub fn note_other_procedure_reports(self, reports: u64) -> String {
         match self.0 {
             Lang::It => format!(
-                "Report di dose di studi con immagini TC, RM, ecografiche o di medicina nucleare e senza radiografie, non inclusi: {reports}."
+                "Report di dose in tutta la cartella di studi con immagini TC, RM, ecografiche o di medicina nucleare e senza radiografie, non inclusi: {reports}."
             ),
             Lang::En => format!(
-                "Dose reports of studies with CT, MR, ultrasound or nuclear medicine images and no radiograph, not included: {reports}."
+                "Dose reports in the whole folder of studies with CT, MR, ultrasound or nuclear medicine images and no radiograph, not included: {reports}."
+            ),
+        }
+    }
+
+    pub fn note_no_date(self, studies: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: esami senza data d'esame in tutta la cartella, non inclusi: {studies}."
+            ),
+            Lang::En => format!(
+                "ATTENTION: exams without an exam date in the whole folder, left out: {studies}."
             ),
         }
     }
@@ -396,10 +407,10 @@ impl ExcelLang {
     pub fn note_no_uid(self, files: u64) -> String {
         match self.0 {
             Lang::It => format!(
-                "ATTENZIONE: file senza identificativo dello studio (StudyInstanceUID), raggruppati per serie oppure per cartella, data e produttore: {files}. Controllare che ogni riga sia un solo esame."
+                "ATTENZIONE: file senza identificativo dello studio (StudyInstanceUID) in tutta la cartella, raggruppati per serie oppure per cartella, data e produttore: {files}. Controllare che ogni riga sia un solo esame."
             ),
             Lang::En => format!(
-                "ATTENTION: files without a study identifier (StudyInstanceUID), grouped by series, or else by folder, date and manufacturer: {files}. Check that each row is one exam."
+                "ATTENTION: files without a study identifier (StudyInstanceUID) in the whole folder, grouped by series, or else by folder, date and manufacturer: {files}. Check that each row is one exam."
             ),
         }
     }
@@ -429,10 +440,10 @@ impl ExcelLang {
     pub fn note_other_with_dose(self, files: u64, dates: &str) -> String {
         match self.0 {
             Lang::It => format!(
-                "ATTENZIONE: file che non sono immagini radiografiche ma contengono un DAP, non inclusi: {files} (date: {dates})."
+                "ATTENZIONE: file in tutta la cartella che non sono immagini radiografiche ma contengono un DAP, non inclusi: {files} (date: {dates})."
             ),
             Lang::En => format!(
-                "ATTENTION: files that are not X-ray images but carry a DAP, not included: {files} (dates: {dates})."
+                "ATTENTION: files in the whole folder that are not X-ray images but carry a DAP, not included: {files} (dates: {dates})."
             ),
         }
     }
@@ -440,10 +451,10 @@ impl ExcelLang {
     pub fn note_unreadable_files(self, n: u64) -> String {
         match self.0 {
             Lang::It => format!(
-                "ATTENZIONE: file illeggibili (vuoti, bloccati, corrotti o non supportati) nella cartella, non inclusi: {n}."
+                "ATTENZIONE: file illeggibili (vuoti, bloccati, corrotti o non supportati) in tutta la cartella, non inclusi: {n}."
             ),
             Lang::En => format!(
-                "ATTENTION: unreadable files (empty, locked, corrupt or unsupported) in the folder, left out: {n}."
+                "ATTENTION: unreadable files (empty, locked, corrupt or unsupported) in the whole folder, left out: {n}."
             ),
         }
     }
@@ -451,10 +462,14 @@ impl ExcelLang {
     pub fn note_unreadable_dirs(self, n: u64) -> String {
         match self.0 {
             Lang::It => {
-                format!("ATTENZIONE: cartelle non leggibili (permessi?), non incluse: {n}.")
+                format!(
+                    "ATTENZIONE: cartelle non leggibili (permessi?) in tutta la cartella, non incluse: {n}."
+                )
             }
             Lang::En => {
-                format!("ATTENTION: folders that could not be read (permissions?), left out: {n}.")
+                format!(
+                    "ATTENTION: folders that could not be read (permissions?) in the whole folder, left out: {n}."
+                )
             }
         }
     }
@@ -473,11 +488,11 @@ impl ExcelLang {
     pub fn note_truncated_files(self, n: u64) -> String {
         match self.0 {
             Lang::It => format!(
-                "ATTENZIONE: file DICOM troncati (copia interrotta?), usati solo in parte: {n}."
+                "ATTENZIONE: file DICOM troncati (copia interrotta?) in tutta la cartella, usati solo in parte: {n}."
             ),
             Lang::En => {
                 format!(
-                    "ATTENTION: truncated DICOM files (interrupted copy?), used only in part: {n}."
+                    "ATTENTION: truncated DICOM files (interrupted copy?) in the whole folder, used only in part: {n}."
                 )
             }
         }
@@ -517,10 +532,10 @@ impl ExcelLang {
     pub fn note_unplaced_reports(self, files: u64) -> String {
         match self.0 {
             Lang::It => format!(
-                "ATTENZIONE: alcuni report di dose non indicano di quale esame sono, quindi i loro valori mancano in questo file. Report: {files}."
+                "ATTENZIONE: alcuni report di dose non indicano di quale esame sono, quindi i loro valori mancano in questo file. Report in tutta la cartella: {files}."
             ),
             Lang::En => format!(
-                "ATTENTION: some dose reports do not say which exam they are of, so their values are missing from this file. Reports: {files}."
+                "ATTENTION: some dose reports do not say which exam they are of, so their values are missing from this file. Reports in the whole folder: {files}."
             ),
         }
     }
@@ -1017,10 +1032,10 @@ impl UiLang {
     pub fn warn_no_type(self, n: usize) -> String {
         match self.0 {
             Lang::It => format!(
-                "Esami i cui file non dicono di che esame si tratta: {n}. Compaiono come «senza descrizione», anche nei riepiloghi."
+                "Studi senza descrizione: {n}. Archivio e riepiloghi li mostrano come tipo a sé."
             ),
             Lang::En => format!(
-                "Exams whose files do not say what they are: {n}. They are listed as \"no description\", in the summaries too."
+                "Studies without a description: {n}. Archive and summaries show them as a type of their own."
             ),
         }
     }

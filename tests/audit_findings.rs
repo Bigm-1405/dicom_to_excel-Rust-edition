@@ -1389,6 +1389,92 @@ fn f17_a_report_of_another_procedure_is_not_an_xray_exam() {
 }
 // <<< F-17
 
+// >>> F-18
+#[test]
+fn f18_the_workbook_says_what_was_left_out() {
+    let good = |study_uid: &'static str| Image {
+        study_uid,
+        ..Image::default()
+    };
+    let mut silent = Vec::new();
+    // Each odd archive is compared with a clean one that exports as many exams.
+    for (what, odd, clean) in [
+        (
+            "an exam without a date was not exported",
+            Image {
+                date: "",
+                ..good("1.2")
+            },
+            vec!["1.1"],
+        ),
+        (
+            "a file without a study UID was grouped by guesswork",
+            good(""),
+            vec!["1.1", "1.2"],
+        ),
+    ] {
+        let (archive, reference) = (Folder::new(), Folder::new());
+        archive.image("1/IM1", good("1.1")).image("2/IM1", odd);
+        for uid in clean {
+            reference.image(&format!("{uid}/IM1"), good(uid));
+        }
+        assert_ne!(
+            warnings(&archive.scan()),
+            "",
+            "the console does say it: {what}"
+        );
+        if notes(&archive.scan()) == notes(&reference.scan()) {
+            silent.push(what);
+        }
+    }
+    assert!(silent.is_empty(), "nothing in the notes sheet: {silent:#?}");
+}
+
+#[test]
+fn f18_an_exam_without_a_description_is_counted() {
+    let archive = Folder::new();
+    archive.image(
+        "1/IM1",
+        Image {
+            study_uid: "1.1",
+            ..Image::default()
+        },
+    );
+    archive.image(
+        "2/IM1",
+        Image {
+            study_uid: "1.2",
+            description: "",
+            ..Image::default()
+        },
+    );
+    // Exams by month: the title, the heads, one row for each type, the totals.
+    let sheets = [Lang::It, Lang::En].map(|lang| {
+        workbook(&archive.scan(), lang)[1].1[2..5]
+            .concat()
+            .join(" ")
+    });
+    let right = [
+        "RX (senza descrizione) 1 1 RX TORACE PA 1 1 TOTALE 2 2",
+        "XR (no description) 1 1 XR CHEST PA 1 1 TOTAL 2 2",
+    ];
+    assert_eq!(sheets, right, "of two exams");
+    assert!(warnings(&archive.scan()).contains("without a description: 1"));
+    // They can be chosen like every other type.
+    let target = archive.path("out.xlsx");
+    let output = run_with(
+        &archive.path(""),
+        &target,
+        &["--exam", "RX (senza descrizione)"],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+// <<< F-18
+
 // >>> F-19
 #[test]
 fn f19_no_patient_name_from_a_folder_or_file_reaches_the_workbook() {
