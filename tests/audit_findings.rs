@@ -6,7 +6,7 @@ mod common;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use audit_support::*;
@@ -2373,6 +2373,20 @@ fn f33_a_folder_index_is_not_an_exam_without_a_date() {
     );
 }
 // <<< F-33
+
+// >>> F-38
+#[test]
+fn f38_cancel_works_until_the_scan_ends() {
+    let archive = Folder::new();
+    archive.image("IM1", Image::default());
+    let cancel = AtomicBool::new(false);
+    // Cancel is pressed when the last file has been read; matching comes after it.
+    let result = dicom_to_excel::scan::scan(&archive.path(""), &cancel, &mut |progress| {
+        cancel.store(progress.done == progress.total, Ordering::Relaxed);
+    });
+    assert!(result.is_err(), "the scan went on and returned a result");
+}
+// <<< F-38
 
 // >>> DR-1
 #[test]

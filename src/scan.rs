@@ -1164,7 +1164,7 @@ pub fn scan(
         });
     }
 
-    attach_reports(&mut found, &mut report);
+    attach_reports(&mut found, &mut report, cancel)?;
     report.studies_found = found.studies.len();
     let mut judged = Vec::with_capacity(found.studies.len());
     for mut study in found.studies {
@@ -1229,6 +1229,7 @@ pub fn scan(
     let units = decide_units(&judged);
     let mut records = Vec::with_capacity(judged.len());
     for (judged, decided) in judged.into_iter().zip(units) {
+        check(cancel)?;
         let Judged {
             study,
             images,
@@ -1340,6 +1341,7 @@ pub fn scan(
     report.auto_units = AutoUnits::of(&records);
 
     report.elapsed = started.elapsed();
+    check(cancel)?;
     Ok(ScanResult { records, report })
 }
 
@@ -1697,8 +1699,13 @@ fn add_report(path: &Path, header: &DicomHeader, dose_report: DoseReport, found:
 /// Give each study what its dose reports say, in the order in which they were
 /// written. A study with no saved image is listed from them, unless it is known
 /// to be another kind of procedure.
-fn attach_reports(found: &mut Found, report: &mut ScanReport) {
+fn attach_reports(
+    found: &mut Found,
+    report: &mut ScanReport,
+    cancel: &AtomicBool,
+) -> Result<(), Cancelled> {
     for (uid, mut files) in std::mem::take(&mut found.reports) {
+        check(cancel)?;
         // Reports that do not say when they were written go by what they state.
         files.sort_by(|a, b| {
             let stated = |file: &ReportFile| {
@@ -1738,6 +1745,7 @@ fn attach_reports(found: &mut Found, report: &mut ScanReport) {
             study.report_file.get_or_insert(file.path);
         }
     }
+    Ok(())
 }
 
 /// Date and time of day of the acquisition, without the zeros a fraction of a

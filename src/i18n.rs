@@ -680,6 +680,9 @@ ui_strings! {
     cancel: "Annulla", "Cancel";
     scanning: "Scansione in corso…", "Scanning…";
     exporting: "Esportazione in corso…", "Exporting…";
+    closing_after_export:
+        "Esportazione in corso: la finestra si chiude quando il file è salvato.",
+        "Exporting: the window closes when the file is saved.";
     select_year_hint: "Seleziona almeno un anno", "Select at least one year";
     scan_first_hint: "Prima scansiona una cartella", "Scan a folder first";
     overwrite_question: "Il file esiste già. Sovrascriverlo?", "The file already exists. Overwrite it?";

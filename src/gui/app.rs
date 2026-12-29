@@ -313,6 +313,9 @@ pub struct App {
     banner: Option<Banner>,
     log: Vec<LogEvent>,
     overwrite_prompt: Option<PathBuf>,
+    /// Closing was asked for while a workbook was being written: the window
+    /// closes once it is saved.
+    close_after_export: bool,
     /// A setting changed and has not been written to disk yet.
     unsaved_settings: bool,
     about_open: bool,
@@ -366,6 +369,7 @@ impl App {
             banner: None,
             log: Vec::new(),
             overwrite_prompt: None,
+            close_after_export: false,
             unsaved_settings: false,
             about_open: false,
             tab: Tab::Summary,
@@ -595,6 +599,10 @@ impl App {
 
     fn export_finished(&mut self, outcome: Result<SaveOutcome, ExportError>, rows: usize) {
         self.replace_confirmed = None;
+        // Anything but a plain success has to be seen: the window stays open.
+        if !matches!(outcome, Ok(SaveOutcome::Saved(_))) {
+            self.close_after_export = false;
+        }
         let text = |path: &Path| path.display().to_string();
         match outcome {
             Ok(SaveOutcome::Saved(path)) => {
@@ -720,6 +728,7 @@ impl App {
                 }
                 Err(TryRecvError::Disconnected) => {
                     self.job = None;
+                    self.close_after_export = false;
                     self.report(Severity::Error, vec![LogEvent::WorkerFailed], None);
                 }
                 Err(TryRecvError::Empty) => break,
@@ -1202,7 +1211,11 @@ impl App {
                 (JobKind::Export, _) => {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(t.exporting());
+                        ui.label(if self.close_after_export {
+                            t.closing_after_export()
+                        } else {
+                            t.exporting()
+                        });
                     });
                 }
             });
@@ -1416,7 +1429,22 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        // Closing now would leave the workbook unwritten, without a word. Asked
+        // before `poll`, so that an export which has just ended is judged too.
+        if ctx.input(|i| i.viewport().close_requested())
+            && self
+                .job
+                .as_ref()
+                .is_some_and(|job| job.kind == JobKind::Export)
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close_after_export = true;
+        }
         self.poll();
+        if self.close_after_export && self.job.is_none() {
+            self.close_after_export = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         match self.frames_left {
             Some(0) if !self.busy() => {
                 let _ = writeln!(std::io::stdout(), "smoke test: window drawn");
@@ -1594,8 +1622,86 @@ fn read_only_text(ui: &mut Ui, id: &str, mut text: &str) {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc::{Sender, channel};
 
+    use eframe::egui::{ViewportCommand, ViewportEvent, ViewportId};
+    use egui_kittest::Harness;
+
+    use super::super::worker::Message;
     use super::*;
+
+    type Window = Harness<'static, App>;
+
+    fn window() -> Window {
+        Harness::builder().build_eframe(|cc| App::new(cc, GuiOverrides::default()))
+    }
+
+    /// A window in which an export is running, and the end of its channel.
+    fn exporting() -> (Window, Sender<Message>) {
+        let mut window = window();
+        let (tx, rx) = channel();
+        window.state_mut().job = Some(Job {
+            kind: JobKind::Export,
+            cancel: Arc::new(AtomicBool::new(false)),
+            rx,
+        });
+        (window, tx)
+    }
+
+    /// One frame, after the title bar's close button if `close`: what the
+    /// window then asks of the system.
+    fn frame(window: &mut Window, close: bool) -> Vec<ViewportCommand> {
+        if close {
+            let viewport = window.input_mut().viewports.get_mut(&ViewportId::ROOT);
+            viewport
+                .expect("the window")
+                .events
+                .push(ViewportEvent::Close);
+        }
+        window.step();
+        window.output().viewport_output[&ViewportId::ROOT]
+            .commands
+            .clone()
+    }
+
+    #[test]
+    fn closing_waits_until_the_workbook_is_saved() {
+        let (mut window, tx) = exporting();
+        assert!(frame(&mut window, true).contains(&ViewportCommand::CancelClose));
+        assert!(!frame(&mut window, false).contains(&ViewportCommand::Close));
+        let outcome = Ok(SaveOutcome::Saved("exams.xlsx".into()));
+        tx.send(Message::Exported { outcome, rows: 1 }).unwrap();
+        assert!(frame(&mut window, false).contains(&ViewportCommand::Close));
+    }
+
+    #[test]
+    fn the_window_stays_open_if_the_workbook_is_elsewhere_or_missing() {
+        let elsewhere = Ok(SaveOutcome::SavedElsewhere {
+            requested: "exams.xlsx".into(),
+            actual: "exams_1.xlsx".into(),
+            cause: "locked".into(),
+        });
+        let failed = Err(ExportError::Build("disk full".into()));
+        // The last one: the worker is gone without a word.
+        for outcome in [Some(elsewhere), Some(failed), None] {
+            let (mut window, tx) = exporting();
+            assert!(frame(&mut window, true).contains(&ViewportCommand::CancelClose));
+            match outcome {
+                Some(outcome) => tx.send(Message::Exported { outcome, rows: 1 }).unwrap(),
+                None => drop(tx),
+            }
+            assert!(!frame(&mut window, false).contains(&ViewportCommand::Close));
+            assert!(!window.state().close_after_export);
+        }
+    }
+
+    #[test]
+    fn closing_at_other_times_is_not_held_back() {
+        let mut window = window();
+        assert!(!frame(&mut window, true).contains(&ViewportCommand::CancelClose));
+    }
 
     #[derive(Default)]
     struct Memory(HashMap<String, String>);

@@ -51,6 +51,17 @@ pub struct Job {
     pub rx: Receiver<Message>,
 }
 
+/// Wakes the window when a worker ends, however it ends: a failure must not wait
+/// for the next movement of the mouse to show. To be dropped after the sender,
+/// so declared before it.
+struct Wake(Context);
+
+impl Drop for Wake {
+    fn drop(&mut self) {
+        self.0.request_repaint();
+    }
+}
+
 fn send(tx: &Sender<Message>, ctx: &Context, message: Message) {
     // A closed channel only means the window is gone.
     let _ = tx.send(message);
@@ -63,6 +74,8 @@ pub fn spawn_scan(root: PathBuf, debug_count: Option<u32>, ctx: Context) -> Job 
     let cancel = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&cancel);
     thread::spawn(move || {
+        let _wake = Wake(ctx.clone());
+        let tx = tx;
         let mut last: Option<Instant> = None;
         let result = scan(&root, &flag, &mut |progress| {
             if progress.done == progress.total
@@ -106,6 +119,8 @@ pub fn spawn_export(
 ) -> Job {
     let (tx, rx) = channel();
     thread::spawn(move || {
+        let _wake = Wake(ctx.clone());
+        let tx = tx;
         let refs: Vec<&StudyRecord> = records.iter().collect();
         let ExportOptions {
             excel,
@@ -143,12 +158,35 @@ pub struct Picker {
 pub fn spawn_picker(what: Picking, dialog: rfd::FileDialog, ctx: Context) -> Picker {
     let (tx, rx) = channel();
     thread::spawn(move || {
+        let _wake = Wake(ctx);
+        let tx = tx;
         let picked = match what {
             Picking::Source => dialog.pick_folder(),
             Picking::Output => dialog.save_file(),
         };
         let _ = tx.send(picked);
-        ctx.request_repaint();
     });
     Picker { what, rx }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::TryRecvError;
+
+    use super::*;
+
+    #[test]
+    fn a_worker_that_fails_wakes_the_window() {
+        let ctx = Context::default();
+        let waker = ctx.clone();
+        let (tx, rx) = channel::<()>();
+        let worker = thread::spawn(move || {
+            let _wake = Wake(waker);
+            let _tx = tx;
+            panic!("as a scan might");
+        });
+        assert!(worker.join().is_err());
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Disconnected));
+        assert!(ctx.has_requested_repaint());
+    }
 }
