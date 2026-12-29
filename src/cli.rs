@@ -1,4 +1,4 @@
-//! Command line interface, compatible with the original script's flags.
+//! Command line interface.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;

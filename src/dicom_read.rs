@@ -1,14 +1,14 @@
 //! Lenient DICOM header reader.
 //!
-//! The original script reads files with pydicom, which tolerates things that
-//! strict readers reject (missing or wrong file-meta group length, unknown
-//! transfer syntaxes, implicit VR data declared as explicit). Silently dropping
-//! studies would corrupt the monthly counts, so the file meta group is parsed
-//! here and the data set is handed to dicom-rs' token reader.
+//! Devices and archive programs write files with faults that strict readers
+//! reject: a missing or wrong file-meta group length, unknown transfer
+//! syntaxes, implicit VR data declared as explicit. Silently dropping studies
+//! would corrupt the monthly counts, so the file meta group is parsed here and
+//! the data set is handed to dicom-rs' token reader.
 //!
 //! Only a fixed list of tags is collected. Patient name and ID are never stored.
 //! Files that lost their preamble, with or without the meta group, are read too:
-//! the original script skipped them without a word, and whatever dose they hold.
+//! they hold real exams, and their doses.
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -136,8 +136,7 @@ impl DicomHeader {
         self.values.get(&tag).map(String::as_str)
     }
 
-    /// The original script's `_tag`: the first of `candidates` holding a
-    /// non-empty value other than "NONE".
+    /// The value of a tag, unless it says nothing: empty, or the word `NONE`.
     pub fn value(&self, tag: Tag) -> Option<&str> {
         self.get(tag)
             .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("NONE"))
@@ -150,7 +149,8 @@ impl DicomHeader {
 
 #[derive(Debug)]
 pub enum ReadError {
-    /// No `DICM` magic at offset 128. pydicom rejects these files too.
+    /// Not a DICOM file: no `DICM` magic code at offset 128, and no data set
+    /// that names a SOP class or instance.
     NotDicom,
     /// A DICOM file (or a file that could not be opened) that cannot be read.
     Unreadable(String),

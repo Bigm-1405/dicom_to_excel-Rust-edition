@@ -25,9 +25,9 @@ pub const DOSE_CONVERSION: f64 = 1e-5;
 /// Unit of the Image and Fluoroscopy Area Dose Product (0018,115E) in the files
 /// being read. The workbook always shows Gy·m².
 ///
-/// DICOM defines dGy·cm². The original script guessed per value (0.1 and above:
-/// dGy·cm², below: Gy·m²), which turns a small dGy·cm² exposure into one
-/// 100 000 times too large. One value's size never decides its unit here: see
+/// DICOM defines dGy·cm². Guessing the unit from one value's size (0.1 and above:
+/// dGy·cm², below: Gy·m²) would turn a small dGy·cm² exposure into one 100 000
+/// times too large, so one value's size never decides its unit: see
 /// [`DapChoice::Auto`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DapUnit {
@@ -256,8 +256,9 @@ pub fn format_date(raw: &str) -> String {
     }
 }
 
-/// Format like Python's `f"{v:.2e}"` (signed, at least two exponent digits).
-fn python_exponential(value: f64) -> String {
+/// Three significant digits with a signed exponent of at least two digits, as
+/// `8.21e-06`.
+fn exponential(value: f64) -> String {
     if value.is_nan() {
         return "nan".to_string();
     }
@@ -287,7 +288,7 @@ pub fn decimal(number: &str) -> Option<String> {
     (digits != 3 || whole.starts_with('0') || exponent).then(|| format!("{whole}.{rest}"))
 }
 
-/// Parse a raw dose string the way Python's `float()` would.
+/// The number in a raw dose string, spaces around it aside.
 pub fn parse_dose(raw: &str) -> Option<f64> {
     raw.trim().parse::<f64>().ok()
 }
@@ -299,7 +300,7 @@ pub fn format_dose(raw: &str, unit: DapUnit) -> String {
 
 /// A dose-area product in Gy·m² as the workbook writes it.
 pub fn format_gym2(value: f64) -> String {
-    format!("{} Gy.m2", python_exponential(value))
+    format!("{} Gy.m2", exponential(value))
 }
 
 /// A dose report's value that an X-ray exam can hardly give: the same limits as
@@ -435,7 +436,7 @@ mod tests {
         use DapUnit::{DGyCm2, GyM2};
         for (raw, unit, expected) in [
             ("1.5", DGyCm2, "1.50e-05 Gy.m2"),
-            // The original script read these two as already being in Gy·m².
+            // Small values are not taken for Gy·m²: one value's size decides no unit.
             ("0.0999", DGyCm2, "9.99e-07 Gy.m2"),
             ("0.05", DGyCm2, "5.00e-07 Gy.m2"),
             ("0.1", DGyCm2, "1.00e-06 Gy.m2"),

@@ -1,4 +1,4 @@
-//! Workbook layout (matching the original openpyxl output) and safe saving.
+//! Workbook layout and safe saving.
 //!
 //! Every value is written as a string or number cell, never as a formula, so
 //! text taken from DICOM tags cannot execute in a spreadsheet program.
@@ -63,7 +63,7 @@ const MAX_COLUMN_CHARS: u32 = 255;
 /// The daily sheet has a column for each exam name, and a sheet has 16,384.
 const MAX_DAY_NAMES: usize = 16_000;
 
-/// Pixels per character of column width; gives the same widths as openpyxl.
+/// Pixels per character of column width, as Excel counts it for its default font.
 const PIXELS_PER_CHAR: u32 = 7;
 
 const COL_DATE: u16 = 0;
@@ -162,7 +162,7 @@ pub fn build_workbook(
     for (col, chars) in [14, 28, 7, 7, 8, 7].into_iter().enumerate() {
         set_width(sheet, col as u16, chars)?;
     }
-    // A single dose column is as wide as in the original.
+    // A single dose column has room for its heading.
     let dose_width = if dose_columns == 1 { 40 } else { 17 };
     for col in COL_DOSE..=last_col {
         set_width(sheet, col, dose_width)?;
@@ -974,7 +974,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn alternate_names_match_the_original_scheme() {
+    fn alternate_names_add_the_time_and_a_counter() {
         let target = Path::new("/a/Archivio Esami.xlsx");
         assert_eq!(
             alternate_path(target, 42, 0),
