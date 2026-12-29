@@ -3767,6 +3767,13 @@ fn a_plural_in_brackets_and_a_spine_level_with_a_slash_are_read() {
         ("TL/SPINE", "RX COLONNA DORSOLOMBARE"),
         // With a space it may be a side, as in the files of another language: it stays.
         ("POLSO (S)", "RX POLSO S"),
+        // Shortened words of the spine, which would each be an exam of their own.
+        ("CERV SPINE LAT", "RX COLONNA CERVICALE LL"),
+        ("THOR SPINE AP", "RX COLONNA DORSALE AP"),
+        ("LUMB SPINE", "RX COLONNA LOMBARE"),
+        ("SPINE CERV", "RX COLONNA CERVICALE"),
+        ("COLONNA DORS", "RX COLONNA DORSALE"),
+        ("RACHIDE LOMB AP", "RX COLONNA LOMBARE AP"),
     ];
     let wrong: Vec<String> = cases
         .iter()
