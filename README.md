@@ -371,11 +371,11 @@ src/
   gui/theme.rs, about.rs, worker.rs
 tests/
   cli.rs, gui.rs, reports.rs, units.rs, finding.rs, images.rs,
-  robustness.rs, common/mod.rs
+  robustness.rs, audit_findings.rs, common/mod.rs, audit_support/mod.rs
+  simulation.rs                 random exams with a known truth
 tools/
   smoke_test.py                 checks a packaged download
   check_licenses.py             notices cover every shipped crate
-  parity_check.py               comparison with the original program
   make_icons.py                 regenerates assets/
 about.toml, about.hbs           licence notice generator settings
 build.rs                        Windows icon, version and manifest
