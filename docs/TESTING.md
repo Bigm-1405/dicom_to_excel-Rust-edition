@@ -10,7 +10,7 @@ All test data is synthetic. Never put a real patient file in this repository;
 ## The language matrix
 
 Program language and workbook language are independent. All four pairs are
-checked at three levels.
+checked at four levels.
 
 | `ui_lang` / `excel_lang` | Console and window | Sheet names | Exam names |
 |---|---|---|---|
@@ -72,14 +72,21 @@ with a **copy** of real data.
       the README are still right.
 - [ ] *Browse…*, *Save as…* and *Open folder* open the system dialogs.
 - [ ] Dropping a folder on the window fills in the source.
-- [ ] The workbook opens in Excel without a repair prompt.
+- [ ] The workbook opens in Excel without a repair prompt. Dose cells show
+      numbers with their unit, a sum over a dose column works, and the archive
+      sorts by date.
 - [ ] With the workbook open in Excel, export again: a timestamped copy is
       saved and the banner says so.
 - [ ] The exam totals of one month agree with the department's own records,
       such as the RIS.
 - [ ] With the right unit chosen, a few doses match the device console.
-- [ ] The image counts of a few exams match the console, including a stitched
-      (long-leg or full-spine) one.
+- [ ] The image counts of a few exams match the console. Choose exams from each
+      device, a stitched one (long-leg or full-spine), a fluoroscopy one and one
+      that has only a dose report.
+- [ ] After a change to how doses, counts or names are worked out: export a
+      copy of real data with the last release and with this one, and check a few
+      exams of each kind of difference on the console. The two workbooks hold
+      real exams: keep them in the department.
 - [ ] A large archive: the window stays responsive while scanning and after.
 - [ ] Text is sharp on a high-DPI screen; both themes are readable.
 - [ ] Linux: the AppImage starts on the oldest distribution you care about.
