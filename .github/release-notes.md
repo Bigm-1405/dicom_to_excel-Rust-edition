@@ -1,9 +1,8 @@
 ## Rifare le esportazioni fatte con v0.1.0-rc.7 o precedenti
 
-Dosi, conteggi e nomi degli esami sono ora calcolati in modo diverso. Una
-versione precedente (al più tardi la rc.7) è stata provata con dati reali di un
-archivio; questa solo con file di prova: controllare qualche esame sulla
-console dell'apparecchio.
+Una versione precedente (al più tardi la rc.7) è stata provata con dati reali
+di un archivio. Da allora il calcolo di dosi, conteggi e nomi degli esami è
+cambiato: controllare qualche esame sulla console.
 
 ## Dose DAP: leggere prima di usare i dati
 
@@ -43,9 +42,9 @@ console dell'apparecchio.
 
 ## Redo exports made with v0.1.0-rc.7 or earlier
 
-Doses, counts and exam names are now worked out differently. An earlier version
-(rc.7 at the latest) was tested with real data from one archive; this one only
-with generated files: check a few exams on the device console.
+An earlier version (rc.7 at the latest) was tested with real data from one
+archive. Doses, counts and exam names have been worked out differently since:
+check a few exams on the console.
 
 ## DAP dose: read this before using the data
 

@@ -430,7 +430,7 @@ mod tests {
         assert_eq!(format_date(" 20240131 "), "31/01/2024");
     }
 
-    /// Expected strings were produced by CPython's `f"{v:.2e}"`.
+    /// Three significant digits, and a signed exponent of at least two digits.
     #[test]
     fn dose_is_read_in_the_chosen_unit() {
         use DapUnit::{DGyCm2, GyM2};
