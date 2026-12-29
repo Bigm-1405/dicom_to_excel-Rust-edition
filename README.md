@@ -242,7 +242,9 @@ console: its count may be wrong too.
 - **Every image's value** (`0018,115E`), in the order the images were taken
   (acquisition date and time, then instance number). They are never added up.
   A screenshot, composite or other file that is not a radiograph gives a value
-  only if no radiograph of the exam has one.
+  only if no radiograph of the exam has one and the dose report does not list
+  the shots. A screenshot that states more than the report's shots add up to is
+  then named on the notes sheet, as the report may lack some.
 - **One exposure is listed once.** Two images are one exposure if they are one
   image stored twice, name the same irradiation and differ by rounding at most,
   or were taken in the same second with the same value (two that name different
@@ -301,6 +303,14 @@ in it: the device's reports show both units, or the files do not name the device
 and step 3 does not settle it. Such an exam is read by the standard, its values
 are highlighted and the notes sheet names it.
 
+A device may also write a third unit, such as cGy·cm². If its pictures and its
+dose reports differ by the same power of ten (10, 100 and so on) in every
+comparison, all its exams are highlighted and named, also those without a
+report. A picture is compared with a report line where the irradiation
+identifier or the second ties them, or where an exam has only one of each. One
+agreement clears the device. A device that never writes a dose report cannot be
+checked this way, nor can one that its files do not name.
+
 The notes sheet counts how many exams were decided each way. A unit can be
 forced on every exam in the window or with `--dap-unit dgycm2|gym2`; the choice
 is not remembered. The workbook is always in Gy·m².
@@ -314,8 +324,9 @@ The application flags the affected studies where it can.
 - **Exams whose pictures and dose report do not agree** are named there too:
   one exposure with two different values, or one that may be listed twice.
 - **The same shot in two rows** (the same value with the same irradiation or
-  image identifier, or taken at the same time; for images, on the same device)
-  is told on the notes sheet with the row numbers. Nothing is removed: an exam
+  image identifier, or taken at the same time; for images, on the same device;
+  or a report line and a picture with the same irradiation identifier) is told
+  on the notes sheet with the row numbers. Nothing is removed: an exam
   saved twice counts its dose twice until you delete one. Images that carry no
   time and no common identifier cannot be matched.
 - **Exams with no DAP value**, and exams with fewer values than images, are
@@ -330,10 +341,11 @@ The application flags the affected studies where it can.
 - **Check a few exams against the device.** Dose reports are read as the DICOM
   standard describes them. The program is tested with generated files; only an
   earlier version (rc.7 at the latest) was tested with real data, from one
-  archive, and other devices can write their files differently. Look first at
-  exams with a value that no image has, and at exams with no image at all: a
-  report filed under another study identifier than its images appears as a
-  second row.
+  archive, and other devices can write their files differently. Check at least
+  one exam of each device, number and unit. Look first at exams with a value
+  that no image has, and at exams with no image at all: a report filed under
+  another study identifier than its images appears as a second row, and the two
+  are named only if both carry the irradiation identifier.
 
 ## How files are read
 
