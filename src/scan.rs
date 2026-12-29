@@ -85,8 +85,8 @@ pub struct StudyRecord {
     pub shots: Vec<String>,
     /// The irradiation identifiers of its pictures and of its report's lines.
     /// The two may be filed under different studies; see `same_shots`.
-    pub pictured_events: Vec<String>,
-    pub reported_events: Vec<String>,
+    pub pictured_events: BTreeSet<String>,
+    pub reported_events: BTreeSet<String>,
     /// How many images were taken: the shots a picture was saved of and those
     /// only the dose report lists; see `images_taken`.
     pub images_taken: usize,
@@ -102,6 +102,10 @@ pub struct StudyRecord {
     pub report_conflict: bool,
     /// The unit automatic mode reads its images in is not certain.
     pub unit_uncertain: bool,
+    /// Its images are from a device whose values are, wherever they can be
+    /// compared with its dose reports, this power of ten times theirs when
+    /// read as dGy·cm².
+    pub device_factor: Option<i32>,
 }
 
 /// What automatic mode goes by, best first.
@@ -297,6 +301,8 @@ pub struct ScanReport {
     pub unit_uncertain_studies: usize,
     /// Studies with a value read as Gy·m² on the size of the numbers alone.
     pub size_guessed_studies: usize,
+    /// Studies with a `device_factor`.
+    pub device_factor_studies: usize,
     pub elapsed: Duration,
 }
 
@@ -376,6 +382,15 @@ impl ScanReport {
         }
     }
 
+    /// Studies of a device that differs from its reports by a factor. Forced
+    /// to Gy·m², the values are not read in a unit this would speak of.
+    fn factored(&self, choice: DapChoice) -> usize {
+        match choice {
+            DapChoice::GyM2 => 0,
+            _ => self.device_factor_studies,
+        }
+    }
+
     /// What to say when `unit_doubt` is not zero. Studies that speak against
     /// the other unit are the ones that confirm this one.
     pub fn unit_doubt_warning(&self, ui: UiLang, unit: DapUnit) -> String {
@@ -402,6 +417,7 @@ impl ScanReport {
             self.unit_doubt(choice) > 0,
             self.guessed(choice) > 0,
             self.uncertain(choice) > 0,
+            self.factored(choice) > 0,
             self.report_disagrees > 0,
             self.unread_reports > 0,
             self.shared_shots > 0,
@@ -430,6 +446,9 @@ impl ScanReport {
         }
         if self.uncertain(choice) > 0 {
             out.push(ui.warn_unit_uncertain(self.uncertain(choice)));
+        }
+        if self.factored(choice) > 0 {
+            out.push(ui.warn_device_factor(self.factored(choice)));
         }
         if self.report_disagrees > 0 {
             out.push(ui.warn_report_disagrees(self.report_disagrees));
@@ -1271,6 +1290,7 @@ pub fn scan(
             basis: auto_basis,
             size_guessed,
             device_agrees,
+            factors,
         } = decided;
         let in_auto = for_matching(images.iter().zip(units.iter().copied()));
         let uniform = |unit| for_matching(images.iter().map(move |dose| (dose, unit)));
@@ -1315,7 +1335,15 @@ pub fn scan(
         };
         let daps_dgycm2 = forced(DapUnit::DGyCm2);
         let daps_gym2 = forced(DapUnit::GyM2);
-        let daps_auto = list(&images, &study.reported, &units, &doubtful);
+        // Such a value is highlighted like one in a doubtful unit.
+        let marked: Vec<bool> = doubtful
+            .iter()
+            .zip(&factors)
+            .map(|(&doubtful, factor)| doubtful || factor.is_some())
+            .collect();
+        let daps_auto = list(&images, &study.reported, &units, &marked);
+        let device_factor = factors.iter().copied().flatten().next();
+        report.device_factor_studies += usize::from(device_factor.is_some());
         let entrance_only = daps_dgycm2.is_empty() && study.has_entrance_dose;
         let proven_units: Vec<DapUnit> = [DapUnit::DGyCm2, DapUnit::GyM2]
             .into_iter()
@@ -1373,6 +1401,7 @@ pub fn scan(
             pictured_events,
             reported_events,
             unit_uncertain,
+            device_factor,
         });
     }
     report.shared_shots = same_shots(&records.iter().collect::<Vec<_>>())
@@ -1545,6 +1574,8 @@ struct Decided {
     size_guessed: bool,
     /// Some report of one of its devices has agreed with its pictures.
     device_agrees: bool,
+    /// For each image, the `device_factor` of the device that made it.
+    factors: Vec<Option<i32>>,
 }
 
 /// How many of the report's `doses` the pictures stand for.
@@ -1624,6 +1655,58 @@ fn none_agrees(pictures: &[Pictured], reported: &[ReportDose]) -> bool {
     !pictures.is_empty() && !stated.is_empty() && agreed(pictures, &stated, true) == 0
 }
 
+/// By which power of ten a picture's value, read as dGy·cm², is that of the
+/// report's line: 0 if they agree, -5 if the picture's is in Gy·m². `None` if
+/// it is no such multiple.
+fn power_of_ten(picture: &Pictured, line: &ReportDose) -> Option<i32> {
+    (-5..=5).find(|&power| {
+        let by = 10f64.powi(-power);
+        let value = picture.value * by;
+        matching::close(value, picture.step * by, line.value, line.step)
+            || (value - line.value).abs() <= 0.005 * line.value
+    })
+}
+
+/// The devices whose pictures differ from their dose reports by a power of ten
+/// in every comparison, and by which. Such a device may write another unit,
+/// also in the exams that have no report. Like a unit, this is only said of a
+/// device that the files name.
+fn device_factors(studies: &[Judged]) -> HashMap<&Device, i32> {
+    let mut found: HashMap<&Device, BTreeSet<i32>> = HashMap::new();
+    for judged in studies {
+        let read_in = |unit| for_matching(judged.images.iter().map(move |dose| (dose, unit)));
+        let reported = &judged.study.reported;
+        // The pictures that hold the screening and its shot added up: they
+        // agree with the report, although not with the shot's own line.
+        let summed = |unit| matching::pair(&read_in(unit), reported, true).instead;
+        let (sum_dgycm2, sum_gym2) = (summed(DapUnit::DGyCm2), summed(DapUnit::GyM2));
+        let pictures = read_in(DapUnit::DGyCm2);
+        for (i, r) in matching::tied(&pictures, reported) {
+            let dose = &judged.images[i];
+            let named = dose.device[1..].iter().any(|part| !part.is_empty());
+            let power = match () {
+                _ if sum_dgycm2[i].is_some() => Some(0),
+                _ if sum_gym2[i].is_some() => Some(-5),
+                _ => power_of_ten(&pictures[i], &reported[r]),
+            };
+            if named
+                && !dose.copy
+                && let Some(power) = power
+            {
+                found.entry(&dose.device).or_default().insert(power);
+            }
+        }
+    }
+    found
+        .into_iter()
+        .filter_map(|(device, powers)| {
+            // One agreement, in either unit, and it is not the device's habit.
+            let only = powers.first().copied().filter(|_| powers.len() == 1)?;
+            (only != 0 && only != -5).then_some((device, only))
+        })
+        .collect()
+}
+
 /// The unit automatic mode reads each study's images in, and why.
 ///
 /// A study's own report decides. Without one, the reports of the same device's
@@ -1667,6 +1750,7 @@ fn decide_units(studies: &[Judged]) -> Vec<Decided> {
             (device, (unit, basis, dgycm2 || gym2, uncertain))
         })
         .collect();
+    let factored = device_factors(studies);
     // Zero is zero in any unit: there is nothing to have decided.
     let matters = |dose: &Dose| dose.value != 0.0;
     studies
@@ -1700,6 +1784,14 @@ fn decide_units(studies: &[Judged]) -> Vec<Decided> {
                 device_agrees: read.iter().any(|read| read.3),
                 units: read.iter().map(|read| read.0).collect(),
                 doubtful: read.iter().map(|read| read.2).collect(),
+                factors: judged
+                    .images
+                    .iter()
+                    .map(|dose| {
+                        let factor = factored.get(&dose.device).copied();
+                        factor.filter(|_| !dose.copy && dose.value > 0.0)
+                    })
+                    .collect(),
             }
         })
         .collect()

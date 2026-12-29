@@ -324,6 +324,24 @@ impl ExcelLang {
         }
     }
 
+    /// `times` is the factor, `high` whether the values read are above it.
+    pub fn note_device_factor(self, times: u64, high: bool, studies: usize, named: &str) -> String {
+        match self.0 {
+            Lang::It => {
+                let which = if high { "alti" } else { "bassi" };
+                format!(
+                    "ATTENZIONE: i valori sulle immagini di un apparecchio e quelli dei suoi report di dose differiscono di un fattore {times} ovunque si possano confrontare. L'apparecchio può scrivere un'unità diversa da quella letta qui: i valori di questi esami possono essere {times} volte troppo {which}. Controllarli sulla console. Esami: {studies} ({named})."
+                )
+            }
+            Lang::En => {
+                let which = if high { "high" } else { "low" };
+                format!(
+                    "ATTENTION: the values on a device's pictures and in its dose reports differ by a factor of {times} wherever they can be compared. The device may write another unit than the one read here: the values of these exams may be {times} times too {which}. Check them on the console. Exams: {studies} ({named})."
+                )
+            }
+        }
+    }
+
     /// `rows` lists the groups of rows that hold one another's shots.
     pub fn note_shared_shots(self, rows: &str) -> String {
         match self.0 {
@@ -1217,6 +1235,17 @@ impl UiLang {
             ),
             Lang::En => format!(
                 "Exams whose dose report matches none of their images: {studies}. Check them on the console (listed in the workbook's notes)."
+            ),
+        }
+    }
+
+    pub fn warn_device_factor(self, studies: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Esami di un apparecchio i cui valori differiscono dai suoi report di dose di un fattore costante: {studies}. Controllarli sulla console (elenco nelle note del file Excel)."
+            ),
+            Lang::En => format!(
+                "Exams of a device whose values differ from its dose reports by a constant factor: {studies}. Check them on the console (listed in the workbook's notes)."
             ),
         }
     }

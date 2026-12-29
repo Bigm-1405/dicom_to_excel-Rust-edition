@@ -3,7 +3,7 @@
 //! Every value is written as a string or number cell, never as a formula, so
 //! text taken from DICOM tags cannot execute in a spreadsheet program.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -16,7 +16,7 @@ use rust_xlsxwriter::{
 use tempfile::NamedTempFile;
 
 use crate::dicom_read;
-use crate::domain::{self, AGE_LABELS, DapChoice, DapValues};
+use crate::domain::{self, AGE_LABELS, DapChoice, DapUnit, DapValues};
 use crate::i18n::ExcelLang;
 use crate::scan::{AutoUnits, FromReports, ScanReport, StudyRecord, same_shots};
 use crate::summary::{Period, Selection, SummaryTable, bound_label, image_table, summary_table};
@@ -309,6 +309,26 @@ pub fn build_workbook(
         .map(|r| format!("{} {}", r.date, domain::exam_type_for(&r.exam_type, lang)))
         .collect();
     let unread = records.iter().filter(|r| r.unread_report).count();
+    // By the factor between the values as they are read here and the reports.
+    let mut factored: BTreeMap<i32, Vec<String>> = BTreeMap::new();
+    for r in records.iter().filter(|_| choice != DapChoice::GyM2) {
+        if let Some(power) = r.device_factor {
+            // Read as Gy·m², a value is 100000 times what it is as dGy·cm².
+            let read = choice == DapChoice::Auto && r.auto_unit == DapUnit::GyM2;
+            let named = format!("{} {}", r.date, domain::exam_type_for(&r.exam_type, lang));
+            factored
+                .entry(power + if read { 5 } else { 0 })
+                .or_default()
+                .push(named);
+        }
+    }
+    let factored: Vec<String> = factored
+        .iter()
+        .map(|(&power, named)| {
+            let times = 10u64.pow(power.unsigned_abs());
+            lang.note_device_factor(times, power > 0, named.len(), &listed(named))
+        })
+        .collect();
     let describe =
         |r: &StudyRecord| format!("{} {}", r.date, domain::exam_type_for(&r.exam_type, lang));
     // Each group as "3+4 (date type)", by the numbers of the sheet's rows.
@@ -366,6 +386,7 @@ pub fn build_workbook(
                 .then(|| lang.note_contradictory(contradictory.len(), &listed(&contradictory))),
         )
         .chain((!mixed.is_empty()).then(|| lang.note_mixed_names(mixed.len(), &listed(&mixed))))
+        .chain(factored)
         .chain((!odd.is_empty()).then(|| lang.note_report_disagrees(odd.len(), &listed(&odd))))
         .chain((unread > 0).then(|| lang.note_unread_reports(unread)))
         .chain(
