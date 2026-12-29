@@ -236,6 +236,43 @@ pub fn pair(images: &[Pictured], report: &[ReportDose], settled: bool) -> Pairs 
     pairs
 }
 
+/// The pairs of an image and a line that more than their values ties together:
+/// the same irradiation, the same second, or the only line and the only image.
+/// Only values above zero are looked at.
+pub fn tied(images: &[Pictured], report: &[ReportDose]) -> Vec<(usize, usize)> {
+    let lines: Vec<usize> = (0..report.len())
+        .filter(|&r| report[r].value > 0.0)
+        .collect();
+    let valued: Vec<usize> = (0..images.len())
+        .filter(|&i| images[i].value > 0.0)
+        .collect();
+    let other = |r: usize, i: usize| {
+        !report[r].event.is_empty()
+            && !images[i].event.is_empty()
+            && report[r].event != images[i].event
+    };
+    if let (&[i], &[r]) = (valued.as_slice(), lines.as_slice()) {
+        return if other(r, i) {
+            Vec::new()
+        } else {
+            vec![(i, r)]
+        };
+    }
+    // A line is the image's only if it alone answers.
+    let one = |answers: &dyn Fn(usize) -> bool| {
+        let mut found = lines.iter().copied().filter(|&r| answers(r));
+        found.next().filter(|_| found.next().is_none())
+    };
+    let line = |i: usize| {
+        one(&|r| !report[r].event.is_empty() && report[r].event == images[i].event)
+            .or_else(|| one(&|r| !other(r, i) && apart(&report[r].started, &images[i]) == Some(0)))
+    };
+    valued
+        .into_iter()
+        .filter_map(|i| line(i).map(|r| (i, r)))
+        .collect()
+}
+
 /// The order in which an exam's values are listed. Every image is listed. A line
 /// of the report is added only if no image stands for it: where its time puts it,
 /// or at the end if it has none.

@@ -3767,6 +3767,13 @@ fn a_plural_in_brackets_and_a_spine_level_with_a_slash_are_read() {
         ("TL/SPINE", "RX COLONNA DORSOLOMBARE"),
         // With a space it may be a side, as in the files of another language: it stays.
         ("POLSO (S)", "RX POLSO S"),
+        // Shortened words of the spine, which would each be an exam of their own.
+        ("CERV SPINE LAT", "RX COLONNA CERVICALE LL"),
+        ("THOR SPINE AP", "RX COLONNA DORSALE AP"),
+        ("LUMB SPINE", "RX COLONNA LOMBARE"),
+        ("SPINE CERV", "RX COLONNA CERVICALE"),
+        ("COLONNA DORS", "RX COLONNA DORSALE"),
+        ("RACHIDE LOMB AP", "RX COLONNA LOMBARE AP"),
     ];
     let wrong: Vec<String> = cases
         .iter()
@@ -3775,4 +3782,334 @@ fn a_plural_in_brackets_and_a_spine_level_with_a_slash_are_read() {
         .map(|(raw, _, found)| format!("{raw} -> {found}"))
         .collect();
     assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// A dose report that lists the shots says all that a screenshot's total does. A
+/// screenshot that states more than the report adds up to is named all the same.
+#[test]
+fn a_screenshot_beside_a_report_that_lists_the_shots_is_not_counted() {
+    let lines = [("0.00001", "101500"), ("0.00002", "101600")];
+    let listed = ["1.00e-05 (report)", "2.00e-05 (report)"];
+    let picture = Image {
+        dose: "",
+        ..Image::default()
+    };
+    for (total, radiographs, says_more) in [
+        ("3", true, false),
+        ("2", true, false),
+        ("4", true, true),
+        ("3", false, false),
+    ] {
+        let exam = Folder::new();
+        if radiographs {
+            for (name, time) in [("IM1", "101500"), ("IM2", "101600")] {
+                exam.image(name, Image { time, ..picture });
+            }
+        }
+        exam.image(
+            "SC",
+            Image {
+                class: SECONDARY_CAPTURE,
+                time: "101700",
+                dose: total,
+                ..picture
+            },
+        );
+        exam.report(
+            "SR",
+            Report {
+                doses: &lines,
+                ..Report::default()
+            },
+        );
+        let result = exam.scan();
+        let record = &result.records[0];
+        assert_eq!(doses(record), listed, "{total} {radiographs}");
+        assert_eq!(record.images_taken, 2, "{total} {radiographs}");
+        assert_eq!(record.report_conflict, says_more, "{total} {radiographs}");
+        assert_eq!(
+            notes(&result).contains("a screenshot states more"),
+            says_more
+        );
+    }
+}
+
+/// Left aside, a screenshot still shows which unit its device writes.
+#[test]
+fn a_screenshot_left_aside_still_shows_the_unit_of_its_device() {
+    let archive = Folder::new();
+    let screenshot = Image {
+        class: SECONDARY_CAPTURE,
+        device: ["Maker", "Model", "Room 1", ""],
+        ..Image::default()
+    };
+    // In Gy·m², as the report of this one-shot exam shows.
+    archive.image(
+        "a/SC",
+        Image {
+            study_uid: "1.9.1",
+            dose: "0.000012",
+            ..screenshot
+        },
+    );
+    archive.report(
+        "a/SR",
+        Report {
+            study_uid: "1.9.1",
+            doses: &[("0.000012", "")],
+            ..Report::default()
+        },
+    );
+    archive.image(
+        "b/SC",
+        Image {
+            study_uid: "1.9.2",
+            date: "20230116",
+            dose: "0.00002",
+            ..screenshot
+        },
+    );
+    let result = archive.scan();
+    assert_eq!(doses(&result.records[0]), ["1.20e-05 (report)"]);
+    assert_eq!(doses(&result.records[1]), ["2.00e-05"]);
+}
+
+/// DR-7: a report filed under another study gives the exam a second row, and the
+/// notes name both.
+#[test]
+fn dr7_a_report_under_another_study_is_named() {
+    let line = |value: &str| {
+        let content = vec![event_uid("1.9.1"), number(DAP, value, "Gy.m2")];
+        vec![container(EVENT, content)]
+    };
+    // With a value on the picture, and without one.
+    for dose in ["1.5", ""] {
+        let archive = Folder::new();
+        archive.image(
+            "IM1",
+            Image {
+                event: "1.9.1",
+                dose,
+                ..Image::default()
+            },
+        );
+        archive.sr("SR", XRAY_DOSE_SR, "1.9.99", line("0.000015"));
+        let result = archive.scan();
+        assert_eq!(result.records.len(), 2, "{dose}");
+        assert_eq!(result.report.shared_shots, 2, "{dose}");
+        assert!(notes(&result).contains("Rows: 3+4"), "{}", notes(&result));
+    }
+}
+
+/// An identifier that a device writes on everything ties nothing.
+#[test]
+fn dr7_an_identifier_found_everywhere_does_not_tie_the_archive_together() {
+    let archive = Folder::new();
+    for n in 0..10 {
+        let (study_uid, dose) = (&format!("1.9.{n}"), &format!("1.{n}"));
+        archive.image(
+            &format!("IM{n}"),
+            Image {
+                study_uid,
+                dose,
+                event: "1.8.1",
+                ..Image::default()
+            },
+        );
+    }
+    let content = vec![event_uid("1.8.1"), number(DAP, "0.000015", "Gy.m2")];
+    archive.sr("SR", XRAY_DOSE_SR, "1.9.0", vec![container(EVENT, content)]);
+    assert_eq!(archive.scan().report.shared_shots, 0);
+}
+
+/// Records: each exam's factor, and whether a value of it is highlighted.
+fn factors(result: &ScanResult) -> Vec<(Option<i32>, bool)> {
+    let exam = |r: &dicom_to_excel::scan::StudyRecord| {
+        let highlighted = r.daps_auto.iter().any(|dap| dap.doubtful);
+        (r.device_factor, highlighted)
+    };
+    result.records.iter().map(exam).collect()
+}
+
+/// DR-8: a device whose values are ten or a hundred times those of its dose
+/// reports is named in all its exams, also in those without a report.
+#[test]
+fn dr8_a_device_that_differs_by_a_factor_is_named_in_all_its_exams() {
+    // The report says 1.2e-05 Gy·m², which is 1.2 dGy·cm².
+    let line = [("0.000012", "101500")];
+    for (value, power) in [
+        ("1.2", None),
+        ("0.000012", None),
+        ("12", Some(1)),
+        ("120", Some(2)),
+        ("13", None),
+    ] {
+        let archive = Folder::new();
+        let picture = Image {
+            device: ["Maker", "Model", "Room 1", ""],
+            time: "101500",
+            ..Image::default()
+        };
+        archive.image(
+            "a/IM1",
+            Image {
+                study_uid: "1.9.1",
+                dose: value,
+                ..picture
+            },
+        );
+        archive.report(
+            "a/SR",
+            Report {
+                study_uid: "1.9.1",
+                doses: &line,
+                ..Report::default()
+            },
+        );
+        // No report, and another device that nothing ties to the first.
+        archive.image(
+            "b/IM1",
+            Image {
+                study_uid: "1.9.2",
+                date: "20230116",
+                dose: "20",
+                ..picture
+            },
+        );
+        archive.image(
+            "c/IM1",
+            Image {
+                study_uid: "1.9.3",
+                date: "20230117",
+                dose: "20",
+                device: ["Maker", "Model", "Room 2", ""],
+                ..picture
+            },
+        );
+        let result = archive.scan();
+        let marked = (power, power.is_some());
+        assert_eq!(factors(&result), [marked, marked, (None, false)], "{value}");
+        let warnings = |choice| result.report.warnings(UiLang(Lang::En), choice).join("\n");
+        let said = |text: String| text.contains("constant factor: 2.");
+        assert_eq!(said(warnings(DapChoice::Auto)), power.is_some(), "{value}");
+        assert_eq!(said(warnings(DapChoice::DGyCm2)), power.is_some());
+        assert!(!said(warnings(DapChoice::GyM2)));
+        if let Some(power) = power {
+            let times = format!("may be {} times too high", 10u32.pow(power as u32));
+            let notes = notes(&result);
+            assert!(
+                notes.contains(&times) && notes.contains("Exams: 2"),
+                "{notes}"
+            );
+        } else {
+            assert!(!notes(&result).contains("wherever they can be compared"));
+        }
+    }
+}
+
+/// Shots are told apart by their identifier or their second. One agreement
+/// clears a device, and a device that the files do not name is not judged.
+#[test]
+fn dr8_the_factor_needs_every_comparison_and_a_named_device() {
+    let two_shots = [("0.000012", "101500"), ("0.00003", "101600")];
+    let room = ["Maker", "Model", "Room 1", ""];
+    // Beside the exam of two shots that reads ten times too high, another exam of
+    // the device may agree with its report, or differ by another factor.
+    for (device, other, power) in [
+        (room, None, Some(1)),
+        (room, Some("1.2"), None),
+        (room, Some("120"), None),
+        ([""; 4], None, None),
+    ] {
+        let archive = Folder::new();
+        let picture = Image {
+            device,
+            ..Image::default()
+        };
+        for (name, time, dose) in [("IM1", "101500", "12"), ("IM2", "101600", "30")] {
+            archive.image(
+                &format!("a/{name}"),
+                Image {
+                    study_uid: "1.9.1",
+                    time,
+                    dose,
+                    ..picture
+                },
+            );
+        }
+        archive.report(
+            "a/SR",
+            Report {
+                study_uid: "1.9.1",
+                doses: &two_shots,
+                ..Report::default()
+            },
+        );
+        if let Some(dose) = other {
+            archive.image(
+                "b/IM1",
+                Image {
+                    study_uid: "1.9.2",
+                    dose,
+                    ..picture
+                },
+            );
+            let line = vec![number(DAP, "0.000012", "Gy.m2")];
+            archive.sr("b/SR", XRAY_DOSE_SR, "1.9.2", vec![container(EVENT, line)]);
+        }
+        let found: Vec<_> = factors(&archive.scan()).iter().map(|f| f.0).collect();
+        assert!(
+            found.iter().all(|&f| f == power),
+            "{device:?} {other:?} {found:?}"
+        );
+    }
+    // By identifier, with no time on either side.
+    let archive = Folder::new();
+    let mut lines = Vec::new();
+    for (name, event, dose, value) in [
+        ("IM1", "1.8.1", "12", "0.000012"),
+        ("IM2", "1.8.2", "30", "0.00003"),
+    ] {
+        archive.image(
+            name,
+            Image {
+                event,
+                dose,
+                device: room,
+                ..Image::default()
+            },
+        );
+        let line = vec![event_uid(event), number(DAP, value, "Gy.m2")];
+        lines.push(container(EVENT, line));
+    }
+    archive.sr("SR", XRAY_DOSE_SR, STUDY, lines);
+    assert_eq!(factors(&archive.scan()), [(Some(1), true)]);
+}
+
+/// A picture that holds the screening and its shot added up agrees with the
+/// report, even where the sum is ten times the shot's own line.
+#[test]
+fn dr8_screening_added_to_a_shot_is_no_factor() {
+    let archive = Folder::new();
+    archive.image(
+        "IM1",
+        Image {
+            // 1.08 of screening and 0.12 of the shot, in dGy·cm².
+            dose: "1.2",
+            time: "101500",
+            device: ["Maker", "Model", "Room 1", ""],
+            ..Image::default()
+        },
+    );
+    archive.report(
+        "SR",
+        Report {
+            doses: &[("0.0000108", "101450"), ("0.0000012", "101500")],
+            ..Report::default()
+        },
+    );
+    let result = archive.scan();
+    // The report's value of the shot stands for the picture (D4).
+    assert_eq!(doses(&result.records[0]), ["1.08e-05 (report)", "1.20e-06"]);
+    assert_eq!(factors(&result), [(None, false)]);
 }

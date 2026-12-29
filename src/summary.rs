@@ -401,7 +401,10 @@ mod tests {
             mixed_names: false,
             indistinct_doses: false,
             report_conflict: false,
+            pictured_events: Default::default(),
+            reported_events: Default::default(),
             unit_uncertain: false,
+            device_factor: None,
             shots: Vec::new(),
             images_taken: 0,
         }

@@ -23,9 +23,12 @@ cambiato: controllare qualche esame sulla console.
 
 - **Un nome per tipo di esame**: `CHEST LAT`, `THORAX LATERAL` e `TORACE LL`
   sono tutti `RX TORACE LL`. I nomi di file e cartelle non sono mai usati.
-- **Una volta per esposizione**: copie dello stesso file e schermate accanto
-  alle radiografie non raddoppiano le dosi; i valori che ha solo il report di
-  dose sono aggiunti; le somme non sono elencate.
+- **Una volta per esposizione**: copie dello stesso file, e schermate accanto
+  alle radiografie o a un report che elenca gli scatti, non raddoppiano le
+  dosi; i valori che ha solo il report di dose sono aggiunti; le somme non sono
+  elencate.
+- **Segnalati**: un apparecchio i cui valori differiscono dai suoi report di
+  dose di un fattore come 10, e un report archiviato sotto un altro studio.
 - **Nel file** le dosi sono numeri (si possono sommare) e le date sono date (si
   può ordinare). Il foglio *Note* nomina gli esami da controllare e conta ciò
   che è rimasto fuori.
@@ -65,9 +68,11 @@ check a few exams on the console.
 - **One name per exam kind**: `CHEST LAT`, `THORAX LATERAL` and `TORACE LL` are
   all `RX TORACE LL` (`XR CHEST LAT` in English). File and folder names are
   never used.
-- **Once per exposure**: copies of a file, and screenshots beside radiographs,
-  no longer double a dose; values that only the dose report has are added; sums
-  are not listed.
+- **Once per exposure**: copies of a file, and screenshots beside radiographs
+  or beside a report that lists the shots, no longer double a dose; values that
+  only the dose report has are added; sums are not listed.
+- **Named for checking**: a device whose values differ from its dose reports by
+  a factor such as 10, and a report filed under another study.
 - **In the workbook** doses are numbers (they can be added up) and dates are
   dates (they sort). The *Notes* sheet names the exams to check and counts what
   was left out.
