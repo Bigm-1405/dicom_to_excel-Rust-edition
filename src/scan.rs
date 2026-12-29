@@ -83,6 +83,10 @@ pub struct StudyRecord {
     pub unreadable_dose: bool,
     /// What tells each of its shots from all others; see `same_shots`.
     pub shots: Vec<String>,
+    /// The irradiation identifiers of its pictures and of its report's lines.
+    /// The two may be filed under different studies; see `same_shots`.
+    pub pictured_events: Vec<String>,
+    pub reported_events: Vec<String>,
     /// How many images were taken: the shots a picture was saved of and those
     /// only the dose report lists; see `images_taken`.
     pub images_taken: usize,
@@ -1183,14 +1187,26 @@ pub fn scan(
         mark_composites(&mut study.doses, &mut study.undosed);
         let radiographs = has_radiographs(&study.doses, &study.undosed);
         // A screenshot's or composite's dose is that of the exam or of several
-        // shots. It counts only if no radiograph of the exam has a dose.
-        if study
+        // shots. It counts only if no radiograph of the exam has a dose, and
+        // the dose report does not list the shots either.
+        let measured = study
             .doses
             .iter()
-            .any(|dose| !dose.copy && dose.value > 0.0)
-        {
+            .any(|dose| !dose.copy && dose.value > 0.0);
+        // A report too big to be matched is dropped below: it lists nothing.
+        let lists_shots = study.reported.iter().any(|line| line.value > 0.0)
+            && study.doses.len().saturating_mul(study.reported.len()) <= dose_report::MAX_PAIRS;
+        let mut set_aside = Vec::new();
+        if measured {
             study.doses.retain(|dose| !dose.copy);
+        } else if lists_shots {
+            (set_aside, study.doses) = std::mem::take(&mut study.doses)
+                .into_iter()
+                .partition(|dose| dose.copy);
         }
+        let says_more = set_aside
+            .iter()
+            .any(|copy| states_more(copy, &study.reported));
         let silent = silent_shots(&study.doses, &study.undosed);
         let images = exposures(std::mem::take(&mut study.doses));
         // Matching a made-up exam with very many values would take minutes: its
@@ -1205,12 +1221,16 @@ pub fn scan(
             .filter(|dose| !(dose.copy && radiographs))
             .count();
         let proven = judge_devices(&images, &study.reported);
+        // What was left aside still shows which unit its device writes.
+        let shown = judge_devices(&set_aside, &study.reported);
         judged.push(Judged {
             study,
             images,
             pictured,
             silent,
             proven,
+            set_aside: set_aside.into_iter().zip(shown).collect(),
+            says_more,
             date,
             age,
             contradictory: other_dates || other_ages,
@@ -1236,6 +1256,8 @@ pub fn scan(
             pictured,
             silent,
             proven,
+            set_aside: _,
+            says_more,
             date,
             age,
             contradictory,
@@ -1253,15 +1275,32 @@ pub fn scan(
         let in_auto = for_matching(images.iter().zip(units.iter().copied()));
         let uniform = |unit| for_matching(images.iter().map(move |dose| (dose, unit)));
         let disagrees = none_agrees(&in_auto, &study.reported);
-        // A screenshot's value counts only if no radiograph has one.
+        // A screenshot's value counts only if no radiograph has one and the
+        // report does not list the shots.
         let unreadable_dose = study.unreadable_dose
             || study.unreadable_copy_dose
-                && !images.iter().any(|dose| !dose.copy && dose.value > 0.0);
+                && !images.iter().any(|dose| !dose.copy && dose.value > 0.0)
+                && !study.reported.iter().any(|line| line.value > 0.0);
         let no_dose = !unreadable_dose
             && images.iter().all(|dose| dose.value <= 0.0)
             && study.reported.iter().all(|dose| dose.value <= 0.0);
         let nested_dose = images.iter().any(|dose| dose.nested);
         let shots = shots(&images, &study.reported);
+        let pictured_events = images
+            .iter()
+            .filter(|dose| !dose.copy)
+            .map(|dose| &dose.event)
+            .chain(study.undosed.iter().filter(|p| !p.copy).map(|p| &p.event))
+            .filter(|event| !event.is_empty())
+            .cloned()
+            .collect();
+        let reported_events = study
+            .reported
+            .iter()
+            .map(|line| &line.event)
+            .filter(|event| !event.is_empty())
+            .cloned()
+            .collect();
         report.no_dose_studies += usize::from(no_dose);
         report.nested_dose_studies += usize::from(nested_dose);
         report.unreadable_dose_studies += usize::from(unreadable_dose);
@@ -1330,7 +1369,9 @@ pub fn scan(
             contradictory,
             mixed_names,
             indistinct_doses,
-            report_conflict: pairs.contradict,
+            report_conflict: pairs.contradict || says_more,
+            pictured_events,
+            reported_events,
             unit_uncertain,
         });
     }
@@ -1375,6 +1416,10 @@ fn shots(images: &[Dose], reported: &[ReportDose]) -> Vec<String> {
     shots
 }
 
+/// An identifier found in more rows than this does not tell one shot: a device
+/// that writes the same one everywhere must not tie the whole archive together.
+const MAX_ROWS_OF_ONE_SHOT: usize = 8;
+
 /// The groups of records, by position, that hold a shot of one another.
 pub fn same_shots(records: &[&StudyRecord]) -> Vec<Vec<usize>> {
     fn root(parent: &mut [usize], mut i: usize) -> usize {
@@ -1384,14 +1429,38 @@ pub fn same_shots(records: &[&StudyRecord]) -> Vec<Vec<usize>> {
         }
         i
     }
+    fn tie(parent: &mut [usize], i: usize, j: usize) {
+        let (a, b) = (root(parent, i), root(parent, j));
+        // The earliest row stands for its group.
+        parent[a.max(b)] = a.min(b);
+    }
     let mut parent: Vec<usize> = (0..records.len()).collect();
     let mut first: HashMap<&str, usize> = HashMap::new();
+    // By irradiation identifier: whether a report lists it, and the rows.
+    let mut events: HashMap<&str, (bool, Vec<usize>)> = HashMap::new();
     for (i, record) in records.iter().enumerate() {
         for shot in &record.shots {
             let other = *first.entry(shot).or_insert(i);
-            let (a, b) = (root(&mut parent, i), root(&mut parent, other));
-            // The earliest row stands for its group.
-            parent[a.max(b)] = a.min(b);
+            tie(&mut parent, i, other);
+        }
+        let pictured = record.pictured_events.iter().map(|event| (event, false));
+        let reported = record.reported_events.iter().map(|event| (event, true));
+        for (event, listed) in pictured.chain(reported) {
+            let (by_report, rows) = events.entry(event).or_default();
+            *by_report |= listed;
+            if rows.last() != Some(&i) {
+                rows.push(i);
+            }
+        }
+    }
+    // A report and the picture of its shot may be filed under two studies. The
+    // identifier alone ties them: their values may be written in two units.
+    for (_, rows) in events
+        .values()
+        .filter(|(by_report, rows)| *by_report && rows.len() <= MAX_ROWS_OF_ONE_SHOT)
+    {
+        for &i in &rows[1..] {
+            tie(&mut parent, rows[0], i);
         }
     }
     let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -1444,6 +1513,10 @@ fn recorded_dose(header: &DicomHeader) -> Option<(String, f64, bool)> {
 struct Judged {
     study: Study,
     images: Vec<Dose>,
+    /// Screenshots whose dose is not listed, with the unit the report proves.
+    set_aside: Vec<(Dose, Option<DapUnit>)>,
+    /// One of them states more than the report's lines add up to.
+    says_more: bool,
     /// How many of those are pictures of a shot.
     pictured: usize,
     /// Shots known only from pictures without a value.
@@ -1479,6 +1552,23 @@ fn agreed(pictures: &[Pictured], doses: &[ReportDose], settled: bool) -> usize {
     let listed = matching::listing(pictures, doses, settled);
     let unmatched = |source: &&Source| matches!(source, Source::Report(_));
     doses.len() - listed.iter().filter(unmatched).count()
+}
+
+/// Whether a screenshot states more than all the report's lines add up to. Such
+/// a report may lack shots, and only the screenshot that is left aside says so.
+fn states_more(copy: &Dose, report: &[ReportDose]) -> bool {
+    let total: f64 = report.iter().map(|line| line.value).sum();
+    let steps: f64 = report.iter().map(|line| line.step).sum();
+    // It is read in whichever unit brings it closer to that sum.
+    let far = |unit: DapUnit| (unit.in_gym2(copy.value) / total).ln().abs();
+    let unit = if far(DapUnit::DGyCm2) <= far(DapUnit::GyM2) {
+        DapUnit::DGyCm2
+    } else {
+        DapUnit::GyM2
+    };
+    let (value, step) = (unit.in_gym2(copy.value), unit.in_gym2(copy.step));
+    let rounding = (0.5001 * (step + steps)).min(0.06 * value);
+    copy.value > 0.0 && value - total > rounding.max(0.005 * value)
 }
 
 /// The unit in which the images agree with more of their dose report.
@@ -1545,7 +1635,8 @@ fn decide_units(studies: &[Judged]) -> Vec<Decided> {
     // Per device: the units its reports have shown and every value it wrote.
     let mut devices: HashMap<&Device, (Vec<DapUnit>, Vec<&str>)> = HashMap::new();
     for judged in studies {
-        for (dose, &proven) in judged.images.iter().zip(&judged.proven) {
+        let aside = judged.set_aside.iter().map(|(dose, unit)| (dose, unit));
+        for (dose, &proven) in judged.images.iter().zip(&judged.proven).chain(aside) {
             let (shown, raws) = devices.entry(&dose.device).or_default();
             if let Some(unit) = proven
                 && !shown.contains(&unit)

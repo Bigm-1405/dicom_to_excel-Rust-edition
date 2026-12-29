@@ -3776,3 +3776,141 @@ fn a_plural_in_brackets_and_a_spine_level_with_a_slash_are_read() {
         .collect();
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+/// A dose report that lists the shots says all that a screenshot's total does. A
+/// screenshot that states more than the report adds up to is named all the same.
+#[test]
+fn a_screenshot_beside_a_report_that_lists_the_shots_is_not_counted() {
+    let lines = [("0.00001", "20230115101500"), ("0.00002", "20230115101600")];
+    let listed = ["1.00e-05 (report)", "2.00e-05 (report)"];
+    let picture = Image {
+        dose: "",
+        ..Image::default()
+    };
+    for (total, radiographs, says_more) in [
+        ("3", true, false),
+        ("2", true, false),
+        ("4", true, true),
+        ("3", false, false),
+    ] {
+        let exam = Folder::new();
+        if radiographs {
+            for (name, time) in [("IM1", "101500"), ("IM2", "101600")] {
+                exam.image(name, Image { time, ..picture });
+            }
+        }
+        exam.image(
+            "SC",
+            Image {
+                class: SECONDARY_CAPTURE,
+                time: "101700",
+                dose: total,
+                ..picture
+            },
+        );
+        exam.report(
+            "SR",
+            Report {
+                doses: &lines,
+                ..Report::default()
+            },
+        );
+        let result = exam.scan();
+        let record = &result.records[0];
+        assert_eq!(doses(record), listed, "{total} {radiographs}");
+        assert_eq!(record.images_taken, 2, "{total} {radiographs}");
+        assert_eq!(record.report_conflict, says_more, "{total} {radiographs}");
+        assert_eq!(
+            notes(&result).contains("a screenshot states more"),
+            says_more
+        );
+    }
+}
+
+/// Left aside, a screenshot still shows which unit its device writes.
+#[test]
+fn a_screenshot_left_aside_still_shows_the_unit_of_its_device() {
+    let archive = Folder::new();
+    let screenshot = Image {
+        class: SECONDARY_CAPTURE,
+        device: ["Maker", "Model", "Room 1", ""],
+        ..Image::default()
+    };
+    // In Gy·m², as the report of this one-shot exam shows.
+    archive.image(
+        "a/SC",
+        Image {
+            study_uid: "1.9.1",
+            dose: "0.000012",
+            ..screenshot
+        },
+    );
+    archive.report(
+        "a/SR",
+        Report {
+            study_uid: "1.9.1",
+            doses: &[("0.000012", "")],
+            ..Report::default()
+        },
+    );
+    archive.image(
+        "b/SC",
+        Image {
+            study_uid: "1.9.2",
+            date: "20230116",
+            dose: "0.00002",
+            ..screenshot
+        },
+    );
+    let result = archive.scan();
+    assert_eq!(doses(&result.records[0]), ["1.20e-05 (report)"]);
+    assert_eq!(doses(&result.records[1]), ["2.00e-05"]);
+}
+
+/// DR-7: a report filed under another study gives the exam a second row, and the
+/// notes name both.
+#[test]
+fn dr7_a_report_under_another_study_is_named() {
+    let line = |value: &str| {
+        let content = vec![event_uid("1.9.1"), number(DAP, value, "Gy.m2")];
+        vec![container(EVENT, content)]
+    };
+    // With a value on the picture, and without one.
+    for dose in ["1.5", ""] {
+        let archive = Folder::new();
+        archive.image(
+            "IM1",
+            Image {
+                event: "1.9.1",
+                dose,
+                ..Image::default()
+            },
+        );
+        archive.sr("SR", XRAY_DOSE_SR, "1.9.99", line("0.000015"));
+        let result = archive.scan();
+        assert_eq!(result.records.len(), 2, "{dose}");
+        assert_eq!(result.report.shared_shots, 2, "{dose}");
+        assert!(notes(&result).contains("Rows: 3+4"), "{}", notes(&result));
+    }
+}
+
+/// An identifier that a device writes on everything ties nothing.
+#[test]
+fn dr7_an_identifier_found_everywhere_does_not_tie_the_archive_together() {
+    let archive = Folder::new();
+    for n in 0..10 {
+        let (study_uid, dose) = (&format!("1.9.{n}"), &format!("1.{n}"));
+        archive.image(
+            &format!("IM{n}"),
+            Image {
+                study_uid,
+                dose,
+                event: "1.8.1",
+                ..Image::default()
+            },
+        );
+    }
+    let content = vec![event_uid("1.8.1"), number(DAP, "0.000015", "Gy.m2")];
+    archive.sr("SR", XRAY_DOSE_SR, "1.9.0", vec![container(EVENT, content)]);
+    assert_eq!(archive.scan().report.shared_shots, 0);
+}

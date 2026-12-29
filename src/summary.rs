@@ -401,6 +401,8 @@ mod tests {
             mixed_names: false,
             indistinct_doses: false,
             report_conflict: false,
+            pictured_events: Vec::new(),
+            reported_events: Vec::new(),
             unit_uncertain: false,
             shots: Vec::new(),
             images_taken: 0,

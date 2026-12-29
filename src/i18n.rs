@@ -328,10 +328,10 @@ impl ExcelLang {
     pub fn note_shared_shots(self, rows: &str) -> String {
         match self.0 {
             Lang::It => format!(
-                "ATTENZIONE: alcune righe contengono lo stesso scatto (stesso identificativo, oppure stesso istante e stesso valore). Un esame salvato due volte conta due volte dose e immagini: controllare. Righe: {rows}."
+                "ATTENZIONE: alcune righe contengono lo stesso scatto (stesso identificativo, oppure stesso istante e stesso valore). Un esame salvato due volte, o un report archiviato sotto un altro studio, conta due volte dose e immagini: controllare. Righe: {rows}."
             ),
             Lang::En => format!(
-                "ATTENTION: some rows hold the same shot (by its identifier, or by its exact time and value). An exam saved twice counts its dose and images twice: check them. Rows: {rows}."
+                "ATTENTION: some rows hold the same shot (by its identifier, or by its exact time and value). An exam saved twice, or a report filed under another study, counts its dose and images twice: check them. Rows: {rows}."
             ),
         }
     }
@@ -352,10 +352,10 @@ impl ExcelLang {
     pub fn note_report_conflict(self, studies: usize, named: &str) -> String {
         match self.0 {
             Lang::It => format!(
-                "ATTENZIONE: in alcuni esami le immagini e il report di dose non concordano: la stessa esposizione ha due valori diversi, oppure può essere elencata due volte. Controllarli. Esami: {studies} ({named})."
+                "ATTENZIONE: in alcuni esami le immagini e il report di dose non concordano: la stessa esposizione ha due valori diversi, può essere elencata due volte, oppure una schermata riporta più dose di quanta ne sommino gli scatti del report. Controllarli. Esami: {studies} ({named})."
             ),
             Lang::En => format!(
-                "ATTENTION: in some exams the pictures and the dose report do not agree: one exposure has two different values, or may be listed twice. Check them. Exams: {studies} ({named})."
+                "ATTENTION: in some exams the pictures and the dose report do not agree: one exposure has two different values, may be listed twice, or a screenshot states more dose than the report's shots add up to. Check them. Exams: {studies} ({named})."
             ),
         }
     }
