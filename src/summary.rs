@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rust_xlsxwriter::ExcelDateTime;
 use serde::{Deserialize, Serialize};
 
-use crate::domain;
+use crate::domain::{self, day_key};
 use crate::i18n::ExcelLang;
 use crate::scan::StudyRecord;
 
@@ -38,15 +38,12 @@ pub struct TypeRow {
     pub total: usize,
 }
 
-/// `MM/YYYY` of a study date, or `??/????` if it does not start with a year and
-/// a month.
+/// `MM/YYYY` of a study date, or `??/????` if it does not start with a real
+/// year and month.
 fn month_label(sort_date: &str) -> String {
-    let date = day_key(sort_date);
-    match date.get(..6) {
-        Some(head) if head.bytes().all(|b| b.is_ascii_digit()) => {
-            format!("{}/{}", &head[4..], &head[..4])
-        }
-        _ => "??/????".to_string(),
+    match domain::real_date(sort_date) {
+        Some(date) => format!("{}/{}", &date[4..6], &date[..4]),
+        None => "??/????".to_string(),
     }
 }
 
@@ -56,29 +53,9 @@ fn month_key(label: &str) -> String {
     chars[3..].iter().chain(&chars[..2]).collect()
 }
 
-/// `YYYYMMDD` for a study date, also from the `YYYY.MM.DD` (or `-`, `/`) that
-/// pre-DICOM equipment wrote, which as text would sort out of place. Anything
-/// else is returned as it is.
-fn day_key(sort_date: &str) -> String {
-    let date = sort_date.trim();
-    let b = date.as_bytes();
-    let separated = b.len() == 10
-        && matches!(b[4], b'.' | b'-' | b'/')
-        && b[7] == b[4]
-        && [0, 1, 2, 3, 5, 6, 8, 9]
-            .iter()
-            .all(|&i| b[i].is_ascii_digit());
-    if separated {
-        format!("{}{}{}", &date[..4], &date[5..7], &date[8..])
-    } else {
-        date.to_string()
-    }
-}
-
 /// The study's day as `YYYYMMDD`, if it has one a date range can compare.
 fn usable_day(sort_date: &str) -> Option<String> {
-    let key = day_key(sort_date);
-    (key.len() == 8 && key.bytes().all(|b| b.is_ascii_digit())).then_some(key)
+    domain::real_date(sort_date).filter(|date| date.len() == 8)
 }
 
 /// Limits on study dates, on top of the year selection. Each end is a month
@@ -408,15 +385,23 @@ mod tests {
             age,
             daps_dgycm2: Vec::new(),
             daps_gym2: Vec::new(),
+            daps_auto: Vec::new(),
             entrance_only: false,
             report_only: false,
             unread_report: false,
-            proven_unit: None,
+            proven_units: Vec::new(),
             auto_unit: Default::default(),
             auto_basis: None,
+            size_guessed: false,
             report_disagrees: false,
             no_dose: false,
             nested_dose: false,
+            unreadable_dose: false,
+            contradictory: false,
+            mixed_names: false,
+            indistinct_doses: false,
+            report_conflict: false,
+            unit_uncertain: false,
             shots: Vec::new(),
             images_taken: 0,
         }

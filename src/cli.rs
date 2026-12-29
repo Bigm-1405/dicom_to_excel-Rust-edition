@@ -1,4 +1,4 @@
-//! Command line interface, compatible with the original script's flags.
+//! Command line interface.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -36,6 +36,11 @@ macro_rules! complain {
 }
 
 pub const DEFAULT_OUTPUT: &str = "Archivio_Esami_RX.xlsx";
+
+/// The exit code when the workbook is there, but under another name, because
+/// the file asked for was locked. Otherwise: 0 written, 1 not written, 2 wrong
+/// arguments.
+const SAVED_UNDER_ANOTHER_NAME: u8 = 3;
 const PROGRESS_EVERY: u64 = 200;
 
 #[derive(Debug, Parser)]
@@ -276,7 +281,7 @@ fn prompt_years(
         }
         say!(
             "  ⚠️  {}",
-            ui.cli_years_not_found(&invalid.join(", "), &names.join(", "))
+            ui.cli_years_not_found(&printable(&invalid.join(", ")), &names.join(", "))
         );
     }
 }
@@ -306,6 +311,15 @@ fn report_date_range(ui: UiLang, kept: usize, selection: &Selection) {
     }
 }
 
+/// What `--year`, or the question about the years, leaves.
+enum Years<'a> {
+    Chosen(Vec<&'a StudyRecord>),
+    /// The input was closed before an answer came.
+    Closed,
+    /// None of the years asked for is there.
+    NoneThere,
+}
+
 /// Apply `--year`, or ask when several years are present and no dates were
 /// given (a date range already says what is wanted).
 fn choose_records<'a>(
@@ -313,8 +327,12 @@ fn choose_records<'a>(
     records: &'a [StudyRecord],
     requested: Option<&str>,
     ranged: bool,
-) -> io::Result<Option<Vec<&'a StudyRecord>>> {
-    let available = years(records);
+) -> io::Result<Years<'a>> {
+    // A year is text from a file, and the terminal obeys control codes in it.
+    let available: Vec<(String, usize)> = years(records)
+        .into_iter()
+        .map(|(year, count)| (printable(&year), count))
+        .collect();
     let all = || -> Vec<&StudyRecord> { records.iter().collect() };
 
     if let Some(requested) = requested {
@@ -329,12 +347,12 @@ fn choose_records<'a>(
         if !invalid.is_empty() {
             complain!(
                 "⚠️  {}",
-                ui.cli_years_not_found(&invalid.join(", "), &names.join(", "))
+                ui.cli_years_not_found(&printable(&invalid.join(", ")), &names.join(", "))
             );
         }
         if valid.is_empty() {
-            complain!("⚠️  {}", ui.cli_no_matching_years(records.len()));
-            return Ok(Some(all()));
+            complain!("❌  {}", ui.cli_no_matching_years());
+            return Ok(Years::NoneThere);
         }
         let selected = valid.iter().map(|t| t.to_string()).collect();
         let filtered = filter_years(records, &selected);
@@ -342,18 +360,18 @@ fn choose_records<'a>(
             "  → {}",
             ui.cli_selected_years(filtered.len(), &valid.join(", "))
         );
-        return Ok(Some(filtered));
+        return Ok(Years::Chosen(filtered));
     }
 
     if available.len() <= 1 || ranged {
-        return Ok(Some(all()));
+        return Ok(Years::Chosen(all()));
     }
     if !io::stdin().is_terminal() {
         say!("  → {}", ui.cli_non_interactive());
-        return Ok(Some(all()));
+        return Ok(Years::Chosen(all()));
     }
     let Some(selected) = prompt_years(ui, &available, &mut io::stdin().lock())? else {
-        return Ok(None);
+        return Ok(Years::Closed);
     };
     let filtered = filter_years(records, &selected);
     if selected.len() == available.len() {
@@ -365,7 +383,7 @@ fn choose_records<'a>(
             ui.cli_selected_years(filtered.len(), &names.join(", "))
         );
     }
-    Ok(Some(filtered))
+    Ok(Years::Chosen(filtered))
 }
 
 /// The exam types `--exam` asks for, named as the scan names them, or `None`
@@ -424,7 +442,8 @@ fn print_months(ui: UiLang, title: &str, table: &SummaryTable) {
         .map(|r| r.exam_type.chars().count())
         .chain([total_label.chars().count()])
         .max()
-        .map_or(20, |w| (w + 2).max(20));
+        // Rust cannot pad to more than 65,535 characters.
+        .map_or(20, |w| (w + 2).clamp(20, 1_000));
     let columns: Vec<&str> = table
         .periods
         .iter()
@@ -544,10 +563,16 @@ fn print_summary(ui: UiLang, excel: ExcelLang, records: &[&StudyRecord], period:
 
 fn save_error_message(ui: UiLang, error: SaveError) -> String {
     match error {
-        SaveError::IsDicom(path) => ui.refuse_dicom_overwrite(&path.to_string_lossy()),
-        SaveError::IsDirectory(path) => ui.output_is_folder(&path.to_string_lossy()),
-        SaveError::Io(e) => ui.error(&e.to_string()),
+        SaveError::IsDicom(path) => ui.refuse_dicom_overwrite(&shown(&path)),
+        SaveError::IsDirectory(path) => ui.output_is_folder(&shown(&path)),
+        SaveError::NotAFile(path) => ui.output_not_a_file(&shown(&path)),
+        SaveError::Io(e) => ui.error(&printable(&e.to_string())),
     }
+}
+
+/// A path as it is safe to print.
+fn shown(path: &Path) -> String {
+    printable(&path.to_string_lossy())
 }
 
 /// Run the command line interface.
@@ -570,12 +595,12 @@ pub fn run(cli: Cli) -> ExitCode {
         }
         Ok(range) => range,
         Err(text) => {
-            complain!("❌  {}", ui.cli_bad_date(text));
+            complain!("❌  {}", ui.cli_bad_date(&printable(text)));
             return ExitCode::from(2);
         }
     };
     if !folder.is_dir() {
-        complain!("❌  {}", ui.not_a_folder(&folder.to_string_lossy()));
+        complain!("❌  {}", ui.not_a_folder(&shown(&folder)));
         return ExitCode::FAILURE;
     }
     let cancel = AtomicBool::new(false);
@@ -591,7 +616,7 @@ pub fn run(cli: Cli) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    say!("🔍  {}", ui.scanning_path(&folder.to_string_lossy()));
+    say!("🔍  {}", ui.scanning_path(&shown(&folder)));
     let result = scan(&folder, &cancel, &mut |p| {
         if p.done % PROGRESS_EVERY == 0 {
             say!("{}", ui.cli_progress(p.done, p.studies, p.skipped));
@@ -602,7 +627,7 @@ pub fn run(cli: Cli) -> ExitCode {
     };
     let report = &result.report;
     say!(
-        "\n  {}\n",
+        "\n  {}",
         ui.scan_done(
             report.files_scanned,
             report.studies_found,
@@ -610,6 +635,10 @@ pub fn run(cli: Cli) -> ExitCode {
             report.elapsed.as_secs_f64()
         )
     );
+    if !report.skipped_modalities.is_empty() {
+        say!("  {}", ui.skipped_modalities(&report.skipped_modalities));
+    }
+    say!("");
     if report.dose_reports > 0 {
         let added = report.from_reports(choice);
         let line = ui.dose_reports(report.dose_reports, added, report.report_only_studies);
@@ -620,7 +649,7 @@ pub fn run(cli: Cli) -> ExitCode {
     if result.records.is_empty() {
         say!("⚠️  {}", ui.no_studies());
         say!("    {}", ui.no_studies_tip());
-        return ExitCode::SUCCESS;
+        return ExitCode::FAILURE;
     }
 
     // Checked before the years are asked for.
@@ -638,11 +667,12 @@ pub fn run(cli: Cli) -> ExitCode {
 
     let ranged = !range.is_open();
     let mut records = match choose_records(ui, &result.records, cli.year.as_deref(), ranged) {
-        Ok(Some(records)) => records,
-        Ok(None) => {
+        Ok(Years::Chosen(records)) => records,
+        Ok(Years::Closed) => {
             complain!("{}", ui.cli_aborted());
             return ExitCode::FAILURE;
         }
+        Ok(Years::NoneThere) => return ExitCode::from(2),
         Err(e) => {
             complain!("❌  {}", ui.error(&e.to_string()));
             return ExitCode::FAILURE;
@@ -662,14 +692,14 @@ pub fn run(cli: Cli) -> ExitCode {
     report_date_range(ui, records.len(), &selection);
     if records.is_empty() {
         say!("⚠️  {}", ui.cli_no_studies_after_filter());
-        return ExitCode::SUCCESS;
+        return ExitCode::FAILURE;
     }
 
     if let Some(limit) = values.limit() {
         let cut = records
             .iter()
             .filter(|r| {
-                let daps = r.daps(r.unit_for(choice)).len();
+                let daps = r.daps_for(choice).len();
                 values.shown(daps) < daps
             })
             .count();
@@ -687,20 +717,21 @@ pub fn run(cli: Cli) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // A script must be able to tell that the file it asked for was not written.
+    let mut code = ExitCode::SUCCESS;
     match save_workbook(&bytes, &cli.output) {
         Ok(SaveOutcome::Saved(path)) => {
-            say!("✅  {}", ui.saved(&path.to_string_lossy(), records.len()));
+            say!("✅  {}", ui.saved(&shown(&path), records.len()));
         }
         Ok(SaveOutcome::SavedElsewhere {
             requested,
             actual,
             cause,
         }) => {
-            complain!("❌  {}", ui.locked(&requested.to_string_lossy(), &cause));
-            say!(
-                "✅  {}",
-                ui.saved_alternate(&actual.to_string_lossy(), records.len())
-            );
+            let cause = printable(&cause);
+            complain!("❌  {}", ui.locked(&shown(&requested), &cause));
+            say!("✅  {}", ui.saved_alternate(&shown(&actual), records.len()));
+            code = ExitCode::from(SAVED_UNDER_ANOTHER_NAME);
         }
         Err(error) => {
             complain!("❌  {}", save_error_message(ui, error));
@@ -708,7 +739,7 @@ pub fn run(cli: Cli) -> ExitCode {
         }
     }
     print_summary(ui, excel, &records, period);
-    ExitCode::SUCCESS
+    code
 }
 
 #[cfg(test)]

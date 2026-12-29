@@ -1,0 +1,20 @@
+# Advisories that are known and accepted, each with its reason. The audit
+# workflow runs `cargo audit --deny warnings`, so any other advisory, or a
+# yanked crate, makes it fail. Remove an entry once nothing brings its crate in.
+
+[advisories]
+ignore = [
+    # zbus_names, zvariant, zvariant_derive: unmaintained since zbus 6 took them
+    # in. accesskit_unix, through eframe, still asks for zbus 5. Linux only, for
+    # screen readers.
+    "RUSTSEC-2026-0371",
+    "RUSTSEC-2026-0370",
+    "RUSTSEC-2026-0372",
+    # chrono: unmaintained. dicom-core uses it.
+    "RUSTSEC-2026-0543",
+    # encoding: unmaintained. dicom-encoding uses it for the character sets of
+    # the files.
+    "RUSTSEC-2021-0153",
+    # ttf-parser: unmaintained. winit uses it for the window frame on Wayland.
+    "RUSTSEC-2026-0192",
+]

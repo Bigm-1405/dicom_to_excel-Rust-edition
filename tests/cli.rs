@@ -38,7 +38,8 @@ fn workbook(path: &Path) -> Vec<(String, Vec<Vec<String>>)> {
     let mut book: Xlsx<_> = open_workbook(path).expect("open the workbook");
     book.sheet_names()
         .into_iter()
-        .map(|name| {
+        .enumerate()
+        .map(|(sheet, name)| {
             let rows = book
                 .worksheet_range(&name)
                 .expect("read the sheet")
@@ -47,6 +48,13 @@ fn workbook(path: &Path) -> Vec<(String, Vec<Vec<String>>)> {
                     row.iter()
                         .map(|cell| match cell {
                             Data::Empty => String::new(),
+                            Data::Float(dose) if sheet == 0 => {
+                                dicom_to_excel::domain::format_gym2(*dose)
+                            }
+                            Data::DateTime(day) if sheet == 0 => {
+                                let (year, month, day, ..) = day.to_ymd_hms_milli();
+                                format!("{day:02}/{month:02}/{year}")
+                            }
                             other => other.to_string(),
                         })
                         .collect()
@@ -473,7 +481,7 @@ fn a_limit_keeps_the_first_values_and_says_what_it_left_out() {
 
     let (sheets, stderr) = export("1");
     assert_eq!(dose_rows(&sheets), [vec![gy(1)], vec![gy(4)]]);
-    // One value per study looks like the original sheet.
+    // One value per study: one dose column, with its own heading.
     assert_eq!(sheets[0].1[0][6], "DAP DOSE (see Notes)");
     assert_eq!(&sheets[0].1[1][6..], ["Gy·m²"]);
     assert!(sheets[2].1[1][0].contains("only the first DAP value of each study"));
@@ -512,7 +520,7 @@ fn only_the_implausible_values_are_highlighted() {
 #[test]
 fn the_dap_unit_decides_the_dose() {
     let dir = tempfile::tempdir().unwrap();
-    // The original script took the second of these for Gy·m².
+    // The second is small, yet in dGy·cm²: one value's size decides no unit.
     for (i, dose) in ["1.5", "0.05", "0.000015"].into_iter().enumerate() {
         common::write_image(
             &dir.path().join(format!("in/{i}/IM0001")),
@@ -655,7 +663,7 @@ fn italian_is_the_default_for_both() {
 fn year_filter() {
     let dir = tempfile::tempdir().unwrap();
     common::sample_tree(&dir.path().join("in"));
-    for (years, rows) in [("2023", 1), ("2024", 2), ("2024,2023", 3), ("1999", 3)] {
+    for (years, rows) in [("2023", 1), ("2024", 2), ("2024,2023", 3), ("1999,2024", 2)] {
         let output = run_in(
             dir.path(),
             &[&"in", &"--year", &years, &"-o", &"y.xlsx", &"--ui-lang=en"],
@@ -663,10 +671,10 @@ fn year_filter() {
         assert_ok(&output);
         let sheets = workbook(&dir.path().join("y.xlsx"));
         assert_eq!(archive_types(&sheets).len(), rows, "--year {years}");
-        // As the original: an unknown year exports everything, but says so.
+        // A year that is not there is named, the others are exported.
         assert_eq!(
-            text(&output.stderr).contains("exporting ALL"),
-            years == "1999"
+            text(&output.stderr).contains("Not found: 1999"),
+            years.contains("1999")
         );
     }
 }
@@ -694,7 +702,7 @@ fn nothing_is_written_without_studies() {
         },
     );
     let output = run_in(dir.path(), &[&"in"]);
-    assert_ok(&output);
+    assert_eq!(output.status.code(), Some(1));
     assert!(text(&output.stdout).contains("Nessuno studio DICOM valido trovato."));
     assert!(!dir.path().join("Archivio_Esami_RX.xlsx").exists());
 }
@@ -789,7 +797,7 @@ fn read_only_output_falls_back_to_another_name() {
     }
 
     let output = run_in(dir.path(), &[&"in", &"-o", &"out.xlsx", &"--ui-lang=en"]);
-    assert_ok(&output);
+    assert_eq!(output.status.code(), Some(3), "{}", text(&output.stderr));
     assert!(text(&output.stderr).contains("locked or open in another program"));
     assert!(text(&output.stdout).contains("Saved to an alternate path"));
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "open elsewhere");
@@ -823,7 +831,7 @@ fn a_workbook_open_in_excel_falls_back_to_another_name() {
         .unwrap();
 
     let output = run_in(dir.path(), &[&"in", &"-o", &"out.xlsx", &"--ui-lang=en"]);
-    assert_ok(&output);
+    assert_eq!(output.status.code(), Some(3), "{}", text(&output.stderr));
     assert!(text(&output.stderr).contains("locked or open in another program"));
     assert!(text(&output.stdout).contains("Saved to an alternate path"));
     drop(held);
@@ -1182,7 +1190,7 @@ fn from_and_to_limit_the_export_by_month_or_day() {
         &["--year", "2023", "--from", "2024-01"],
     ] {
         let output = export(flags);
-        assert_ok(&output);
+        assert_eq!(output.status.code(), Some(1), "{flags:?}");
         let out = text(&output.stdout);
         assert!(out.contains("No studies left"), "{out}");
         assert!(!target.exists(), "{flags:?}");
@@ -1284,8 +1292,6 @@ fn a_filtered_workbook_says_so_and_a_full_one_does_not() {
         &["--from", "2023-01"][..],
         &["--to", "2024-03-05"],
         &["--year", "2023,2024"],
-        // No such year: everything is exported, as the original does.
-        &["--year", "1999"],
     ] {
         assert_eq!(export(flags), full, "{flags:?}");
     }
@@ -1361,8 +1367,8 @@ fn a_filtered_workbook_says_so_and_a_full_one_does_not() {
     assert_eq!(fill_in(&target, 3, "A4"), None, "only the two warnings");
 }
 
-/// Pre-DICOM equipment wrote `YYYY.MM.DD`. The original slices that into a
-/// month such as `.0/2024`; here such a study counts in its month.
+/// Pre-DICOM equipment wrote `YYYY.MM.DD`: such a study counts in its month, not
+/// in one such as `.0/2024`.
 #[test]
 fn old_style_and_unreadable_dates_in_the_monthly_sheet() {
     let dir = tempfile::tempdir().unwrap();
@@ -1476,7 +1482,7 @@ fn exam_types_can_be_chosen_by_name() {
 
     // Nothing left: said, and no empty workbook.
     let output = export(&["--year", "2024", "--exam", "RX TORACE PA"]);
-    assert_ok(&output);
+    assert_eq!(output.status.code(), Some(1));
     assert!(!target.exists());
 
     // A name that is not there stops the export, and lists those that are.

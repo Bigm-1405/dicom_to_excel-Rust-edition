@@ -1,59 +1,84 @@
+## Rifare le esportazioni fatte con v0.1.0-rc.7 o precedenti
+
+Una versione precedente (al più tardi la rc.7) è stata provata con dati reali
+di un archivio. Da allora il calcolo di dosi, conteggi e nomi degli esami è
+cambiato: controllare qualche esame sulla console.
+
 ## Dose DAP: leggere prima di usare i dati
 
 - Il tag DICOM `(0018,115E)` è in **dGy·cm²** per lo standard, ma alcuni
   apparecchi scrivono già in **Gy·m²**: scambiare le due unità sbaglia di
-  100 000 volte. Ora **l'unità la sceglie il programma**, esame per esame: dal
-  report di dose dell'esame; se manca, da quelli dello stesso apparecchio;
-  altrimenti lo standard. Solo per un apparecchio senza alcun report, con
-  numeri tutti impossibili in dGy·cm², assume Gy·m², e lo scrive.
+  100 000 volte. **L'unità la sceglie il programma**, immagine per immagine: dal
+  report di dose dell'esame; se manca, da quelli dello stesso apparecchio, se
+  concordano; per un apparecchio senza report utili, dalla grandezza dei numeri
+  (almeno tre possibili solo in Gy·m² e nessuno solo in dGy·cm²); altrimenti lo
+  standard.
 - Il foglio *Note* dice quale unità è stata usata e su che base. Si può forzare
   l'unità (scheda «Anni e filtri», oppure `--dap-unit dgycm2|gym2`); la scelta
   non viene ricordata. I valori implausibili sono evidenziati in giallo.
-- La dose di ingresso (Entrance Dose) non è più riportata nella colonna DAP.
-- Per ogni studio sono riportati tutti i valori DAP, uno per colonna, non la
-  somma.
-- **Rifare le esportazioni fatte con v0.1.0-rc.1**: i valori possono differire.
-  Se l'apparecchio segue lo standard, le dosi grezze sotto 0,1 dGy·cm²
-  risultavano 100 000 volte troppo alte.
-- Controllare sempre i valori sulla console dell'apparecchio.
+- Per ogni esame sono riportati tutti i valori DAP, uno per colonna, non la
+  somma. La dose di ingresso non è mai in queste colonne.
+
+## Novità di questa versione
+
+- **Un nome per tipo di esame**: `CHEST LAT`, `THORAX LATERAL` e `TORACE LL`
+  sono tutti `RX TORACE LL`. I nomi di file e cartelle non sono mai usati.
+- **Una volta per esposizione**: copie dello stesso file e schermate accanto
+  alle radiografie non raddoppiano le dosi; i valori che ha solo il report di
+  dose sono aggiunti; le somme non sono elencate.
+- **Nel file** le dosi sono numeri (si possono sommare) e le date sono date (si
+  può ordinare). Il foglio *Note* nomina gli esami da controllare e conta ciò
+  che è rimasto fuori.
+- **Modalità**: `RG` e `DF` sono esami, `OP` non più. I file saltati sono
+  contati per modalità.
+- **Riga di comando**: un anno di `--year` che l'archivio non ha è nominato; se
+  non ce n'è nessuno, non viene scritto niente. Codici di uscita: 0 scritto,
+  1 non scritto, 2 argomenti errati, 3 scritto con un altro nome. `--output` non
+  sovrascrive file DICOM.
+- **Finestra**: chiusa durante un'esportazione, si chiude quando il file è
+  salvato.
+- I valori enormi che al programma non servono non vengono più caricati in
+  memoria.
+
+## Redo exports made with v0.1.0-rc.7 or earlier
+
+An earlier version (rc.7 at the latest) was tested with real data from one
+archive. Doses, counts and exam names have been worked out differently since:
+check a few exams on the console.
 
 ## DAP dose: read this before using the data
 
 - DICOM tag `(0018,115E)` is in **dGy·cm²** by the standard, but some devices
   already write **Gy·m²**: reading one as the other is wrong by a factor of
-  100,000. **The program now chooses the unit**, exam by exam: from the exam's
-  dose report; without one, from those of the same device; otherwise the
-  standard. Only for a device with no report at all, whose numbers are all
-  impossible in dGy·cm², does it assume Gy·m², and it says so.
+  100,000. **The program chooses the unit**, picture by picture: from the exam's
+  dose report; without one, from those of the same device, if they agree; for a
+  device with no report to go by, from the size of the numbers (at least three
+  possible only in Gy·m² and none only in dGy·cm²); otherwise the standard.
 - The *Notes* sheet says which unit was used and why. A unit can be forced
   (Years & Filters card, or `--dap-unit dgycm2|gym2`); the choice is not
   remembered. Implausible values are highlighted in yellow.
-- An entrance dose is no longer put in the DAP column.
-- Each study shows all its DAP values, one per column, not their sum.
-- **Redo exports made with v0.1.0-rc.1**: values can differ. If your device
-  follows the standard, raw doses under 0.1 dGy·cm² came out 100,000 times too
-  high.
-- Check the values against the device console.
-
-## Novità di questa versione
-
-- **Scelta dei tipi di esame**: in «Anni e filtri» si spuntano quelli da
-  esportare, con una casella di ricerca (da riga di comando `--exam`). La scelta
-  non viene ricordata, e il file filtrato lo dice.
-- **Numero di immagini** nel *Riepilogo Mensile* (e Giornaliero): sotto la
-  tabella degli esami, la stessa tabella conta le immagini eseguite, comprese
-  quelle che risultano solo dal report di dose.
-- Provato con file di prova: controllare qualche esame sulla console.
+- Each exam shows all its DAP values, one per column, not their sum. The
+  entrance dose is never in these columns.
 
 ## New in this version
 
-- **Choose the exam types**: tick the ones to export under Years & Filters, with
-  a search box (`--exam` on the command line). The choice is not remembered, and
-  a filtered workbook says so.
-- **Number of images** in the *Monthly* (and Daily) *Summary*: under the exam
-  table, the same table counts the images taken, including shots that only the
-  dose report lists.
-- Tested with generated files: check a few exams on the console.
+- **One name per exam kind**: `CHEST LAT`, `THORAX LATERAL` and `TORACE LL` are
+  all `RX TORACE LL` (`XR CHEST LAT` in English). File and folder names are
+  never used.
+- **Once per exposure**: copies of a file, and screenshots beside radiographs,
+  no longer double a dose; values that only the dose report has are added; sums
+  are not listed.
+- **In the workbook** doses are numbers (they can be added up) and dates are
+  dates (they sort). The *Notes* sheet names the exams to check and counts what
+  was left out.
+- **Modalities**: `RG` and `DF` are exams, `OP` no longer is. Skipped files are
+  counted by modality.
+- **Command line**: a `--year` that the archive does not have is named; if none
+  is there, nothing is written. Exit codes: 0 written, 1 not written, 2 wrong
+  arguments, 3 written under another name. `--output` does not overwrite DICOM
+  files.
+- **Window**: closed during an export, it closes once the file is saved.
+- Huge values that the program does not need are no longer read into memory.
 
 ## Download
 

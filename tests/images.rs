@@ -141,8 +141,10 @@ fn a_screenshot_beside_the_radiographs_is_not_an_image() {
     assert_eq!(counted(&[picture("1.1", ""), shot("")], &[]), (1, 0));
     // Alone it is all there is of the exam: a scanned film.
     assert_eq!(counted(&[shot("")], &[]), (1, 0));
-    // With a value it is listed, so it is counted.
-    assert_eq!(counted(&[picture("1.1", "1"), shot("2")], &[]), (2, 2));
+    // Its value is that of the exam, not another exposure.
+    assert_eq!(counted(&[picture("1.1", "1"), shot("2")], &[]), (1, 1));
+    // Unless no radiograph has one.
+    assert_eq!(counted(&[picture("1.1", ""), shot("2")], &[]), (1, 1));
 }
 
 #[test]

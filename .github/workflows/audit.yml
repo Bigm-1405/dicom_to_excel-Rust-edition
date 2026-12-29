@@ -1,0 +1,37 @@
+name: Audit
+
+# Checks the dependencies in Cargo.lock against the RustSec advisory database:
+# on every pull request, every push to main or a release/** branch, once a week
+# and on demand. The advisories that are accepted are listed, each with its
+# reason, in .cargo/audit.toml; anything new makes this fail.
+
+on:
+  push:
+    branches: [main, "release/**"]
+  pull_request:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: audit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    name: cargo audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --version 0.23.0 --locked
+      - name: Check Cargo.lock
+        run: cargo audit --deny warnings

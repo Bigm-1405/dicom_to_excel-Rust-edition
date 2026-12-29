@@ -10,8 +10,12 @@ by Bigm.
 *Legge i metadati DICOM di una cartella OsiriX MD e produce un archivio Excel
 degli esami RX. Interfaccia in italiano (predefinita) o in inglese.*
 
-**At the end of development the program was tested with real data.**
-*Al termine dello sviluppo il programma è stato provato con dati reali.*
+**An earlier version (rc.7 at the latest) was tested with real data from one
+archive. Doses, counts and exam names have been worked out differently since:
+check a few exams on the console.**
+*Una versione precedente (al più tardi la rc.7) è stata provata con dati reali
+di un archivio. Da allora il calcolo di dosi, conteggi e nomi degli esami è
+cambiato: controllare qualche esame sulla console.*
 
 > **Not a medical device.** Read the [disclaimer](#avvertenza--disclaimer) first.
 
@@ -53,7 +57,9 @@ Compare the checksum before you override the warning.
   ```
 
   It needs X11 or Wayland, OpenGL, and `libxkbcommon-x11` (present on
-  mainstream desktops). File dialogs use the desktop portal, or `zenity`.
+  mainstream desktops). File dialogs use the desktop portal, or `zenity`. If
+  the window cannot open, the program prints why; it also shows a dialog box
+  with it if `zenity` is installed.
   Without `fusermount` it unpacks itself and runs anyway; to skip the warning
   add `--appimage-extract-and-run`.
 
@@ -73,7 +79,8 @@ Run it with no arguments.
    unless you untick it and give a number. **Debug** also prints the raw tag
    values of the first *N* files.
 3. **Export Excel.** If the workbook is open in another program, it is saved
-   next to it as `name_<timestamp>.xlsx` and a banner says so.
+   next to it as `name_<timestamp>.xlsx` and a banner says so. Closing the
+   window while a workbook is being written waits until it is saved.
 
 The **Summary** tab lists data-quality checks above the summary table. Read
 them: they tell you which numbers to distrust.
@@ -120,6 +127,8 @@ dicom_to_excel "/path/to/OsiriX Data" --exam "RX POLSO" --exam "RX POLSO SX"
 
 `--exam` takes a name as the workbook writes it, in either language and any
 case. A name that is not found stops the export and lists those that are.
+`--year` takes years of the archive. One that it does not have is named and
+left out; if none of the years is there, nothing is written.
 
 A `<DATE>` is a month (`2024-03` or `03/2024`, meaning the whole month) or a
 day (`2024-03-05` or `05/03/2024`).
@@ -129,6 +138,18 @@ not a terminal it exports all years.
 
 On Windows use the `.exe`, on Linux the AppImage, and on macOS the binary
 inside the app: `"DICOM to Excel.app/Contents/MacOS/dicom_to_excel"`.
+
+A script can tell from the exit code whether the file it asked for was written:
+
+| Exit code | Meaning |
+|---|---|
+| 0 | The workbook was written |
+| 1 | No workbook was written |
+| 2 | Wrong arguments, among them an `--exam` name, or `--year` years, that the archive does not have. No workbook was written |
+| 3 | The workbook was written under another name, because the file was locked. The console names it |
+
+`--debug`, `--licenses`, `--help` and `--version` write no workbook and end
+with 0.
 
 ## Two languages, chosen separately
 
@@ -144,14 +165,24 @@ Italian result, so switching language never changes which studies are counted.
 
 ## What is exported
 
-- One row per `StudyInstanceUID`, for modalities DX, CR, RF, XA, MG, DR, PX,
-  IO, OP and images with no modality, and one for each exam that only a dose
-  report knows of. Studies without a date are left out.
-- Files that lost their DICOM preamble, with or without the file meta
-  information, are read too, if they still name a SOP class or instance.
+- One row per exam, for the modalities DX, CR, RF, XA, MG, DR, PX, IO, RG, DF
+  and images with no modality, and one for each exam that only a dose report
+  knows of. Other files, photographs of the eye (OP) among them, are no exams:
+  the program says how many it skipped, by modality.
+- An exam is one `StudyInstanceUID`. Files without one are grouped by series,
+  or else by folder, date and manufacturer, and the notes sheet counts them.
+- Left out, and counted on the notes sheet: exams without a date, and dose
+  reports of studies with CT, MR, ultrasound or nuclear medicine images and no
+  radiograph.
 - Columns: exam date, exam type, age group (`0 - 1`, `1 - 16`, `16 - 60`,
   `> 60`), then the dose-area product in Gy·m², one column for each value of
-  the exam (`Gy·m² 1`, `Gy·m² 2`, …).
+  the exam (`Gy·m² 1`, `Gy·m² 2`, …). Doses are numbers and dates are dates, so
+  a column can be added up and the sheet sorted; what cannot be one stays
+  text.
+- The age group comes from the age that the files state (days and weeks count),
+  or else from the date of birth, if the files that give one agree and it makes
+  the age 120 at most. If the files of an exam disagree on the date or the age
+  group, what most radiographs say is used, and the notes sheet names the exam.
 - A second sheet counts exams per type and month, and under that [the images
   taken](#the-image-count).
 - With **Day** (`--group-by day`), a *Riepilogo Giornaliero* / *Daily Summary*
@@ -162,11 +193,25 @@ Italian result, so switching language never changes which studies are counted.
   then left out, and the program says how many.
 - A workbook that holds only some of the studies, because of the years, exam
   types or dates chosen, says so in a highlighted first line of the notes sheet.
-- Exam type comes from the first non-empty of:
-  `AcquisitionDeviceProcessingDescription`, `SeriesDescription`,
-  `StudyDescription`, `RequestedProcedureDescription`,
-  `PerformedProcedureStepDescription`, `ProtocolName`, `BodyPartExamined`,
-  then a folder name.
+- **Exam type**: `RX` (`XR` in English) with body part, side and projection,
+  such as `RX MANO SX AP`. The words that devices use for one thing count as
+  one: `CHEST LAT`, `THORAX LATERAL` and `TORACE LL` are all `RX TORACE LL`.
+  - It is read from these tags: `AcquisitionDeviceProcessingDescription`,
+    `SeriesDescription`, `StudyDescription`, `RequestedProcedureDescription`,
+    `PerformedProcedureStepDescription`, `ProtocolName`. The first that names a
+    known body part counts. If none does, the first that says anything counts:
+    the descriptions, then `BodyPartExamined`, the processing description last.
+  - The projection is part of the name only if all pictures of the exam share
+    it: a chest with PA and LL is `RX TORACE`.
+  - `KNEE RIGHT/KNEE LEFT` is one exam of both sides, `RX GINOCCHIO DX/SX`.
+    Several body parts are joined with `+`. An exam whose pictures show
+    different body parts is named after the earliest one, without its
+    projection, and the notes sheet says so.
+  - Radiographs decide the name; without one that has a name, the other
+    pictures, then the dose reports.
+  - Words that the program does not know stay in the name as they are.
+  - An exam without a description is `RX (senza descrizione)` (`XR (no
+    description)`). The names of folders and files are never used.
 
 ### The image count
 
@@ -177,14 +222,15 @@ columns as the first, that counts **images taken**:
 - and every shot that only the device's dose report lists.
 
 Each shot counts once. Copies of a file, and second renderings of one
-irradiation or of one instant, are merged; screenshots saved next to radiographs
-are not counted. A report figure that no picture has is taken to be another
-shot (a picture without a value may be that very figure, so those two are not
-added up). From a device whose reports have never agreed with its pictures,
-report and pictures are not added up either. In fluoroscopy every irradiation the
-report lists counts, screening included. A picture the device builds from other
-shots, such as a long-leg or full-spine composite, cannot always be told from a
-shot and may count as one.
+irradiation or of one instant, are merged; screenshots and other files that are
+not radiographs are not counted beside radiographs. A report figure that no
+picture has is taken to be another shot (a picture without a value may be that
+very figure, so those two are not added up). From a device whose reports have
+never agreed with its pictures, report and pictures are not added up either. In
+fluoroscopy every irradiation the report lists counts, screening included. A
+picture that the device builds from several shots, such as a long-leg or
+full-spine composite, is not counted if it names their irradiations and each of
+these has a picture of its own. One that does not may count as a shot.
 
 An exam known only from a report with a total and no single shots has no count:
 the notes sheet names it. The count does not change with the dose unit or with
@@ -195,16 +241,25 @@ console: its count may be wrong too.
 
 - **Every image's value** (`0018,115E`), in the order the images were taken
   (acquisition date and time, then instance number). They are never added up.
-- **One exposure is listed once**: images that share an irradiation event, or
-  the same acquisition time and value, or are one image stored twice.
+  A screenshot, composite or other file that is not a radiograph gives a value
+  only if no radiograph of the exam has one.
+- **One exposure is listed once.** Two images are one exposure if they are one
+  image stored twice, name the same irradiation and differ by rounding at most,
+  or were taken in the same second with the same value (two that name different
+  irradiations stay two). Equal values that nothing tells apart are listed
+  twice, and the notes sheet names the exam.
 - **Values that only the device's dose report has** are listed too. The report
-  is a DICOM structured report (SR) in the same folder, matched to the images by
-  `StudyInstanceUID`. A report value that an image already holds is not listed
-  again: the two agree to half a percent, or to the digits the report writes.
-  A value with no image is placed by its start time, or after the others if the
+  is a DICOM structured report (SR) with the same `StudyInstanceUID`. A report
+  value belongs to an image if both name the same irradiation, if they were
+  taken in the same second, or if the two agree but for their precision. A
+  value with no image is placed by its start time, or after the others if the
   report gives none.
+- **Where an image and its report line give two values**, the image's is listed
+  and the notes sheet says so. In two cases the report's value of the shot is
+  listed instead: the image states zero, or its value includes the fluoroscopy
+  before the shot.
 - **An exam with no saved image at all** gets a row from its report, named from
-  `Acquisition Protocol` or the study description.
+  `Acquisition Protocol` or the report's descriptions.
 - **A value kept in a list inside an image file** (such as the Exposure Dose
   Sequence) is used only when the usual field is empty or zero and the listed
   values agree. Values listed for source or referenced images are not used. The
@@ -212,10 +267,13 @@ console: its count may be wrong too.
 - **Nothing is calculated or estimated.** A value comes from a dose field or
   from a dose report, where it may also be written in words (`Dose Area Product:
   8.2e-06 Gy.m2`).
-- **Exam totals in a report are not listed**: each column is a single exposure.
+- **Sums are not listed**: figures that the report names total, cumulative,
+  accumulated, study or exam (in English or Italian), or keeps with its
+  accumulated dose data. Each column is a single exposure.
 - **A report value that cannot be read**, because its unit or wording is
   unknown, is not dropped silently: the program names the file and the notes
-  sheet says values are missing.
+  sheet says values are missing. A report that names no study cannot be listed
+  with its exam; it is counted and named too.
 - **`--dap-values N`**, or the field in the window, keeps the first N of each
   exam. A workbook with values left out says so at the top of the notes sheet.
 - After a scan the program says how many reports it read, how many values no
@@ -223,18 +281,25 @@ console: its count may be wrong too.
 
 ### The dose unit
 
-DICOM defines `0018,115E` in dGy·cm², but some devices write Gy·m² there (the
-original script names Fujifilm CALNEO), and reading one as the other is wrong by
-a factor of **100,000**. A dose report names its own unit, so by default
-(*Automatic*) the program decides exam by exam, in this order:
+DICOM defines `0018,115E` in dGy·cm², but some devices write Gy·m² there
+(Fujifilm CALNEO, for one), and reading one as the other is wrong by a factor
+of **100,000**. A dose report names its own unit, so by default (*Automatic*)
+the program decides picture by picture, in this order:
 
 1. **The exam's own dose report**: the unit in which the images agree with it.
 2. **The same device's other reports**, for an exam without one, if they all
    agree. A device is its manufacturer, model, station name and serial number.
-3. **The size of the numbers**, only for a device that no report speaks for, and
-   only if every one of at least three values is impossibly small as dGy·cm²:
-   it is then read as Gy·m². The program says so: check one on the console.
+   Files that name none of the last three may come from any device, so other
+   exams' reports do not speak for them.
+3. **The size of the numbers**, only for a device that no report speaks for:
+   at least three of its values are possible only in Gy·m², and none only in
+   dGy·cm². The program says so: check one on the console.
 4. **The DICOM standard**, dGy·cm².
+
+A report may show Gy·m² where the program cannot tell that an exam's values are
+in it: the device's reports show both units, or the files do not name the device
+and step 3 does not settle it. Such an exam is read by the standard, its values
+are highlighted and the notes sheet names it.
 
 The notes sheet counts how many exams were decided each way. A unit can be
 forced on every exam in the window or with `--dap-unit dgycm2|gym2`; the choice
@@ -246,62 +311,60 @@ The application flags the affected studies where it can.
 
 - **Exams whose report matches none of their images** are counted by the
   program and named on the notes sheet (date and exam type).
-- **The same shot in two rows** (the same irradiation or image identifier, or
-  the same time and value; for images, on the same device) is told on the notes
-  sheet with the row numbers. Nothing is removed: an exam saved twice counts its dose twice until
-  you delete one. Images that carry no time and no common identifier cannot be
-  matched.
-- **Exams with no DAP value** are named.
+- **Exams whose pictures and dose report do not agree** are named there too:
+  one exposure with two different values, or one that may be listed twice.
+- **The same shot in two rows** (the same value with the same irradiation or
+  image identifier, or taken at the same time; for images, on the same device)
+  is told on the notes sheet with the row numbers. Nothing is removed: an exam
+  saved twice counts its dose twice until you delete one. Images that carry no
+  time and no common identifier cannot be matched.
+- **Exams with no DAP value**, and exams with fewer values than images, are
+  named.
 - **What was left out** is counted: unreadable files and folders, truncated
-  files (used in part), and files that carry a DAP but are not X-ray images.
+  files (used in part), links that were not followed, exams without a date, and
+  files that carry a DAP but are not X-ray images.
 - **Values an X-ray exam can hardly give** are highlighted in yellow: under
-  0.001 read as dGy·cm², 0.01 or more read as Gy·m², and zero or negative
-  values. The highlight does not catch every mistake.
+  0.001 or from 1,000,000 read as dGy·cm², under 1e-8 or from 0.01 read as
+  Gy·m², and zero or negative values. A report's value is highlighted under 1e-8
+  Gy·m² or from 0.01 Gy·m². The highlight does not catch every mistake.
 - **Check a few exams against the device.** Dose reports are read as the DICOM
-  standard describes them. The program was tested with generated files and, at
-  the end, with real data from one archive; other devices can write their files
-  differently. Look first at exams with a value that no image has, and at exams
-  with no image at all: a report filed under another study identifier than its
-  images appears as a second row.
+  standard describes them. The program is tested with generated files; only an
+  earlier version (rc.7 at the latest) was tested with real data, from one
+  archive, and other devices can write their files differently. Look first at
+  exams with a value that no image has, and at exams with no image at all: a
+  report filed under another study identifier than its images appears as a
+  second row.
 
-These behaviours of the original program are kept:
+## How files are read
 
-- **`--year` with no matching year exports every year**, after a warning.
-- **The folder-name fallback can mislabel.** A study with no description takes
-  its name from a parent folder that looks like an exam.
-
-### Deliberate differences from the original
-
-- Every exposure of a study has its own column. The original showed the first
-  one it found.
-- Dose reports are read. The original skips them.
-- Files without the DICOM header are read. The original skips them.
-- A dose kept in a list inside the file is used when the usual field is empty or
-  zero. The original ignores it.
-- The summaries also count images, in a table under the exam counts.
-- A date written `YYYY.MM.DD` is counted in its month; the original makes a
-  column such as `.0/2024`. A date with no readable year and month is counted
-  under `??/????`.
-- The dose unit is not guessed number by number (see [the dose
-  unit](#the-dose-unit)). The original takes each value under 0.1 as already
-  being in Gy·m², which turns a small dGy·cm² exposure into one 100,000 times
-  too large.
-- An entrance dose (`0040,8302`, `0040,0302`) is never put in the DAP column.
-  The original used it when there was no dose-area product.
-- Doubtful dose cells are highlighted, and a sheet of notes is added.
-- Text from files is always written as text. The original turns a value such
-  as `=1+1` into a live Excel formula.
-- Control characters and piped input no longer crash the program.
+- Files without the DICOM header are read, with or without the file meta
+  information, if they still name a SOP class or instance. Empty or blank files
+  with `.dcm`, `.dicom`, `.ima` or a digit in their name count as unreadable.
+- Links to folders outside the chosen folder, or to nothing, are not followed,
+  and the trash folders of a disk below it (`.Trashes`, `.Trash`,
+  `$RECYCLE.BIN`, `.Trash-*`) are not read. The program says how many of each.
+- A dose kept in a list inside the file is used when the usual field is empty
+  or zero. Values a file stores as unknown (`UN`) are read too.
+- An entrance dose (`0040,8302`, `0040,0302`) is never put in the DAP columns.
+- A dose written with a decimal comma (`8,2`) is read. What is not a number (a
+  unit in the value, two values, `1,234`) is not guessed: the exam is named.
+- Text from files is always written as text, never as a formula.
 - A file cut short keeps the values that are complete; a half-read value is
   dropped and the file is reported.
-- Files are processed in name order, so results do not depend on the disk.
+- `2024.02.10` counts in its month. A date with no readable year and month is
+  counted under `??/????`.
+- Results do not depend on the names or the order of the files.
 
 ## Privacy
 
-Everything runs on your computer; the program makes no network connections.
-It reads only DICOM headers, never pixel data, and writes no patient name or
-ID to the workbook. **The debug output can contain identifying folder and file
-names**: do not share it.
+Everything runs on your computer; the program makes no network connections. It
+reads only DICOM headers, never pixel data, and takes no patient name or ID
+into the workbook. Exam types come from free text: if someone typed a patient's
+name into the description of an exam, it appears in the workbook. The date of
+birth is read only to find the age group of an exam whose files state no age;
+it is never written or shown. **The debug output, and the unreadable files and
+links that the program lists by path, can hold identifying folder and file
+names**: do not share them.
 
 ## Build from source
 
@@ -336,8 +399,10 @@ On Linux no development packages are needed. Packaging is described in
 
 ```text
 .cargo/config.toml              static C runtime for Windows builds
+.cargo/audit.toml               accepted security advisories, with reasons
 .github/
   workflows/release.yml         build, test, package and publish
+  workflows/audit.yml           checks the dependencies for advisories
   release-notes.md              text of each release
 .gitattributes, .gitignore
 AppDir/
@@ -360,7 +425,8 @@ src/
   cli.rs                        command line
   dicom_read.rs, scan.rs        header reader and folder walk
   dose_report.rs                the device's dose reports (DICOM SR)
-  domain.rs, summary.rs         exam names, dose, age, summaries, dates
+  names.rs, matching.rs         exam names; report lines and images
+  domain.rs, summary.rs         dose, age, dates, summaries
   excel.rs                      workbook and locked-file fallback
   i18n.rs                       every string, in both languages
   debug_dump.rs, licenses.rs, platform.rs
@@ -370,11 +436,11 @@ src/
   gui/theme.rs, about.rs, worker.rs
 tests/
   cli.rs, gui.rs, reports.rs, units.rs, finding.rs, images.rs,
-  robustness.rs, common/mod.rs
+  robustness.rs, audit_findings.rs, common/mod.rs, audit_support/mod.rs
+  simulation.rs                 random exams with a known truth
 tools/
   smoke_test.py                 checks a packaged download
   check_licenses.py             notices cover every shipped crate
-  parity_check.py               comparison with the original program
   make_icons.py                 regenerates assets/
 about.toml, about.hbs           licence notice generator settings
 build.rs                        Windows icon, version and manifest

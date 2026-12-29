@@ -4,6 +4,8 @@
 //! [`ExcelLang`] drives the workbook contents. They are distinct types, so
 //! passing one where the other is expected does not compile.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{DapChoice, DapUnit};
@@ -287,6 +289,18 @@ impl ExcelLang {
         }
     }
 
+    /// `named` tells which exams they are.
+    pub fn note_unit_uncertain(self, studies: usize, named: &str) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: per alcuni esami l'unità non è certa: report di dose di altri esami, dello stesso apparecchio o di uno che i file non identificano, mostrano l'altra unità. Sono letti secondo lo standard DICOM (dGy·cm²) e le dosi prese dalle immagini sono evidenziate. Controllarle. Esami: {studies} ({named})."
+            ),
+            Lang::En => format!(
+                "ATTENTION: the unit of some exams is not certain: dose reports of other exams, from the same device or from one the files do not name, show the other unit. They are read by the DICOM standard (dGy·cm²) and the doses taken from their images are highlighted. Check them. Exams: {studies} ({named})."
+            ),
+        }
+    }
+
     pub fn note_size_guess(self, studies: usize) -> String {
         match self.0 {
             Lang::It => format!(
@@ -322,6 +336,98 @@ impl ExcelLang {
         }
     }
 
+    /// `named` tells which exams they are.
+    pub fn note_contradictory(self, studies: usize, named: &str) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: in alcuni esami i file indicano date o fasce d'età diverse, quindi qualcuno è sbagliato. È usata la data, o la fascia, indicata dalla maggior parte delle radiografie. Controllarli: {studies} ({named})."
+            ),
+            Lang::En => format!(
+                "ATTENTION: the files of some exams give different dates or age groups, so some of them are wrong. The date or group that most radiographs give is used. Check them: {studies} ({named})."
+            ),
+        }
+    }
+
+    /// `named` tells which exams they are.
+    pub fn note_report_conflict(self, studies: usize, named: &str) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: in alcuni esami le immagini e il report di dose non concordano: la stessa esposizione ha due valori diversi, oppure può essere elencata due volte. Controllarli. Esami: {studies} ({named})."
+            ),
+            Lang::En => format!(
+                "ATTENTION: in some exams the pictures and the dose report do not agree: one exposure has two different values, or may be listed twice. Check them. Exams: {studies} ({named})."
+            ),
+        }
+    }
+
+    /// `named` tells which exams they are.
+    pub fn note_equal_doses(self, studies: usize, named: &str) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: in alcuni esami ci sono dosi uguali che nulla distingue: possono essere due esposizioni o la stessa salvata due volte. Sono elencate entrambe. Esami: {studies} ({named})."
+            ),
+            Lang::En => format!(
+                "ATTENTION: some exams have equal doses that nothing tells apart: they may be two exposures or one saved twice. Both are listed. Exams: {studies} ({named})."
+            ),
+        }
+    }
+
+    /// `named` tells which exams they are.
+    pub fn note_mixed_names(self, studies: usize, named: &str) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: in alcuni esami le immagini descrivono cose diverse (per esempio torace e ginocchio), quindi un solo tipo non le descrive tutte. L'esame prende il nome dalla prima immagine: {studies} ({named})."
+            ),
+            Lang::En => format!(
+                "ATTENTION: in some exams the pictures are described as different things (such as a chest and a knee), so one type cannot describe them all. The exam is named after the earliest picture: {studies} ({named})."
+            ),
+        }
+    }
+
+    pub fn note_other_procedure_reports(self, reports: u64) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Report di dose in tutta la cartella di studi con immagini TC, RM, ecografiche o di medicina nucleare e senza radiografie, non inclusi: {reports}."
+            ),
+            Lang::En => format!(
+                "Dose reports in the whole folder of studies with CT, MR, ultrasound or nuclear medicine images and no radiograph, not included: {reports}."
+            ),
+        }
+    }
+
+    pub fn note_no_daily_sheet(self, names: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: riepilogo giornaliero non creato: un foglio non può avere una colonna per ciascuno dei {names} nomi di esame."
+            ),
+            Lang::En => format!(
+                "ATTENTION: no daily summary: a sheet cannot hold a column for each of {names} exam names."
+            ),
+        }
+    }
+
+    pub fn note_no_date(self, studies: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: esami senza data d'esame in tutta la cartella, non inclusi: {studies}."
+            ),
+            Lang::En => format!(
+                "ATTENTION: exams without an exam date in the whole folder, left out: {studies}."
+            ),
+        }
+    }
+
+    pub fn note_no_uid(self, files: u64) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: file senza identificativo dello studio (StudyInstanceUID) in tutta la cartella, raggruppati per serie oppure per cartella, data e produttore: {files}. Controllare che ogni riga sia un solo esame."
+            ),
+            Lang::En => format!(
+                "ATTENTION: files without a study identifier (StudyInstanceUID) in the whole folder, grouped by series, or else by folder, date and manufacturer: {files}. Check that each row is one exam."
+            ),
+        }
+    }
+
     pub fn note_no_dose(self, studies: usize, named: &str) -> String {
         match self.0 {
             Lang::It => format!(
@@ -329,6 +435,18 @@ impl ExcelLang {
             ),
             Lang::En => format!(
                 "ATTENTION: exams with no recorded DAP value (missing, zero or contradictory), to be checked on the console: {studies} ({named})."
+            ),
+        }
+    }
+
+    /// `named` tells which exams they are.
+    pub fn note_missing_doses(self, studies: usize, named: &str) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: esami con meno valori DAP delle immagini acquisite, perché manca il valore di qualche immagine, da controllare sulla console: {studies} ({named})."
+            ),
+            Lang::En => format!(
+                "ATTENTION: exams with fewer DAP values than images taken, because the value of some image is missing, to be checked on the console: {studies} ({named})."
             ),
         }
     }
@@ -347,10 +465,10 @@ impl ExcelLang {
     pub fn note_other_with_dose(self, files: u64, dates: &str) -> String {
         match self.0 {
             Lang::It => format!(
-                "ATTENZIONE: file che non sono immagini radiografiche ma contengono un DAP, non inclusi: {files} (date: {dates})."
+                "ATTENZIONE: file in tutta la cartella che non sono immagini radiografiche ma contengono un DAP, non inclusi: {files} (date: {dates})."
             ),
             Lang::En => format!(
-                "ATTENTION: files that are not X-ray images but carry a DAP, not included: {files} (dates: {dates})."
+                "ATTENTION: files in the whole folder that are not X-ray images but carry a DAP, not included: {files} (dates: {dates})."
             ),
         }
     }
@@ -358,10 +476,10 @@ impl ExcelLang {
     pub fn note_unreadable_files(self, n: u64) -> String {
         match self.0 {
             Lang::It => format!(
-                "ATTENZIONE: file illeggibili (bloccati, corrotti o non supportati) nella cartella, non inclusi: {n}."
+                "ATTENZIONE: file illeggibili (vuoti, bloccati, corrotti o non supportati) in tutta la cartella, non inclusi: {n}."
             ),
             Lang::En => format!(
-                "ATTENTION: unreadable files (locked, corrupt or unsupported) in the folder, left out: {n}."
+                "ATTENTION: unreadable files (empty, locked, corrupt or unsupported) in the whole folder, left out: {n}."
             ),
         }
     }
@@ -369,22 +487,37 @@ impl ExcelLang {
     pub fn note_unreadable_dirs(self, n: u64) -> String {
         match self.0 {
             Lang::It => {
-                format!("ATTENZIONE: cartelle non leggibili (permessi?), non incluse: {n}.")
+                format!(
+                    "ATTENZIONE: cartelle non leggibili (permessi?) in tutta la cartella, non incluse: {n}."
+                )
             }
             Lang::En => {
-                format!("ATTENTION: folders that could not be read (permissions?), left out: {n}.")
+                format!(
+                    "ATTENTION: folders that could not be read (permissions?) in the whole folder, left out: {n}."
+                )
             }
+        }
+    }
+
+    pub fn note_links(self, n: u64) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: collegamenti in tutta la cartella che portano fuori da essa o a nulla, non seguiti: {n}. Gli esami che stanno oltre mancano."
+            ),
+            Lang::En => format!(
+                "ATTENTION: links in the whole folder that lead out of it or to nothing, not followed: {n}. Exams behind them are missing."
+            ),
         }
     }
 
     pub fn note_truncated_files(self, n: u64) -> String {
         match self.0 {
             Lang::It => format!(
-                "ATTENZIONE: file DICOM troncati (copia interrotta?), usati solo in parte: {n}."
+                "ATTENZIONE: file DICOM troncati (copia interrotta?) in tutta la cartella, usati solo in parte: {n}."
             ),
             Lang::En => {
                 format!(
-                    "ATTENTION: truncated DICOM files (interrupted copy?), used only in part: {n}."
+                    "ATTENTION: truncated DICOM files (interrupted copy?) in the whole folder, used only in part: {n}."
                 )
             }
         }
@@ -421,6 +554,29 @@ impl ExcelLang {
         }
     }
 
+    pub fn note_unplaced_reports(self, files: u64) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: alcuni report di dose non indicano di quale esame sono, quindi i loro valori mancano in questo file. Report in tutta la cartella: {files}."
+            ),
+            Lang::En => format!(
+                "ATTENTION: some dose reports do not say which exam they are of, so their values are missing from this file. Reports in the whole folder: {files}."
+            ),
+        }
+    }
+
+    /// `named` tells which exams they are.
+    pub fn note_unreadable_dose(self, studies: usize, named: &str) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "ATTENZIONE: alcuni esami hanno un'immagine il cui valore DAP non è un numero leggibile, quindi quel valore manca in questo file. Controllarli sulla console. Esami: {studies} ({named})."
+            ),
+            Lang::En => format!(
+                "ATTENTION: some exams have an image whose DAP value is not a readable number, so that value is missing from this file. Check them on the console. Exams: {studies} ({named})."
+            ),
+        }
+    }
+
     pub fn note_report_only(self, n: usize) -> String {
         match self.0 {
             Lang::It => format!(
@@ -442,10 +598,10 @@ impl ExcelLang {
     pub fn note_suspicious_doses(self, n: usize) -> String {
         match self.0 {
             Lang::It => format!(
-                "Celle di dose evidenziate in giallo, implausibili in questa unità e da controllare: {n}."
+                "Celle di dose implausibili in questa unità, evidenziate in giallo e da controllare: {n}. Una somma delle dosi le include."
             ),
             Lang::En => format!(
-                "Dose cells highlighted in yellow, implausible in this unit and to be checked: {n}."
+                "Dose cells implausible in this unit, highlighted in yellow and to be checked: {n}. A sum of the doses includes them."
             ),
         }
     }
@@ -524,6 +680,9 @@ ui_strings! {
     cancel: "Annulla", "Cancel";
     scanning: "Scansione in corso…", "Scanning…";
     exporting: "Esportazione in corso…", "Exporting…";
+    closing_after_export:
+        "Esportazione in corso: la finestra si chiude quando il file è salvato.",
+        "Exporting: the window closes when the file is saved.";
     select_year_hint: "Seleziona almeno un anno", "Select at least one year";
     scan_first_hint: "Prima scansiona una cartella", "Scan a folder first";
     overwrite_question: "Il file esiste già. Sovrascriverlo?", "The file already exists. Overwrite it?";
@@ -743,6 +902,29 @@ impl UiLang {
     }
 
     /// What the dose reports of a scan added.
+    /// `counts` by modality; the empty name stands for the rest.
+    pub fn skipped_modalities(self, counts: &BTreeMap<String, u64>) -> String {
+        let others = match self.0 {
+            Lang::It => "altre",
+            Lang::En => "others",
+        };
+        let mut counts: Vec<(&String, &u64)> = counts.iter().collect();
+        // The most common first, the rest last.
+        counts.sort_by_key(|(name, n)| (name.is_empty(), std::cmp::Reverse(**n)));
+        let list: Vec<String> = counts
+            .into_iter()
+            .map(|(name, n)| {
+                let name = if name.is_empty() { others } else { name };
+                format!("{name} {n}")
+            })
+            .collect();
+        let list = list.join(", ");
+        match self.0 {
+            Lang::It => format!("File esclusi per modalità: {list}."),
+            Lang::En => format!("Skipped files by modality: {list}."),
+        }
+    }
+
     pub fn dose_reports(self, files: u64, added: FromReports, report_only: usize) -> String {
         let FromReports { values, studies } = added;
         match self.0 {
@@ -826,6 +1008,17 @@ impl UiLang {
         }
     }
 
+    pub fn output_not_a_file(self, path: &str) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "«{path}» non è un file normale (una pipe o un dispositivo): non verrà sovrascritto."
+            ),
+            Lang::En => format!(
+                "“{path}” is not a regular file (a pipe or a device) and will not be overwritten."
+            ),
+        }
+    }
+
     pub fn open_folder_failed(self, detail: &str) -> String {
         match self.0 {
             Lang::It => format!("Impossibile aprire la cartella: {detail}"),
@@ -845,11 +1038,31 @@ impl UiLang {
     pub fn warn_unreadable_files(self, n: u64) -> String {
         match self.0 {
             Lang::It => {
-                format!("File illeggibili (bloccati, corrotti o non supportati), non inclusi: {n}.")
+                format!(
+                    "File illeggibili (vuoti, bloccati, corrotti o non supportati), non inclusi: {n}."
+                )
             }
             Lang::En => {
-                format!("Unreadable files (locked, corrupt or unsupported), left out: {n}.")
+                format!("Unreadable files (empty, locked, corrupt or unsupported), left out: {n}.")
             }
+        }
+    }
+
+    pub fn warn_links(self, n: u64) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Collegamenti non seguiti, perché portano fuori dalla cartella scelta o a nulla: {n}. Ciò che sta oltre non è stato letto."
+            ),
+            Lang::En => format!(
+                "Links not followed, because they lead out of the chosen folder or to nothing: {n}. What lies behind them was not read."
+            ),
+        }
+    }
+
+    pub fn warn_trash(self, n: u64) -> String {
+        match self.0 {
+            Lang::It => format!("File nel cestino del disco, non letti: {n}."),
+            Lang::En => format!("Files in the trash of the disk, not read: {n}."),
         }
     }
 
@@ -880,11 +1093,11 @@ impl UiLang {
 
     pub fn warn_no_type(self, n: usize) -> String {
         match self.0 {
-            Lang::It => {
-                format!("Studi senza tipo d'esame: {n}. Sono nell'archivio ma non nei riepiloghi.")
-            }
+            Lang::It => format!(
+                "Studi senza descrizione: {n}. Archivio e riepiloghi li mostrano come tipo a sé."
+            ),
             Lang::En => format!(
-                "Studies without an exam type: {n}. Listed in the archive but not counted in the summaries."
+                "Studies without a description: {n}. Archive and summaries show them as a type of their own."
             ),
         }
     }
@@ -892,10 +1105,32 @@ impl UiLang {
     pub fn warn_no_uid(self, n: u64) -> String {
         match self.0 {
             Lang::It => format!(
-                "File senza StudyInstanceUID, raggruppati per data, produttore e nome file: {n}."
+                "File senza StudyInstanceUID, raggruppati per serie oppure per cartella, data e produttore: {n}."
             ),
             Lang::En => format!(
-                "Files without StudyInstanceUID, grouped by date, manufacturer and file name: {n}."
+                "Files without StudyInstanceUID, grouped by series, or else by folder, date and manufacturer: {n}."
+            ),
+        }
+    }
+
+    pub fn warn_contradictory(self, studies: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Esami i cui file indicano date o fasce d'età diverse: {studies}. Controllarli (elenco nelle note del file Excel)."
+            ),
+            Lang::En => format!(
+                "Exams whose files give different dates or age groups: {studies}. Check them (listed in the workbook's notes)."
+            ),
+        }
+    }
+
+    pub fn warn_other_procedure_reports(self, reports: u64) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Report di dose di studi TC, RM, ecografici o di medicina nucleare, non inclusi: {reports}."
+            ),
+            Lang::En => format!(
+                "Dose reports of CT, MR, ultrasound or nuclear medicine studies, left out: {reports}."
             ),
         }
     }
@@ -960,6 +1195,17 @@ impl UiLang {
             ),
             Lang::En => format!(
                 "Exams read as Gy·m² only because their numbers are too small to be dGy·cm²: {studies}. Check at least one on the console."
+            ),
+        }
+    }
+
+    pub fn warn_unit_uncertain(self, studies: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Esami con unità non certa, perché i report di dose mostrano anche l'altra: {studies}. Le loro dosi sono evidenziate: controllarle sulla console."
+            ),
+            Lang::En => format!(
+                "Exams whose unit is not certain, as dose reports show the other one too: {studies}. Their doses are highlighted: check them on the console."
             ),
         }
     }
@@ -1037,13 +1283,24 @@ impl UiLang {
         }
     }
 
+    pub fn warn_unreadable_dose(self, studies: usize) -> String {
+        match self.0 {
+            Lang::It => format!(
+                "Esami con un valore DAP sull'immagine che non è un numero leggibile: {studies}. Quel valore manca: controllarli sulla console."
+            ),
+            Lang::En => format!(
+                "Exams with a DAP value on an image that is not a readable number: {studies}. That value is missing: check them on the console."
+            ),
+        }
+    }
+
     pub fn warn_unread_reports(self, files: u64) -> String {
         match self.0 {
             Lang::It => format!(
-                "Report di dose con valori che non è stato possibile leggere (unità o dicitura sconosciuta): {files}"
+                "Report di dose con valori che non è stato possibile leggere (unità o dicitura sconosciuta, o nessun esame indicato): {files}"
             ),
             Lang::En => format!(
-                "Dose reports with values that could not be read (unit or wording not understood): {files}"
+                "Dose reports with values that could not be read (unit or wording not understood, or no exam named): {files}"
             ),
         }
     }
@@ -1174,14 +1431,10 @@ impl UiLang {
         }
     }
 
-    pub fn cli_no_matching_years(self, n: usize) -> String {
+    pub fn cli_no_matching_years(self) -> &'static str {
         match self.0 {
-            Lang::It => format!(
-                "Nessun anno corrispondente: esporto TUTTI i {n} studi (come lo script originale)."
-            ),
-            Lang::En => format!(
-                "No matching years: exporting ALL {n} studies (as the original script does)."
-            ),
+            Lang::It => "Nessun anno corrispondente: non ho scritto nessun file.",
+            Lang::En => "No matching years: no file was written.",
         }
     }
 

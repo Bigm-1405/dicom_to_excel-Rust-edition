@@ -10,7 +10,7 @@ All test data is synthetic. Never put a real patient file in this repository;
 ## The language matrix
 
 Program language and workbook language are independent. All four pairs are
-checked at three levels.
+checked at four levels.
 
 | `ui_lang` / `excel_lang` | Console and window | Sheet names | Exam names |
 |---|---|---|---|
@@ -48,34 +48,20 @@ Format and licence notices are checked on Linux only. A release is not
 published unless the window opens on all four: if a hosted runner ever loses
 its graphics adapter, the run fails and says so.
 
-## Comparison with the original program
+## The simulation
 
-`tools/parity_check.py` generates random archives, runs the original Python
-script and this program on them, and compares the workbooks cell by cell, by
-month (the original has no other grouping). The original counts no images: the
-tool works out the second monthly table itself from the generated files. The dose columns differ on purpose:
-one per exposure, plus values that only a dose report has. The tool works those
-out itself from the generated files (images that share times and exposure ids,
-files stored twice, reports written by pydicom) and puts them in the original's
-workbook before comparing. The month of a date written `YYYY.MM.DD` differs too.
-So does a file that lost its preamble, which only this program reads: the tool
-lists those files and makes the original read them as well.
-A third of the archives are read with `--dap-unit gym2`, a third with
-`--dap-unit dgycm2` and a third with the unit left to the program.
+`tests/simulation.rs` plays X-ray rooms with their habits and faults: values
+rounded to a few digits, screening, composite pictures, dose screens, copies,
+missing times and identifiers, reports of every shape. It writes their files,
+scans them and compares every row with what really happened. It fails if more
+than one exam in two hundred is wrong and neither the notes sheet nor a
+highlight says so, or if renaming the files and folders changes anything.
+
+`cargo test` runs 400 archives. For a longer run:
 
 ```bash
-pip install "pydicom>=2.4,<3" "pandas>=2,<3" "openpyxl>=3.1,<4"
+RUNS=4000 cargo test --release --locked --test simulation -- --nocapture
 ```
-
-```bash
-cargo build --release
-```
-
-```bash
-python3 tools/parity_check.py --reference ../dicom_to_excel/dicom_to_excel.py --binary target/release/dicom_to_excel --seeds 20
-```
-
-It is not part of the pipeline: it needs the original repository.
 
 ## By hand before a stable release
 
@@ -86,14 +72,21 @@ with a **copy** of real data.
       the README are still right.
 - [ ] *Browse…*, *Save as…* and *Open folder* open the system dialogs.
 - [ ] Dropping a folder on the window fills in the source.
-- [ ] The workbook opens in Excel without a repair prompt.
+- [ ] The workbook opens in Excel without a repair prompt. Dose cells show
+      numbers with their unit, a sum over a dose column works, and the archive
+      sorts by date.
 - [ ] With the workbook open in Excel, export again: a timestamped copy is
       saved and the banner says so.
-- [ ] Exam totals agree with the original program on the same folder (doses
-      differ on purpose).
+- [ ] The exam totals of one month agree with the department's own records,
+      such as the RIS.
 - [ ] With the right unit chosen, a few doses match the device console.
-- [ ] The image counts of a few exams match the console, including a stitched
-      (long-leg or full-spine) one.
+- [ ] The image counts of a few exams match the console. Choose exams from each
+      device, a stitched one (long-leg or full-spine), a fluoroscopy one and one
+      that has only a dose report.
+- [ ] After a change to how doses, counts or names are worked out: export a
+      copy of real data with the last release and with this one, and check a few
+      exams of each kind of difference on the console. The two workbooks hold
+      real exams: keep them in the department.
 - [ ] A large archive: the window stays responsive while scanning and after.
 - [ ] Text is sharp on a high-DPI screen; both themes are readable.
 - [ ] Linux: the AppImage starts on the oldest distribution you care about.

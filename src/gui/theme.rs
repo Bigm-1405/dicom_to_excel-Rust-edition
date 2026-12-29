@@ -225,6 +225,7 @@ mod tests {
                 ui.warn_no_type(2),
                 ui.refuse_dicom_overwrite("/a"),
                 ui.output_is_folder("/a"),
+                ui.output_not_a_file("/a"),
                 ui.not_a_folder("/a"),
             ]);
         }

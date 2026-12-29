@@ -121,6 +121,113 @@ fn a_huge_declared_length_is_rejected_without_allocating() {
     );
 }
 
+/// A value that nobody needs may be skipped. If the file ends inside it, the
+/// file is cut short all the same.
+#[test]
+fn a_cut_inside_an_unwanted_value_is_noticed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cut");
+    let mut body = implicit(0x0008, 0x0020, 8);
+    body.extend_from_slice(b"20240131");
+    // A private element of 500 bytes, of which 400 are there.
+    body.extend_from_slice(&implicit(0x0009, 0x1010, 500));
+    body.extend_from_slice(&[7; 400]);
+    let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::none());
+    encoder.write_all(&body).unwrap();
+    let packed = encoder.finish().unwrap();
+    for (what, file) in [
+        ("plain", dicom(common::IMPLICIT_LE, &body)),
+        ("deflated", dicom(common::DEFLATED, &packed)),
+        (
+            "deflated, cut",
+            dicom(common::DEFLATED, &packed[..packed.len() - 100]),
+        ),
+    ] {
+        std::fs::write(&path, file).unwrap();
+        let header = read_header(&path).unwrap_or_else(|error| panic!("{what}: {error:?}"));
+        let date = header.get(dicom_dictionary_std::tags::STUDY_DATE);
+        assert_eq!((date, header.truncated), (Some("20240131"), true), "{what}");
+    }
+}
+
+/// Just more than is read only to be thrown away.
+const TOO_LARGE: usize = (16 << 20) + 2;
+
+/// Such a value is passed over: what comes after it is read as from any other
+/// file, and a file that ends inside it is cut short.
+#[test]
+fn a_value_too_large_to_read_for_nothing_is_passed_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("large");
+    let element = |group, number, value: &[u8]| {
+        let mut bytes = implicit(group, number, value.len() as u32);
+        bytes.extend_from_slice(value);
+        bytes
+    };
+    let large = element(0x0009, 0x1010, &vec![7; TOO_LARGE]);
+    let mut body = element(0x0008, 0x0005, b"ISO_IR 100");
+    body.extend(element(0x0008, 0x0020, b"20240131"));
+    // A list with one such value in it, a delimiter that ends nothing, and a
+    // second such value: where the file is cut.
+    body.extend(element(0x0008, 0x1115, &element(0xFFFE, 0xE000, &large)));
+    body.extend(implicit(0xFFFE, 0xE00D, 0));
+    body.extend(&large);
+    let cut = body.len() - TOO_LARGE / 2;
+    body.extend(element(0x0018, 0x1030, b"Gamba gi\xF9 "));
+    let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(&body).unwrap();
+    let packed = encoder.finish().unwrap();
+    for (what, file, whole) in [
+        ("plain", dicom(common::IMPLICIT_LE, &body), true),
+        (
+            "plain, cut",
+            dicom(common::IMPLICIT_LE, &body[..cut]),
+            false,
+        ),
+        ("deflated", dicom(common::DEFLATED, &packed), true),
+        (
+            "deflated, cut",
+            dicom(common::DEFLATED, &packed[..packed.len() * 3 / 4]),
+            false,
+        ),
+    ] {
+        std::fs::write(&path, file).unwrap();
+        let header = read_header(&path).unwrap_or_else(|error| panic!("{what}: {error:?}"));
+        assert_eq!(
+            (
+                header.get(dicom_dictionary_std::tags::STUDY_DATE),
+                header.get(dicom_dictionary_std::tags::PROTOCOL_NAME),
+                header.truncated,
+            ),
+            (Some("20240131"), whole.then_some("Gamba gi\u{f9}"), !whole),
+            "{what}"
+        );
+    }
+}
+
+#[test]
+fn a_dose_report_is_read_past_a_value_too_large_to_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("report");
+    common::write_report(
+        &path,
+        &common::Report {
+            doses: &[("1e-05", "101500")],
+            ..common::Report::default()
+        },
+    );
+    let mut bytes = std::fs::read(&path).unwrap();
+    // The data set begins after the file meta group, whose length it states.
+    let start = 144 + u32::from_le_bytes(bytes[140..144].try_into().unwrap()) as usize;
+    let mut large = vec![0x09, 0x00, 0x10, 0x10, b'O', b'B', 0, 0];
+    large.extend_from_slice(&(TOO_LARGE as u32).to_le_bytes());
+    large.resize(large.len() + TOO_LARGE, 7);
+    bytes.splice(start..start, large);
+    std::fs::write(&path, bytes).unwrap();
+    let report = dicom_to_excel::dose_report::read_dose_report(&path).unwrap();
+    assert_eq!((report.doses.len(), report.truncated), (1, false));
+}
+
 #[test]
 fn a_deflate_bomb_is_rejected_quickly() {
     let dir = tempfile::tempdir().unwrap();

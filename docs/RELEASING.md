@@ -22,7 +22,10 @@ files. A version with a hyphen (`0.1.0-rc.1`) becomes a **pre-release**.
    or a `release/**` branch builds, tests and smoke-tests all four platforms
    without publishing. For any other branch, use **Actions → Release → Run
    workflow** and leave *publish* unticked.
-4. The [manual checklist](TESTING.md#by-hand-before-a-stable-release) for a
+4. The *Audit* check is green. It also runs once a week. For a new advisory,
+   update the crate; if nothing fixes it, list it in `.cargo/audit.toml` with
+   its reason.
+5. The [manual checklist](TESTING.md#by-hand-before-a-stable-release) for a
    stable release.
 
 ## Make the checks block a merge
@@ -75,11 +78,11 @@ git push -u origin main
 From a clean checkout of the commit to release:
 
 ```bash
-git tag -a v0.1.0-rc.7 -m "v0.1.0-rc.7"
+git tag -a v0.1.0-rc.8 -m "v0.1.0-rc.8"
 ```
 
 ```bash
-git push origin v0.1.0-rc.7
+git push origin v0.1.0-rc.8
 ```
 
 Follow it under **Actions → Release**. The tag must equal `v` + the version in
@@ -94,7 +97,7 @@ offers this button only once the workflow file is on the default branch.
   jobs**. Publishing is safe to repeat: it reuses the draft, replaces files of
   the same name and refuses to touch a published stable release.
 - The code must change: do not move a pushed tag. Raise the version
-  (`0.1.0-rc.7`), commit and tag again.
+  (`0.1.0-rc.8`), commit and tag again.
 - A file in the release is not one of the four: the publish step stops before
   the release leaves draft. Delete the stray file, then re-run it.
 

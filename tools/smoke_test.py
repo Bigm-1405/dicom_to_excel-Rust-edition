@@ -11,6 +11,7 @@ then draws the window once.
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -51,6 +52,12 @@ def run(command, **environment):
     return out
 
 
+def numbers(archive):
+    """The number cells of the archive sheet: dates, as days since 30/12/1899, and doses."""
+    sheet = archive.read("xl/worksheets/sheet1.xml").decode("utf-8")
+    return [float(value) for value in re.findall(r'<c r="\w+" s="\d+"><v>([^<]+)</v>', sheet)]
+
+
 def check_pair(program, fixtures, ui, excel, folder):
     workbook = folder / f"{ui}-{excel}.xlsx"
     out = run([*program, fixtures, "-o", str(workbook),
@@ -59,6 +66,7 @@ def check_pair(program, fixtures, ui, excel, folder):
         fail(f"ui={ui}: console is not in the interface language:\n{out}")
     with zipfile.ZipFile(workbook) as archive:
         parts = {name: archive.read(name) for name in archive.namelist()}
+        values = numbers(archive)
     names = parts["xl/workbook.xml"].decode("utf-8")
     strings = parts["xl/sharedStrings.xml"].decode("utf-8")
     other = "en" if excel == "it" else "it"
@@ -71,7 +79,11 @@ def check_pair(program, fixtures, ui, excel, folder):
     for exam in EXAMS[other]:
         if exam in strings:
             fail(f"excel={excel}: {exam} is in the other language")
-    if "15/01/2023" not in strings or "1.50e-05 Gy.m2" not in strings:
+    styles = parts["xl/styles.xml"].decode("utf-8")
+    # 15/01/2023 and 1.50E-05 Gy.m2
+    if 44941 not in values or not any(abs(value - 1.5e-05) < 1e-12 for value in values):
+        fail(f"a date or a dose is wrong or no number: {values}")
+    if "dd/mm/yyyy" not in styles or "Gy.m2" not in styles:
         fail("date or dose format changed")
     if FILTERED[excel] in strings:
         fail("a full export calls itself filtered")
@@ -87,10 +99,12 @@ def check_days(program, fixtures, excel, folder):
     with zipfile.ZipFile(workbook) as archive:
         names = archive.read("xl/workbook.xml").decode("utf-8")
         strings = archive.read("xl/sharedStrings.xml").decode("utf-8")
+        values = numbers(archive)
     for sheet in [*SHEETS[excel], DAILY[excel]]:
         if f'name="{sheet}"' not in names:
             fail(f"excel={excel}: no sheet called {sheet}")
-    if "10/02/2024" not in strings or "15/01/2023" in strings:
+    # 10/02/2024 and 15/01/2023
+    if 45332 not in values or 44941 in values:
         fail("the date range was not applied")
     if FILTERED[excel] not in strings:
         fail("a filtered export does not say so")

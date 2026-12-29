@@ -1,4 +1,4 @@
-//! Workbook layout (matching the original openpyxl output) and safe saving.
+//! Workbook layout and safe saving.
 //!
 //! Every value is written as a string or number cell, never as a formula, so
 //! text taken from DICOM tags cannot execute in a spreadsheet program.
@@ -13,7 +13,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rust_xlsxwriter::{
     Color, ExcelDateTime, Format, FormatAlign, FormatBorder, Workbook, Worksheet, XlsxError,
 };
+use tempfile::NamedTempFile;
 
+use crate::dicom_read;
 use crate::domain::{self, AGE_LABELS, DapChoice, DapValues};
 use crate::i18n::ExcelLang;
 use crate::scan::{AutoUnits, FromReports, ScanReport, StudyRecord, same_shots};
@@ -36,10 +38,32 @@ const AMBER: Color = Color::RGB(0xFFE699);
 /// A4 page, for people who print the sheet.
 const NOTES_WIDTH: u32 = 90;
 
-/// Excel's limit for the text in one cell.
+/// Doses are numbers, so that they can be added up; the unit is in their format.
+const DOSE_FORMAT: &str = "0.00E+00\" Gy.m2\"";
+
+/// Dates are real dates, so that they sort and filter by year.
+const DATE_FORMAT: &str = "dd/mm/yyyy";
+
+/// Excel's limit for the height of a row, in points.
+const MAX_ROW_HEIGHT: u32 = 409;
+
+/// The name of the temporary file a workbook is written to.
+const TEMP_PREFIX: &str = ".dicom_to_excel-";
+const TEMP_SUFFIX: &str = ".tmp";
+
+/// A temporary file this old was left by an export that was stopped.
+const TEMP_STALE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Excel's limit for the text in one cell, in UTF-16 units.
 const MAX_CELL_CHARS: usize = 32_767;
 
-/// Pixels per character of column width; gives the same widths as openpyxl.
+/// Excel's limit for the width of a column, in characters.
+const MAX_COLUMN_CHARS: u32 = 255;
+
+/// The daily sheet has a column for each exam name, and a sheet has 16,384.
+const MAX_DAY_NAMES: usize = 16_000;
+
+/// Pixels per character of column width, as Excel counts it for its default font.
 const PIXELS_PER_CHAR: u32 = 7;
 
 const COL_DATE: u16 = 0;
@@ -51,6 +75,12 @@ const COL_DOSE: u16 = 6;
 /// A sheet has 16,384 columns. No study comes near this many images, but the
 /// workbook must still be written if one claims to.
 const MAX_DOSE_COLUMNS: usize = 16_000;
+
+/// How many dose columns get a bordered cell in every row, with a value or not.
+const BORDERED_DOSE_COLUMNS: u16 = 40;
+
+/// The largest summary table, in cells, whose empty cells are drawn too.
+const MAX_TABLE_WITH_BLANKS: usize = 200_000;
 
 fn base_format(size: u32) -> Format {
     Format::new()
@@ -69,7 +99,13 @@ fn header_format(background: Color, size: u32) -> Format {
 }
 
 fn clip(text: &str) -> String {
-    text.chars().take(MAX_CELL_CHARS).collect()
+    let mut units = 0;
+    text.chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= MAX_CELL_CHARS
+        })
+        .collect()
 }
 
 /// A bordered cell holding `text`, or left blank when there is nothing to say.
@@ -89,7 +125,7 @@ fn write_text(
 }
 
 fn set_width(sheet: &mut Worksheet, col: u16, chars: u32) -> Result<(), XlsxError> {
-    sheet.set_column_width_pixels(col, chars * PIXELS_PER_CHAR)?;
+    sheet.set_column_width_pixels(col, chars.min(MAX_COLUMN_CHARS) * PIXELS_PER_CHAR)?;
     Ok(())
 }
 
@@ -117,7 +153,7 @@ pub fn build_workbook(
     // As many dose columns as the study that shows the most values needs.
     let dose_columns = records
         .iter()
-        .map(|record| values.shown(record.daps(record.unit_for(choice)).len()))
+        .map(|record| values.shown(record.daps_for(choice).len()))
         .max()
         .unwrap_or(0)
         .clamp(1, MAX_DOSE_COLUMNS);
@@ -126,7 +162,7 @@ pub fn build_workbook(
     for (col, chars) in [14, 28, 7, 7, 8, 7].into_iter().enumerate() {
         set_width(sheet, col as u16, chars)?;
     }
-    // A single dose column is as wide as in the original.
+    // A single dose column has room for its heading.
     let dose_width = if dose_columns == 1 { 40 } else { 17 };
     for col in COL_DOSE..=last_col {
         set_width(sheet, col, dose_width)?;
@@ -173,6 +209,9 @@ pub fn build_workbook(
         .set_align(FormatAlign::Center)
         .set_text_wrap();
     let flagged = wrapped.clone().set_background_color(AMBER);
+    let day = left.clone().set_num_format(DATE_FORMAT);
+    let dose = wrapped.clone().set_num_format(DOSE_FORMAT);
+    let flagged_dose = flagged.clone().set_num_format(DOSE_FORMAT);
     let mut suspicious = 0;
     // Studies that have more values than there are columns for.
     let mut cut_short = 0;
@@ -181,7 +220,16 @@ pub fn build_workbook(
 
     for (index, record) in records.iter().enumerate() {
         let row = index as u32 + 2;
-        write_text(sheet, row, COL_DATE, &record.date, &left)?;
+        // What no calendar has, or Excel cannot hold, stays as it is written.
+        match domain::real_date(&record.sort_date)
+            .as_deref()
+            .and_then(excel_date)
+        {
+            Some(when) => {
+                sheet.write_datetime_with_format(row, COL_DATE, &when, &day)?;
+            }
+            None => write_text(sheet, row, COL_DATE, &record.date, &left)?,
+        }
         let exam_type = domain::exam_type_for(&record.exam_type, lang);
         write_text(sheet, row, COL_TYPE, &exam_type, &left)?;
         let marked = record.age.map(|group| group.column() as u16);
@@ -189,20 +237,30 @@ pub fn build_workbook(
             let mark = if marked == Some(offset) { "X" } else { "" };
             write_text(sheet, row, COL_AGE + offset, mark, &center)?;
         }
-        let daps = record.daps(record.unit_for(choice));
+        let daps = record.daps_for(choice);
         let shown = values.shown(daps.len()).min(dose_columns);
         cut_short += usize::from(shown < daps.len());
         from_reports.add(&daps[..shown]);
         let mut doses = daps[..shown].iter();
         for col in COL_DOSE..=last_col {
             let dap = doses.next();
-            let format = if dap.is_some_and(|dap| dap.suspicious) {
-                suspicious += 1;
-                &flagged
-            } else {
-                &wrapped
-            };
-            write_text(sheet, row, col, dap.map_or("", |dap| &dap.cell), format)?;
+            // One exam with thousands of values must not fill every row with
+            // thousands of bordered empty cells.
+            if dap.is_none() && col - COL_DOSE >= BORDERED_DOSE_COLUMNS {
+                break;
+            }
+            suspicious += usize::from(dap.is_some_and(|dap| dap.suspicious));
+            let highlighted = dap.is_some_and(|dap| dap.suspicious || dap.doubtful);
+            match dap.and_then(|dap| dap.value) {
+                Some(value) => {
+                    let format = if highlighted { &flagged_dose } else { &dose };
+                    sheet.write_number_with_format(row, col, value, format)?;
+                }
+                None => {
+                    let format = if highlighted { &flagged } else { &wrapped };
+                    write_text(sheet, row, col, dap.map_or("", |dap| &dap.cell), format)?;
+                }
+            }
         }
         sheet.set_row_height(row, 15)?;
     }
@@ -214,11 +272,17 @@ pub fn build_workbook(
         let images = image_table(&table, records, lang, Period::Month);
         write_summary_sheet(workbook.add_worksheet(), &table, &images, lang)?;
     }
+    // How many names are too many for a daily sheet, if they are.
+    let mut too_many_names = None;
     if period == Period::Day
         && let Some(table) = summary_table(records, lang, Period::Day)
     {
-        let images = image_table(&table, records, lang, Period::Day);
-        write_daily_sheet(workbook.add_worksheet(), &table, &images, lang)?;
+        if table.rows.len() > MAX_DAY_NAMES {
+            too_many_names = Some(table.rows.len());
+        } else {
+            let images = image_table(&table, records, lang, Period::Day);
+            write_daily_sheet(workbook.add_worksheet(), &table, &images, lang)?;
+        }
     }
     // What has been left out, or may be wrong, comes first.
     // Automatic mode follows the reports, so only a forced unit can be doubted.
@@ -231,9 +295,14 @@ pub fn build_workbook(
         (doubted > 0).then(|| lang.note_unit_doubt(doubted, confirmed, unit))
     });
     let guessed = match choice {
-        DapChoice::Auto => AutoUnits::of(records.iter().copied()).by_size,
+        DapChoice::Auto => records.iter().filter(|r| r.size_guessed).count(),
         _ => 0,
     };
+    let uncertain: Vec<String> = records
+        .iter()
+        .filter(|r| choice == DapChoice::Auto && r.unit_uncertain)
+        .map(|r| format!("{} {}", r.date, domain::exam_type_for(&r.exam_type, lang)))
+        .collect();
     let odd: Vec<String> = records
         .iter()
         .filter(|r| r.report_disagrees)
@@ -260,8 +329,23 @@ pub fn build_workbook(
             .collect()
     };
     let no_dose = picked(|r| r.no_dose);
+    // Some values are there, but not one for every image. An exam without any
+    // value, or with one that cannot be read, is named for that instead.
+    let partial: Vec<String> = records
+        .iter()
+        .filter(|r| {
+            let values = r.daps_for(choice).len();
+            !r.no_dose && !r.unreadable_dose && (1..r.images_taken).contains(&values)
+        })
+        .map(|r| describe(r))
+        .collect();
+    let contradictory = picked(|r| r.contradictory);
+    let mixed = picked(|r| r.mixed_names);
+    let indistinct = picked(|r| r.indistinct_doses);
+    let conflicting = picked(|r| r.report_conflict);
     let uncounted = picked(|r| r.images_taken == 0 && !r.exam_type.is_empty());
     let nested = picked(|r| r.nested_dose);
+    let unreadable_dose = picked(|r| r.unreadable_dose);
     let other_dates: Vec<String> = scan
         .other_with_dose_dates
         .iter()
@@ -270,12 +354,42 @@ pub fn build_workbook(
     let left_out: Vec<String> = filtered_note(records.len(), lang, selection)
         .into_iter()
         .chain((cut_short > 0).then(|| lang.note_first_values(dose_columns, cut_short)))
+        .chain(too_many_names.map(|names| lang.note_no_daily_sheet(names)))
         .chain(doubt)
         .chain((guessed > 0).then(|| lang.note_size_guess(guessed)))
+        .chain(
+            (!uncertain.is_empty())
+                .then(|| lang.note_unit_uncertain(uncertain.len(), &listed(&uncertain))),
+        )
+        .chain(
+            (!contradictory.is_empty())
+                .then(|| lang.note_contradictory(contradictory.len(), &listed(&contradictory))),
+        )
+        .chain((!mixed.is_empty()).then(|| lang.note_mixed_names(mixed.len(), &listed(&mixed))))
         .chain((!odd.is_empty()).then(|| lang.note_report_disagrees(odd.len(), &listed(&odd))))
         .chain((unread > 0).then(|| lang.note_unread_reports(unread)))
+        .chain(
+            (scan.unplaced_reports > 0).then(|| lang.note_unplaced_reports(scan.unplaced_reports)),
+        )
         .chain((!shared.is_empty()).then(|| lang.note_shared_shots(&listed(&shared))))
+        .chain(
+            (!conflicting.is_empty())
+                .then(|| lang.note_report_conflict(conflicting.len(), &listed(&conflicting))),
+        )
+        .chain(
+            (!indistinct.is_empty())
+                .then(|| lang.note_equal_doses(indistinct.len(), &listed(&indistinct))),
+        )
+        .chain(
+            (!unreadable_dose.is_empty()).then(|| {
+                lang.note_unreadable_dose(unreadable_dose.len(), &listed(&unreadable_dose))
+            }),
+        )
         .chain((!no_dose.is_empty()).then(|| lang.note_no_dose(no_dose.len(), &listed(&no_dose))))
+        .chain(
+            (!partial.is_empty())
+                .then(|| lang.note_missing_doses(partial.len(), &listed(&partial))),
+        )
         .chain((!nested.is_empty()).then(|| lang.note_nested_dose(nested.len(), &listed(&nested))))
         .chain(
             (!uncounted.is_empty())
@@ -286,9 +400,18 @@ pub fn build_workbook(
                 .then(|| lang.note_other_with_dose(scan.other_with_dose, &listed(&other_dates))),
         )
         .chain(
+            (scan.other_procedure_reports > 0)
+                .then(|| lang.note_other_procedure_reports(scan.other_procedure_reports)),
+        )
+        .chain(
+            (scan.studies_without_date > 0).then(|| lang.note_no_date(scan.studies_without_date)),
+        )
+        .chain((scan.files_without_uid > 0).then(|| lang.note_no_uid(scan.files_without_uid)))
+        .chain(
             (scan.unreadable_files > 0).then(|| lang.note_unreadable_files(scan.unreadable_files)),
         )
         .chain((scan.unreadable_dirs > 0).then(|| lang.note_unreadable_dirs(scan.unreadable_dirs)))
+        .chain((scan.unfollowed_links > 0).then(|| lang.note_links(scan.unfollowed_links)))
         .chain((scan.truncated_files > 0).then(|| lang.note_truncated_files(scan.truncated_files)))
         .collect();
     let notes = notes(records, lang, choice, suspicious, from_reports);
@@ -402,7 +525,7 @@ fn write_notes_sheet(
         write_text(sheet, row, 0, note, format)?;
         // Row heights are not adjusted by every program that opens the file.
         let lines = note.chars().count().div_ceil(NOTES_WIDTH as usize) as u32;
-        sheet.set_row_height(row, 4 + 14 * lines)?;
+        sheet.set_row_height(row, (4 + 14 * lines).min(MAX_ROW_HEIGHT))?;
     }
     Ok(())
 }
@@ -470,16 +593,17 @@ fn write_month_block(
 
     let label = base_format(9).set_align(FormatAlign::Left);
     let value = base_format(9).set_align(FormatAlign::Center);
+    let blanks = table.rows.len() * table.periods.len() <= MAX_TABLE_WITH_BLANKS;
     let mut row = top + 2;
     for type_row in &table.rows {
         write_text(sheet, row, 0, &type_row.exam_type, &label)?;
         let counts = type_row.counts.iter().copied().chain([type_row.total]);
         for (index, count) in counts.enumerate() {
             let col = index as u16 + 1;
-            if count == 0 {
-                sheet.write_blank(row, col, &value)?;
-            } else {
+            if count > 0 {
                 sheet.write_number_with_format(row, col, count as f64, &value)?;
+            } else if blanks {
+                sheet.write_blank(row, col, &value)?;
             }
         }
         sheet.set_row_height(row, 15)?;
@@ -567,8 +691,9 @@ fn write_day_block(
     sheet.set_row_height(top + 1, 30)?;
 
     let label = base_format(9).set_align(FormatAlign::Left);
-    let date = label.clone().set_num_format("dd/mm/yyyy");
+    let date = label.clone().set_num_format(DATE_FORMAT);
     let value = base_format(9).set_align(FormatAlign::Center);
+    let blanks = table.rows.len() * table.periods.len() <= MAX_TABLE_WITH_BLANKS;
     let mut row = top + 2;
     for (day, key) in table.period_keys.iter().enumerate() {
         match excel_date(key) {
@@ -577,10 +702,12 @@ fn write_day_block(
         };
         for (index, type_row) in table.rows.iter().enumerate() {
             let col = index as u16 + 1;
-            match type_row.counts[day] {
-                0 => sheet.write_blank(row, col, &value)?,
-                count => sheet.write_number_with_format(row, col, count as f64, &value)?,
-            };
+            let count = type_row.counts[day];
+            if count > 0 {
+                sheet.write_number_with_format(row, col, count as f64, &value)?;
+            } else if blanks {
+                sheet.write_blank(row, col, &value)?;
+            }
         }
         sheet.write_number_with_format(row, total_col, table.period_totals[day] as f64, &value)?;
         sheet.set_row_height(row, 15)?;
@@ -629,6 +756,9 @@ pub enum SaveError {
     /// The output path names a DICOM file; refusing to destroy source data.
     IsDicom(PathBuf),
     IsDirectory(PathBuf),
+    /// A pipe, a device or a socket: writing to it would wait for ever, or a
+    /// workbook would take its place.
+    NotAFile(PathBuf),
     Io(io::Error),
 }
 
@@ -646,46 +776,87 @@ fn is_blocked(error: &io::Error) -> bool {
     cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33 | 1224))
 }
 
+/// Whether the program would read the file as DICOM: one that lost its
+/// preamble too. Only for a regular file, because this opens it.
 fn is_dicom_file(path: &Path) -> bool {
     let mut head = [0u8; 132];
-    File::open(path)
+    let magic = File::open(path)
         .and_then(|mut f| f.read_exact(&mut head))
         .is_ok()
-        && &head[128..] == b"DICM"
+        && &head[128..] == b"DICM";
+    magic || dicom_read::read_header(path).is_ok()
 }
 
-/// Write through a temporary file so a crash or full disk never leaves a
-/// truncated workbook behind.
-fn write_atomic(bytes: &[u8], target: &Path) -> io::Result<()> {
-    // Write to what a symlink points at, as a plain open() would.
-    let resolved = if target.is_symlink() {
-        fs::canonicalize(target)?
+/// What a symlink points at, as a plain open() would reach it.
+fn resolve(target: &Path) -> io::Result<PathBuf> {
+    if target.is_symlink() {
+        fs::canonicalize(target)
     } else {
-        target.to_path_buf()
-    };
-    let directory = match resolved.parent() {
+        Ok(target.to_path_buf())
+    }
+}
+
+/// The folder a file is in.
+fn folder_of(path: &Path) -> &Path {
+    match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
-    };
+    }
+}
 
+/// Delete what an export that was stopped while writing left in `folder`, a
+/// day or more ago: hidden files as large as a workbook.
+fn remove_leftovers(folder: &Path) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let ours = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(TEMP_PREFIX) && name.ends_with(TEMP_SUFFIX));
+        // The entry's own metadata does not follow a link: only files go.
+        let stale = ours
+            && entry.metadata().is_ok_and(|found| {
+                found.is_file()
+                    && found
+                        .modified()
+                        .is_ok_and(|then| then.elapsed().is_ok_and(|age| age > TEMP_STALE))
+            });
+        if stale {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// A temporary file in `folder` that holds `bytes`. It takes the mode of
+/// `like`; otherwise, or if there is none, 0666 filtered by the umask.
+fn temporary(bytes: &[u8], folder: &Path, like: Option<&Path>) -> io::Result<NamedTempFile> {
     let mut builder = tempfile::Builder::new();
-    builder.prefix(".dicom_to_excel-").suffix(".tmp");
+    builder.prefix(TEMP_PREFIX).suffix(TEMP_SUFFIX);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        // Keep the existing file's mode; otherwise 0666 filtered by the umask.
-        let permissions = fs::metadata(&resolved)
+        let permissions = like
+            .and_then(|like| fs::metadata(like).ok())
             .map(|m| m.permissions())
-            .unwrap_or_else(|_| fs::Permissions::from_mode(0o666));
+            .unwrap_or_else(|| fs::Permissions::from_mode(0o666));
         builder.permissions(permissions);
     }
-    let mut temp = builder.tempfile_in(directory)?;
-    temp.write_all(bytes)?;
+    #[cfg(not(unix))]
+    let _ = like;
+    let mut temp = builder.tempfile_in(folder)?;
+    // Through the file itself, so that "disk full" does not name this one.
+    temp.as_file_mut().write_all(bytes)?;
     temp.as_file().sync_all()?;
+    Ok(temp)
+}
 
+/// Rename the temporary file to `target`, replacing what is there.
+fn move_into(mut temp: NamedTempFile, target: &Path) -> io::Result<()> {
     let mut attempt = 0;
     loop {
-        match temp.persist(&resolved) {
+        match temp.persist(target) {
             Ok(_) => return Ok(()),
             // Virus scanners and indexers hold files for a moment on Windows.
             Err(failed) if is_blocked(&failed.error) && attempt < 2 => {
@@ -696,6 +867,14 @@ fn write_atomic(bytes: &[u8], target: &Path) -> io::Result<()> {
             Err(failed) => return Err(failed.error),
         }
     }
+}
+
+/// Write through a temporary file so a crash or full disk never leaves a
+/// truncated workbook behind.
+fn write_atomic(bytes: &[u8], target: &Path) -> io::Result<()> {
+    let resolved = resolve(target)?;
+    let temp = temporary(bytes, folder_of(&resolved), Some(&resolved))?;
+    move_into(temp, &resolved)
 }
 
 /// `name_<unix seconds>.ext`, with a counter if that already exists.
@@ -717,26 +896,34 @@ fn alternate_path(target: &Path, timestamp: u64, attempt: u32) -> PathBuf {
 }
 
 fn save_elsewhere(bytes: &[u8], target: &Path, cause: io::Error) -> Result<SaveOutcome, SaveError> {
+    // Written in full before a name is taken: a full disk leaves nothing.
+    let temp = temporary(bytes, folder_of(target), None).map_err(SaveError::Io)?;
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
     for attempt in 0..100 {
         let candidate = alternate_path(target, timestamp, attempt);
-        let file = OpenOptions::new()
+        // Taking the name first means no other file is ever replaced. Not
+        // every disk can rename without replacing, or link a file twice.
+        match OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&candidate);
-        match file {
-            Ok(mut file) => {
-                file.write_all(bytes)
-                    .and_then(|()| file.sync_all())
-                    .map_err(SaveError::Io)?;
-                return Ok(SaveOutcome::SavedElsewhere {
-                    requested: target.to_path_buf(),
-                    actual: candidate,
-                    cause: cause.to_string(),
-                });
+            .open(&candidate)
+        {
+            Ok(reserved) => {
+                drop(reserved);
+                return match move_into(temp, &candidate) {
+                    Ok(()) => Ok(SaveOutcome::SavedElsewhere {
+                        requested: target.to_path_buf(),
+                        actual: candidate,
+                        cause: cause.to_string(),
+                    }),
+                    Err(e) => {
+                        let _ = fs::remove_file(&candidate);
+                        Err(SaveError::Io(e))
+                    }
+                };
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(SaveError::Io(e)),
@@ -748,11 +935,22 @@ fn save_elsewhere(bytes: &[u8], target: &Path, cause: io::Error) -> Result<SaveO
 /// Save the workbook, falling back to a timestamped name if the target is
 /// locked (for example open in Excel) or not writable.
 pub fn save_workbook(bytes: &[u8], target: &Path) -> Result<SaveOutcome, SaveError> {
-    if target.is_dir() {
-        return Err(SaveError::IsDirectory(target.to_path_buf()));
+    // Looked at before anything opens it: opening a pipe waits for its other
+    // end.
+    match fs::metadata(target) {
+        Ok(found) if found.is_dir() => {
+            return Err(SaveError::IsDirectory(target.to_path_buf()));
+        }
+        Ok(found) if !found.is_file() => {
+            return Err(SaveError::NotAFile(target.to_path_buf()));
+        }
+        _ => {}
     }
     if is_dicom_file(target) {
         return Err(SaveError::IsDicom(target.to_path_buf()));
+    }
+    if let Ok(resolved) = resolve(target) {
+        remove_leftovers(folder_of(&resolved));
     }
     // Probe first: renaming over a read-only file would silently replace it.
     if target.exists()
@@ -776,7 +974,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn alternate_names_match_the_original_scheme() {
+    fn alternate_names_add_the_time_and_a_counter() {
         let target = Path::new("/a/Archivio Esami.xlsx");
         assert_eq!(
             alternate_path(target, 42, 0),
