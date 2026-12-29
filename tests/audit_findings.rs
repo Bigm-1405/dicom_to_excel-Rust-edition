@@ -3750,3 +3750,29 @@ fn reports_that_say_nothing_of_when_they_were_written_do_not_follow_their_names(
         }
     }
 }
+
+/// HAND(S) is no second kind of exam (D16), and the level of the spine stays when a slash writes it (D2).
+#[test]
+fn a_plural_in_brackets_and_a_spine_level_with_a_slash_are_read() {
+    let cases = [
+        ("HAND(S) PA", "RX MANO PA"),
+        ("WRIST(S) AP", "RX POLSO AP"),
+        ("Knee(s) AP", "RX GINOCCHIO AP"),
+        ("C/SPINE LAT", "RX COLONNA CERVICALE LL"),
+        ("T/SPINE AP", "RX COLONNA DORSALE AP"),
+        ("D/SPINE", "RX COLONNA DORSALE"),
+        ("L/SPINE", "RX COLONNA LOMBARE"),
+        ("LS/SPINE", "RX COLONNA LOMBOSACRALE"),
+        ("T/L SPINE", "RX COLONNA DORSOLOMBARE"),
+        ("TL/SPINE", "RX COLONNA DORSOLOMBARE"),
+        // With a space it may be a side, as in the files of another language: it stays.
+        ("POLSO (S)", "RX POLSO S"),
+    ];
+    let wrong: Vec<String> = cases
+        .iter()
+        .map(|(raw, right)| (raw, right, named(&[raw])))
+        .filter(|(_, right, found)| found != *right)
+        .map(|(raw, _, found)| format!("{raw} -> {found}"))
+        .collect();
+    assert_eq!(wrong, Vec::<String>::new());
+}

@@ -165,7 +165,13 @@ const LINKS: [&str; 8] = ["DEL", "DELLO", "DELLA", "DELL", "DEI", "DELLE", "DI",
 const AND: [&str; 3] = ["E", "ED", "AND"];
 /// These are one thing, although there is a slash.
 static ABBREVIATION: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\b(L/S|L/L|A/P|P/A)\b").expect("built-in pattern is valid"));
+    LazyLock::new(|| Regex::new(r"\b(L/S|L/L|A/P|P/A|T/L)\b").expect("built-in pattern is valid"));
+/// C/SPINE, L/SPINE and so on: the slash is part of the level of the spine.
+static SPINE_LEVEL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b(C|T|L|D|LS|TL)/SPINE\b").expect("built-in pattern is valid"));
+/// HAND(S) is HAND: a plural, and no second word.
+static PLURAL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(\p{L}{3,})\(E?S\)").expect("built-in pattern is valid"));
 /// In DX HAND LEFT, DX is the kind of device.
 static DEVICE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^DX\b(.*\b(RIGHT|LEFT|RT|LT)\b)").expect("built-in pattern is valid")
@@ -234,8 +240,10 @@ pub struct Name {
 impl Name {
     pub fn read(text: &str) -> Name {
         let text = text.to_uppercase();
+        let text = PLURAL.replace_all(&text, "$1");
         let text = text.replace('_', " ").replace(['+', '&'], " E ");
         let text = ABBREVIATION.replace_all(&text, |found: &Captures| found[0].replace('/', ""));
+        let text = SPINE_LEVEL.replace_all(&text, "$1 SPINE");
         let text = DEVICE.replace(&text, "$1");
         let mut name = Name::default();
         let mut letters = BTreeSet::new();
