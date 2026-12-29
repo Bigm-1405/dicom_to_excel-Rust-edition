@@ -1706,17 +1706,20 @@ fn attach_reports(
 ) -> Result<(), Cancelled> {
     for (uid, mut files) in std::mem::take(&mut found.reports) {
         check(cancel)?;
-        // Reports that do not say when they were written go by what they state.
-        files.sort_by(|a, b| {
-            let stated = |file: &ReportFile| {
-                let doses = file.doses.iter();
-                doses
-                    .map(|dose| (dose.started.clone(), dose.value.to_bits()))
-                    .collect::<Vec<_>>()
-            };
-            a.written
-                .cmp(&b.written)
-                .then_with(|| stated(a).cmp(&stated(b)))
+        // Reports that do not say when they were written go by all that they
+        // state, never by their file names. The irradiation identifier comes
+        // before the value: identifiers tend to follow the order of the shots.
+        files.sort_by_cached_key(|file| {
+            let doses = file.doses.iter().map(|dose| {
+                (
+                    dose.started.clone(),
+                    dose.event.clone(),
+                    dose.value.to_bits(),
+                    dose.digits,
+                    dose.step.to_bits(),
+                )
+            });
+            (file.written.clone(), doses.collect::<Vec<_>>())
         });
         let index = match found.by_key.get(&Key::Study(uid.clone())) {
             Some(&index) => index,

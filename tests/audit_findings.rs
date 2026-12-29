@@ -3707,3 +3707,46 @@ fn f32_arguments_are_repeated_without_control_codes() {
         assert!(!said.contains('\u{1b}'), "{options:?}: {said:?}");
     }
 }
+
+#[test]
+fn reports_that_say_nothing_of_when_they_were_written_do_not_follow_their_names() {
+    // One report for each shot, without start time, write time or UID. The image's value includes the screening.
+    let shots = [
+        ("2.6", "1.9.3.0"),
+        ("2.6", "1.9.3.1"),
+        ("2.6", "1.9.3.2"),
+        ("8.1", "1.9.3.3"),
+    ];
+    let listed = |names: [usize; 4]| {
+        let exam = Folder::new();
+        let image = Image {
+            dose: "0.079",
+            event: "1.9.3.2",
+            ..Image::default()
+        };
+        exam.image("IM1", image);
+        for (name, (value, event)) in names.iter().zip(shots) {
+            let shot = container(EVENT, vec![number(DAP, value, "mGy.cm2"), event_uid(event)]);
+            exam.sr(&format!("SR{name}"), XRAY_DOSE_SR, STUDY, vec![shot]);
+        }
+        let result = exam.scan();
+        (doses(&result.records[0]), result.records[0].report_conflict)
+    };
+    for a in 0..4 {
+        for b in (0..4).filter(|&b| b != a) {
+            for c in (0..4).filter(|&c| c != a && c != b) {
+                let names = [a, b, c, 6 - a - b - c];
+                // The shot's own value, not the image's sum, and nothing to report.
+                let expected = [
+                    "2.60e-07",
+                    "2.60e-07 (report)",
+                    "2.60e-07 (report)",
+                    "8.10e-07 (report)",
+                ];
+                let (doses, conflict) = listed(names);
+                assert_eq!(doses, expected, "{names:?}");
+                assert!(!conflict, "{names:?}");
+            }
+        }
+    }
+}
