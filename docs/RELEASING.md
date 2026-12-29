@@ -22,7 +22,10 @@ files. A version with a hyphen (`0.1.0-rc.1`) becomes a **pre-release**.
    or a `release/**` branch builds, tests and smoke-tests all four platforms
    without publishing. For any other branch, use **Actions → Release → Run
    workflow** and leave *publish* unticked.
-4. The [manual checklist](TESTING.md#by-hand-before-a-stable-release) for a
+4. The *Audit* check is green. It also runs once a week. For a new advisory,
+   update the crate; if nothing fixes it, list it in `.cargo/audit.toml` with
+   its reason.
+5. The [manual checklist](TESTING.md#by-hand-before-a-stable-release) for a
    stable release.
 
 ## Make the checks block a merge

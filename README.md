@@ -399,8 +399,10 @@ On Linux no development packages are needed. Packaging is described in
 
 ```text
 .cargo/config.toml              static C runtime for Windows builds
+.cargo/audit.toml               accepted security advisories, with reasons
 .github/
   workflows/release.yml         build, test, package and publish
+  workflows/audit.yml           checks the dependencies for advisories
   release-notes.md              text of each release
 .gitattributes, .gitignore
 AppDir/
