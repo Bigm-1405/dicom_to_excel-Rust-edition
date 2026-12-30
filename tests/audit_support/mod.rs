@@ -197,6 +197,24 @@ pub fn named(pictures: &[&str]) -> String {
     exam.scan().records[0].exam_type.clone()
 }
 
+/// The names of the rows of an exam whose pictures have these descriptions, the earliest first.
+pub fn row_names(pictures: &[&str]) -> Vec<String> {
+    let exam = Folder::new();
+    for (n, description) in pictures.iter().enumerate() {
+        let time = &format!("1015{n:02}");
+        exam.image(
+            &format!("IM{n}"),
+            Image {
+                description,
+                time,
+                ..Image::default()
+            },
+        );
+    }
+    let records = exam.scan().records;
+    records.into_iter().map(|record| record.exam_type).collect()
+}
+
 pub type Sheets = Vec<(String, Vec<Vec<String>>)>;
 
 /// The workbook of a whole scan, read back: sheet name and rows of cells.

@@ -69,40 +69,59 @@ fn f01_exam_type_does_not_depend_on_file_names() {
             },
         );
     }
-    let result = archive.scan();
-    let types: BTreeSet<&str> = result
-        .records
-        .iter()
-        .map(|r| r.exam_type.as_str())
-        .collect();
-    assert_eq!(types.len(), 1, "one kind of exam, counted as {types:?}");
+    // Each value stands beside its projection, whatever the files are called.
+    let expected: Vec<String> = [
+        "RX TORACE PA | 16 - 60 | 1.50e-05",
+        "RX TORACE LL | 16 - 60 | 4.00e-05",
+    ]
+    .map(|row| format!("15/01/2023 | {row} | images 1"))
+    .into_iter()
+    .cycle()
+    .take(20)
+    .collect();
+    assert_eq!(rows(&archive.scan()), expected);
 }
 
 #[test]
-fn f01_only_a_projection_that_all_pictures_share_is_part_of_the_name() {
-    let cases: [(&[&str], &str); 8] = [
-        (&["CHEST PA", "CHEST LAT"], "RX TORACE"),
-        (&["CHEST LAT", "CHEST PA"], "RX TORACE"),
-        (&["TORACE 2 PROIEZIONI PA"], "RX TORACE"),
-        (&["CHEST PA", "CHEST PA"], "RX TORACE PA"),
-        // The side stays, and so does everything else that the pictures have in common.
-        (&["HAND RIGHT AP", "HAND RIGHT OBL"], "RX MANO DX"),
-        (&["HAND RIGHT AP", "HAND LEFT AP"], "RX MANO DX/SX AP"),
+fn f01_each_projection_and_side_has_its_own_row() {
+    let cases: [(&[&str], &[&str]); 8] = [
+        (
+            &["CHEST PA", "CHEST LAT"],
+            &["RX TORACE PA", "RX TORACE LL"],
+        ),
+        (
+            &["CHEST LAT", "CHEST PA"],
+            &["RX TORACE LL", "RX TORACE PA"],
+        ),
+        // Two projections in one description name neither of them.
+        (&["TORACE 2 PROIEZIONI PA"], &["RX TORACE"]),
+        (&["CHEST PA", "CHEST PA"], &["RX TORACE PA"]),
+        (
+            &["HAND RIGHT AP", "HAND RIGHT OBL"],
+            &["RX MANO DX AP", "RX MANO DX OBL"],
+        ),
+        (
+            &["HAND RIGHT AP", "HAND LEFT AP"],
+            &["RX MANO DX AP", "RX MANO SX AP"],
+        ),
         (
             &["KNEE AP", "KNEE LAT", "KNEE PATELLA SKYLINE"],
-            "RX GINOCCHIO",
+            &[
+                "RX GINOCCHIO AP",
+                "RX GINOCCHIO LL",
+                "RX GINOCCHIO + ROTULA AX",
+            ],
         ),
-        // The side is that of the hip.
         (
             &["LUMBAR SPINE/HIP RIGHT", "LUMBAR SPINE"],
-            "RX COLONNA LOMBARE",
+            &["RX COLONNA LOMBARE + ANCA DX", "RX COLONNA LOMBARE"],
         ),
     ];
     let wrong: Vec<String> = cases
         .iter()
-        .map(|(pictures, right)| (pictures, right, named(pictures)))
+        .map(|(pictures, right)| (pictures, right, row_names(pictures)))
         .filter(|(_, right, found)| found != *right)
-        .map(|(pictures, _, found)| format!("{pictures:?} -> {found}"))
+        .map(|(pictures, _, found)| format!("{pictures:?} -> {found:?}"))
         .collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
@@ -158,12 +177,23 @@ fn f01_a_screenshot_or_a_folder_does_not_name_a_described_exam() {
             ..Report::default()
         },
     );
-    let types = [screenshot, folder, report].map(|f| f.scan().records[0].exam_type.clone());
-    assert_eq!(types, ["RX TORACE PA"; 3]);
+    let types = [screenshot, folder, report].map(|f| {
+        let records = f.scan().records;
+        records.into_iter().map(|r| r.exam_type).collect::<Vec<_>>()
+    });
+    // In the folder, the projection of the picture that says nothing is not known.
+    assert_eq!(
+        types,
+        [
+            vec!["RX TORACE PA"],
+            vec!["RX TORACE", "RX TORACE PA"],
+            vec!["RX TORACE PA"],
+        ]
+    );
 }
 
 #[test]
-fn f01_an_exam_of_two_body_parts_is_named_in_the_notes() {
+fn f01_two_body_parts_are_two_rows_and_one_row_of_both_is_named_in_the_notes() {
     let archive = Folder::new();
     for (name, study_uid, date, description, time) in [
         ("IM1", "1.1", "20240105", "CHEST PA", "101500"),
@@ -183,9 +213,45 @@ fn f01_an_exam_of_two_body_parts_is_named_in_the_notes() {
             },
         );
     }
-    let notes = notes(&archive.scan());
-    let named = ["05/01/2024", "06/01/2024"].map(|date| notes.contains(date));
-    assert_eq!(named, [true, false], "exams named in the notes");
+    let result = archive.scan();
+    let types: Vec<&str> = result
+        .records
+        .iter()
+        .map(|r| r.exam_type.as_str())
+        .collect();
+    assert_eq!(
+        types,
+        [
+            "RX TORACE PA",
+            "RX GINOCCHIO AP",
+            "RX TORACE PA",
+            "RX TORACE LL"
+        ]
+    );
+    let said = notes(&result);
+    let named = ["05/01/2024", "06/01/2024"].map(|date| said.contains(date));
+    assert_eq!(named, [false, false], "exams named in the notes");
+
+    // A screenshot with the only dose is the whole exam's: chest and knee stay on one row.
+    let one = Folder::new();
+    for (name, class, description, dose) in [
+        ("IM1", None, "CHEST PA", ""),
+        ("IM2", None, "KNEE AP", ""),
+        ("IM3", Some(SECONDARY_CAPTURE), "", "5"),
+    ] {
+        let exam = Image {
+            study_uid: "1.3",
+            date: "20240107",
+            description,
+            dose,
+            ..Image::default()
+        };
+        let class = class.unwrap_or(exam.class);
+        one.image(name, Image { class, ..exam });
+    }
+    let result = one.scan();
+    assert_eq!(result.records.len(), 1);
+    assert!(notes(&result).contains("07/01/2024"));
 }
 // <<< F-01
 
@@ -1794,11 +1860,9 @@ fn f41_long_texts_of_an_image_are_not_kept() {
         );
     }
     let result = exam.scan();
-    assert_eq!(
-        doses(&result.records[0]).len(),
-        50,
-        "the doses are read all the same"
-    );
+    // The picture whose description is nonsense has a row of its own: its projection is not known.
+    let listed: usize = result.records.iter().map(|r| doses(r).len()).sum();
+    assert_eq!(listed, 50, "the doses are read all the same");
     assert!(kept(&result) < 100_000, "{} bytes kept", kept(&result));
 }
 // <<< F-41

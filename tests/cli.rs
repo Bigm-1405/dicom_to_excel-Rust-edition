@@ -471,7 +471,7 @@ fn a_limit_keeps_the_first_values_and_says_what_it_left_out() {
     assert_eq!(&sheets[0].1[1][6..], ["Gy·m² 1", "Gy·m² 2"]);
     assert_eq!(
         sheets[2].1[1][0],
-        "DOSES LEFT OUT: only the first 2 DAP values of each study are shown. Studies with more: 1."
+        "DOSES LEFT OUT: only the first 2 DAP values of each exam are shown. Exams with more: 1."
     );
     assert_eq!(fill_in(&target, 3, "A2").as_deref(), Some("FFFFE699"));
     assert!(
@@ -484,7 +484,7 @@ fn a_limit_keeps_the_first_values_and_says_what_it_left_out() {
     // One value per study: one dose column, with its own heading.
     assert_eq!(sheets[0].1[0][6], "DAP DOSE (see Notes)");
     assert_eq!(&sheets[0].1[1][6..], ["Gy·m²"]);
-    assert!(sheets[2].1[1][0].contains("only the first DAP value of each study"));
+    assert!(sheets[2].1[1][0].contains("only the first DAP value of each exam"));
     assert!(stderr.contains("more than one DAP value: 1."), "{stderr}");
 
     for bad in ["0", "-1", "two", ""] {
@@ -639,7 +639,7 @@ fn an_entrance_dose_is_never_put_in_the_dap_column() {
     assert_eq!(dose_rows(&sheets)[1], ["2.00e-05 Gy.m2", "3.00e-05 Gy.m2"]);
     let stderr = text(&output.stderr);
     assert!(
-        stderr.contains("Studies with only an entrance dose: 1."),
+        stderr.contains("Exams with only an entrance dose: 1."),
         "{stderr}"
     );
     let notes = notes(&sheets);
@@ -1144,22 +1144,22 @@ fn from_and_to_limit_the_export_by_month_or_day() {
         (
             &["--from", "2024-01", "--to", "02/2024"],
             &all[1..2],
-            Some("1 study dated: 01/2024 – 02/2024."),
+            Some("1 exam dated: 01/2024 – 02/2024."),
         ),
         (
             &["--from", "10/02/2024", "--to", "2024-03-05"],
             &all[1..],
-            Some("2 studies dated: 10/02/2024 – 05/03/2024."),
+            Some("2 exams dated: 10/02/2024 – 05/03/2024."),
         ),
         (
             &["--to", "2023-12"],
             &all[..1],
-            Some("1 study dated: … – 12/2023."),
+            Some("1 exam dated: … – 12/2023."),
         ),
         (
             &["--year", "2024", "--from", "2023-01", "--to", "2024-02"],
             &all[1..2],
-            Some("1 study dated: 01/2023 – 02/2024."),
+            Some("1 exam dated: 01/2023 – 02/2024."),
         ),
     ] {
         let output = export(flags);
@@ -1192,7 +1192,7 @@ fn from_and_to_limit_the_export_by_month_or_day() {
         let output = export(flags);
         assert_eq!(output.status.code(), Some(1), "{flags:?}");
         let out = text(&output.stdout);
-        assert!(out.contains("No studies left"), "{out}");
+        assert!(out.contains("No exams left"), "{out}");
         assert!(!target.exists(), "{flags:?}");
     }
 
@@ -1306,7 +1306,7 @@ fn a_filtered_workbook_says_so_and_a_full_one_does_not() {
     let general = |notes: &[String]| notes.iter().filter(|note| !no_dose(note)).count();
 
     let filtered =
-        |kept| format!("FILTERED EXPORT: this file holds only {kept} of the 3 studies found.");
+        |kept| format!("FILTERED EXPORT: this file holds only {kept} of the 3 exams found.");
     for (flags, said) in [
         (
             &["--excel-lang", "en", "--year", "2024"][..],
@@ -1326,13 +1326,13 @@ fn a_filtered_workbook_says_so_and_a_full_one_does_not() {
         ),
         (
             &["--year", "2024"],
-            "ESPORTAZIONE FILTRATA: questo file contiene solo 2 dei 3 studi trovati. Anni: 2024."
+            "ESPORTAZIONE FILTRATA: questo file contiene solo 2 dei 3 esami trovati. Anni: 2024."
                 .to_string(),
         ),
         // The note is in the workbook's language, whatever the program speaks.
         (
             &["--ui-lang", "en", "--to", "2023-12"],
-            "ESPORTAZIONE FILTRATA: questo file contiene solo 1 dei 3 studi trovati. Periodo: fino a 12/2023."
+            "ESPORTAZIONE FILTRATA: questo file contiene solo 1 dei 3 esami trovati. Periodo: fino a 12/2023."
                 .to_string(),
         ),
     ] {
@@ -1427,14 +1427,14 @@ fn exam_types_can_be_chosen_by_name() {
     assert_eq!(types(), ["RX GINOCCHIO LL"]);
     assert_eq!(images(), "1");
     let note = &notes_of(&target)[0];
-    assert!(note.contains("1 dei 3 studi"), "{note}");
+    assert!(note.contains("1 dei 3 esami"), "{note}");
     assert!(
         note.ends_with("Solo questi tipi di esame: RX GINOCCHIO LL."),
         "{note}"
     );
     let out = text(&output.stdout);
     assert!(
-        out.contains("→ 1 studio dei tipi: RX GINOCCHIO LL."),
+        out.contains("→ 1 esame dei tipi: RX GINOCCHIO LL."),
         "{out}"
     );
 

@@ -8,7 +8,7 @@
 mod audit_support;
 mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use audit_support::*;
@@ -40,6 +40,44 @@ const EXAMS: [(&str, &str, &str, AgeGroup); 6] = [
         AgeGroup::From17To60,
     ),
 ];
+
+/// Exams of two projections: description, the two, age, then the name and the age group in the workbook.
+const VIEW_EXAMS: [(&str, [&str; 2], &str, &str, AgeGroup); 3] = [
+    (
+        "CHEST",
+        ["PA", "LL"],
+        "045Y",
+        "RX TORACE",
+        AgeGroup::From17To60,
+    ),
+    (
+        "MANO SX",
+        ["AP", "OBL"],
+        "009Y",
+        "RX MANO SX",
+        AgeGroup::From1To16,
+    ),
+    (
+        "KNEE",
+        ["AP", "LL"],
+        "081Y",
+        "RX GINOCCHIO",
+        AgeGroup::Over60,
+    ),
+];
+
+/// Where a room writes the projection of a shot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Views {
+    /// Every exam has one name, which says all there is.
+    OfTheExam,
+    Series,
+    ViewPosition,
+    ReportOnly,
+    Nowhere,
+    /// Every picture's series description names the first projection, and ViewPosition tells the truth.
+    Shared,
+}
 
 /// A small random generator: every run makes the same archives.
 struct Dice(u64);
@@ -86,6 +124,7 @@ struct Room {
     shuffled: bool,
     /// Seconds between the clock of the images and that of the reports.
     shift: i64,
+    views: Views,
 }
 
 impl Room {
@@ -124,6 +163,7 @@ impl Room {
             report_style: dice.below(4),
             shuffled: dice.chance(20),
             shift: [0, 0, 0, 1, 2, 5, -1][dice.below(7)],
+            views: Views::OfTheExam,
         };
         // The standard asks for both. Without either, nobody can tell two reports from one that was sent twice.
         room.report_events |= room.report_time == 3;
@@ -140,7 +180,34 @@ impl Room {
     }
 
     fn exam(&self, exam: usize) -> (&'static str, &'static str, &'static str, AgeGroup) {
-        EXAMS[(self.number + exam) % EXAMS.len()]
+        if self.views == Views::OfTheExam {
+            return EXAMS[(self.number + exam) % EXAMS.len()];
+        }
+        let (description, _, age, name, group) = self.view_exam(exam);
+        (description, age, name, group)
+    }
+
+    fn view_exam(
+        &self,
+        exam: usize,
+    ) -> (
+        &'static str,
+        [&'static str; 2],
+        &'static str,
+        &'static str,
+        AgeGroup,
+    ) {
+        VIEW_EXAMS[(self.number + exam) % VIEW_EXAMS.len()]
+    }
+
+    /// The description of a shot with the projection `view`, or of the exam.
+    fn described(&self, exam: usize, view: usize, says: Views) -> String {
+        let (description, ..) = self.exam(exam);
+        if self.views == says && says != Views::OfTheExam {
+            format!("{description} {}", self.view_exam(exam).1[view])
+        } else {
+            description.to_string()
+        }
     }
 
     fn device(&self) -> [&'static str; 4] {
@@ -169,6 +236,8 @@ struct Shot {
     event: String,
     /// The value on its image, in Gy·m2.
     written: Option<f64>,
+    /// Which of the exam's two projections it is.
+    view: usize,
 }
 
 fn scientific(value: f64, digits: usize) -> String {
@@ -215,6 +284,7 @@ fn shots(dice: &mut Dice, exam: usize) -> Vec<Shot> {
             },
             event: format!("1.9.{exam}.{n}"),
             written: None,
+            view: 0,
         });
     }
     if !shots.iter().any(|shot| shot.saved) {
@@ -227,16 +297,25 @@ fn shots(dice: &mut Dice, exam: usize) -> Vec<Shot> {
 /// Write one exam. Returns what happened, and whether there is a dose report.
 fn write_exam(dice: &mut Dice, room: &Room, folder: &Folder, exam: usize) -> (Vec<Shot>, bool) {
     let mut shots = shots(dice, exam);
+    if room.views != Views::OfTheExam {
+        for shot in &mut shots {
+            shot.view = dice.below(2);
+        }
+    }
     let (date, study) = (format!("202301{}", 10 + exam), format!("1.5.{exam}"));
     let (description, age, ..) = room.exam(exam);
     let mut files = 0;
     let mut save = |picture: Image| {
         files += 1;
         let number = files.to_string();
+        let described = match picture.description {
+            "" => description,
+            own => own,
+        };
         let picture = Image {
             study_uid: &study,
             date: &date,
-            description,
+            description: described,
             age,
             instance_number: &number,
             device: room.device(),
@@ -283,9 +362,20 @@ fn write_exam(dice: &mut Dice, room: &Room, folder: &Folder, exam: usize) -> (Ve
         } else {
             ""
         };
+        let own = match room.views {
+            Views::Shared => format!("{description} {}", room.view_exam(exam).1[0]),
+            _ => room.described(exam, shot.view, Views::Series),
+        };
+        let position = if matches!(room.views, Views::ViewPosition | Views::Shared) {
+            room.view_exam(exam).1[shot.view]
+        } else {
+            ""
+        };
         for copy in 0..=shot.copies {
             let instance = format!("1.6.{exam}.{n}.{copy}");
             save(Image {
+                description: &own,
+                view: position,
                 dose: &dose,
                 time: &time,
                 event,
@@ -309,6 +399,7 @@ fn write_exam(dice: &mut Dice, room: &Room, folder: &Folder, exam: usize) -> (Ve
         );
         let instance = format!("1.6.{exam}.98");
         save(Image {
+            description: "",
             dose: &dose,
             time: &time,
             event: &event,
@@ -325,6 +416,7 @@ fn write_exam(dice: &mut Dice, room: &Room, folder: &Folder, exam: usize) -> (Ve
         };
         let instance = format!("1.6.{exam}.99");
         save(Image {
+            description: "",
             dose,
             class: SECONDARY_CAPTURE,
             sop_instance: &instance,
@@ -346,7 +438,7 @@ fn write_exam(dice: &mut Dice, room: &Room, folder: &Folder, exam: usize) -> (Ve
                 set.rotate_left(start);
             }
             let file = format!("{exam}/SR{n}");
-            write_dose_report(room, folder, &file, &study, &date, &set);
+            write_dose_report(room, folder, exam, &file, &study, &date, &set);
             folder.edit(&file, |object| {
                 object.put(words(Tag(0x0008, 0x1030), VR::LO, description));
                 object.put(words(Tag(0x0010, 0x1010), VR::AS, age));
@@ -359,6 +451,7 @@ fn write_exam(dice: &mut Dice, room: &Room, folder: &Folder, exam: usize) -> (Ve
 fn write_dose_report(
     room: &Room,
     folder: &Folder,
+    exam: usize,
     file: &str,
     study: &str,
     date: &str,
@@ -380,6 +473,10 @@ fn write_dose_report(
         }
         if room.report_events {
             line.push(event_uid(&shot.event));
+        }
+        if room.views == Views::ReportOnly {
+            let protocol = room.described(exam, shot.view, Views::ReportOnly);
+            line.push(text(("125203", "Acquisition Protocol"), &protocol));
         }
         content.push(container(EVENT, line));
     }
@@ -582,4 +679,133 @@ fn simulated_exams_are_right_or_named() {
         silent * 200 <= exams,
         "{silent} of {exams} exams are wrong, and nothing says so: {faults:?}"
     );
+}
+
+/// The same rooms, but the shots of an exam are of two projections, which a room writes in the series description, in
+/// ViewPosition, in its dose report alone, or nowhere; or it writes one in every description and the truth in
+/// ViewPosition. Every value must be listed once, and none beside the other
+/// projection.
+#[test]
+fn simulated_projections_never_take_each_others_values() {
+    let runs: u64 = std::env::var("RUNS").map_or(400, |value| value.parse().unwrap());
+    let (mut exams, mut split, mut strays) = (0, 0, 0);
+    let mut faults: BTreeMap<&str, [usize; 2]> = BTreeMap::new();
+    let mut wrong_view = Vec::new();
+    for seed in 1..=runs {
+        let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let (mut room, folder) = (Room::new(seed as usize, &mut dice), Folder::new());
+        let kinds = [
+            Views::Series,
+            Views::ViewPosition,
+            Views::ReportOnly,
+            Views::Nowhere,
+            Views::Shared,
+        ];
+        room.views = kinds[(seed / 3) as usize % kinds.len()];
+        let happened: Vec<_> = (0..1 + dice.below(4))
+            .map(|exam| write_exam(&mut dice, &room, &folder, exam))
+            .collect();
+        if let Ok(kept) = std::env::var("KEEP") {
+            keep(&folder, &Path::new(&kept).join(format!("v{seed:04}")));
+        }
+        let result = folder.scan();
+        let notes = notes(&result);
+        rename_all(&folder.path(""), &mut Dice(seed ^ 0x5555_5555));
+        assert_eq!(
+            folder.scan().records,
+            result.records,
+            "archive {seed} changed when its files were renamed"
+        );
+        for (exam, (shots, reported)) in happened.iter().enumerate() {
+            exams += 1;
+            let date = format!("{}/01/2023", 10 + exam);
+            let rows: Vec<_> = (result.records.iter())
+                .filter(|record| record.date == date)
+                .collect();
+            let (_, views, _, name, age) = room.view_exam(exam);
+            // A description that all pictures share can only be seen through where they are of two projections.
+            let saved: BTreeSet<usize> = (shots.iter())
+                .filter(|shot| shot.saved)
+                .map(|shot| shot.view)
+                .collect();
+            let unknowable = room.views == Views::Shared && saved.len() < 2;
+            let all = || audit_support::rows(&result);
+            assert!(!rows.is_empty(), "archive {seed}: {:#?}", all());
+            split += usize::from(rows.len() > 1);
+            let (mut listed, mut images, mut highlighted) = (Vec::new(), 0, false);
+            let viewed = |row: &&dicom_to_excel::scan::StudyRecord| {
+                views
+                    .iter()
+                    .position(|&view| row.exam_type == format!("{name} {view}"))
+            };
+            for row in &rows {
+                let view = viewed(row);
+                assert!(
+                    (view.is_some() || row.exam_type == name) && row.age == Some(age),
+                    "archive {seed}, exam {exam}: {:#?}",
+                    all()
+                );
+                assert!(
+                    room.views != Views::Nowhere || view.is_none() && rows.len() == 1,
+                    "archive {seed}, exam {exam}: nothing says a projection: {:#?}",
+                    all()
+                );
+                images += row.images_taken;
+                for cell in doses(row) {
+                    let value: f64 = cell.split(' ').next().unwrap().parse().unwrap();
+                    highlighted |= cell.contains("HIGHLIGHTED");
+                    listed.push(value);
+                    let Some(view) = view.filter(|_| !unknowable) else {
+                        continue;
+                    };
+                    let of = |wanted: bool| {
+                        shots.iter().any(|shot| {
+                            // Screening is no picture of any projection: its value may stand with one.
+                            (shot.view == view) == wanted
+                                && (wanted || !shot.screening)
+                                && (shot.saved || *reported)
+                                && shot
+                                    .written
+                                    .into_iter()
+                                    .chain(reported.then_some(shot.dose))
+                                    .any(|truth| close(truth, value))
+                        })
+                    };
+                    if !of(true) && of(false) {
+                        // A line of the report that names no projection goes with the only one there is.
+                        let only = rows.iter().filter(|row| viewed(row).is_some()).count() == 1;
+                        if cell.contains("(report)") && only && room.views != Views::ReportOnly {
+                            strays += 1;
+                        } else {
+                            wrong_view
+                                .push(format!("archive {seed}, exam {exam}: {cell} {room:?}"));
+                        }
+                    }
+                }
+            }
+            if let Some(fault) = fault(shots, *reported, &listed, images) {
+                faults.entry(fault).or_default()
+                    [usize::from(notes.contains(&date) || highlighted)] += 1;
+            }
+        }
+    }
+    let silent: usize = faults.values().map(|[silent, _]| silent).sum();
+    println!(
+        "\n{exams} exams, {split} split into rows; {strays} values of a report alone under the only projection"
+    );
+    for (fault, [silent, told]) in &faults {
+        println!("  {fault}: {silent} without a hint, {told} with one");
+    }
+    assert!(
+        wrong_view.is_empty(),
+        "{} values beside another projection: {:#?}",
+        wrong_view.len(),
+        &wrong_view[..wrong_view.len().min(5)]
+    );
+    assert!(
+        silent * 200 <= exams,
+        "{silent} of {exams} exams are wrong, and nothing says so: {faults:?}"
+    );
+    // The test is worth nothing if the rows are never split.
+    assert!(split * 8 > exams, "{split} of {exams}");
 }

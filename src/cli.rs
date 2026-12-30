@@ -249,7 +249,7 @@ fn prompt_years(
 ) -> io::Result<Option<BTreeSet<String>>> {
     say!("\n📅  {}", ui.cli_years_found());
     for (index, (year, count)) in available.iter().enumerate() {
-        say!("  [{}] {year}  ({})", index + 1, ui.studies_count(*count));
+        say!("  [{}] {year}  ({})", index + 1, ui.exams_count(*count));
     }
     let names: Vec<&str> = available.iter().map(|(y, _)| y.as_str()).collect();
     let example_one = names[names.len() - 1];

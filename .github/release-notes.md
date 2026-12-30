@@ -1,8 +1,8 @@
-## Rifare le esportazioni fatte con v0.1.0-rc.7 o precedenti
+## Rifare le esportazioni fatte con v0.1.0-rc.8 o precedenti
 
 Una versione precedente (al più tardi la rc.7) è stata provata con dati reali
-di un archivio. Da allora il calcolo di dosi, conteggi e nomi degli esami è
-cambiato: controllare qualche esame sulla console.
+di un archivio. Da allora il calcolo di dosi, conteggi, nomi e righe degli
+esami è cambiato: controllare qualche esame sulla console.
 
 ## Dose DAP: leggere prima di usare i dati
 
@@ -21,33 +21,19 @@ cambiato: controllare qualche esame sulla console.
 
 ## Novità di questa versione
 
-- **Un nome per tipo di esame**: `CHEST LAT`, `THORAX LATERAL` e `TORACE LL`
-  sono tutti `RX TORACE LL`. I nomi di file e cartelle non sono mai usati.
-- **Una volta per esposizione**: copie dello stesso file, e schermate accanto
-  alle radiografie o a un report che elenca gli scatti, non raddoppiano le
-  dosi; i valori che ha solo il report di dose sono aggiunti; le somme non sono
-  elencate.
-- **Segnalati**: un apparecchio i cui valori differiscono dai suoi report di
-  dose di un fattore come 10, e un report archiviato sotto un altro studio.
-- **Nel file** le dosi sono numeri (si possono sommare) e le date sono date (si
-  può ordinare). Il foglio *Note* nomina gli esami da controllare e conta ciò
-  che è rimasto fuori.
-- **Modalità**: `RG` e `DF` sono esami, `OP` non più. I file saltati sono
-  contati per modalità.
-- **Riga di comando**: un anno di `--year` che l'archivio non ha è nominato; se
-  non ce n'è nessuno, non viene scritto niente. Codici di uscita: 0 scritto,
-  1 non scritto, 2 argomenti errati, 3 scritto con un altro nome. `--output` non
-  sovrascrive file DICOM.
-- **Finestra**: chiusa durante un'esportazione, si chiude quando il file è
-  salvato.
-- I valori enormi che al programma non servono non vengono più caricati in
-  memoria.
+- **Una riga per ogni proiezione**: un torace in due proiezioni dà una riga
+  `RX TORACE PA` e una `RX TORACE LL`, ciascuna con i propri valori; lo stesso
+  vale per lati e parti del corpo diversi. Nei riepiloghi conta ogni riga.
+- **La proiezione** è quella che dicono i file (descrizioni, report di dose,
+  `ViewPosition`). Se non la dicono, il nome resta senza.
+- **Una sola riga** quando non si può dire quale valore sia di quale.
+- I messaggi dicono «esami» dove contano righe e «studi» dove contano visite.
 
-## Redo exports made with v0.1.0-rc.7 or earlier
+## Redo exports made with v0.1.0-rc.8 or earlier
 
 An earlier version (rc.7 at the latest) was tested with real data from one
-archive. Doses, counts and exam names have been worked out differently since:
-check a few exams on the console.
+archive. Doses, counts, exam names and rows have been worked out differently
+since: check a few exams on the console.
 
 ## DAP dose: read this before using the data
 
@@ -65,25 +51,15 @@ check a few exams on the console.
 
 ## New in this version
 
-- **One name per exam kind**: `CHEST LAT`, `THORAX LATERAL` and `TORACE LL` are
-  all `RX TORACE LL` (`XR CHEST LAT` in English). File and folder names are
-  never used.
-- **Once per exposure**: copies of a file, and screenshots beside radiographs
-  or beside a report that lists the shots, no longer double a dose; values that
-  only the dose report has are added; sums are not listed.
-- **Named for checking**: a device whose values differ from its dose reports by
-  a factor such as 10, and a report filed under another study.
-- **In the workbook** doses are numbers (they can be added up) and dates are
-  dates (they sort). The *Notes* sheet names the exams to check and counts what
-  was left out.
-- **Modalities**: `RG` and `DF` are exams, `OP` no longer is. Skipped files are
-  counted by modality.
-- **Command line**: a `--year` that the archive does not have is named; if none
-  is there, nothing is written. Exit codes: 0 written, 1 not written, 2 wrong
-  arguments, 3 written under another name. `--output` does not overwrite DICOM
-  files.
-- **Window**: closed during an export, it closes once the file is saved.
-- Huge values that the program does not need are no longer read into memory.
+- **One row for each projection**: a chest in two projections is a row
+  `RX TORACE PA` and a row `RX TORACE LL` (`XR CHEST PA` and `XR CHEST LAT` in
+  English), each with its own values; different sides and body parts likewise.
+  Each row counts in the summaries.
+- **The projection** is what the files say (descriptions, dose report,
+  `ViewPosition`). Where they say none, the name has none.
+- **One row** where it cannot be told which value is whose.
+- Messages say "exams" where they count rows and "studies" where they count
+  visits.
 
 ## Download
 

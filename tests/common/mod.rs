@@ -27,6 +27,8 @@ pub struct Image<'a> {
     /// SOP Class UID.
     pub class: &'a str,
     pub description: &'a str,
+    /// ViewPosition.
+    pub view: &'a str,
     pub age: &'a str,
     /// Image and Fluoroscopy Area Dose Product.
     pub dose: &'a str,
@@ -54,6 +56,7 @@ impl Default for Image<'_> {
             modality: "DX",
             class: IMAGE_CLASS,
             description: "CHEST PA",
+            view: "",
             age: "045Y",
             dose: "1.5",
             entrance: "",
@@ -101,6 +104,7 @@ fn image_object(image: &Image) -> InMemDicomObject {
     put(&mut object, Tag(0x0010, 0x0020), VR::LO, PATIENT_ID);
     put(&mut object, Tag(0x0010, 0x1010), VR::AS, image.age);
     put(&mut object, Tag(0x0018, 0x115E), VR::DS, image.dose);
+    put(&mut object, Tag(0x0018, 0x5101), VR::CS, image.view);
     let [manufacturer, model, station, serial] = image.device;
     put(&mut object, Tag(0x0008, 0x0070), VR::LO, manufacturer);
     put(&mut object, Tag(0x0008, 0x1010), VR::SH, station);

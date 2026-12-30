@@ -107,6 +107,20 @@ fn with_screening(
     false
 }
 
+/// How much speaks for the line being the picture's, whatever else was paired: the same irradiation above all, then
+/// the same moment and how well the values agree. `None` if nothing does, or the two name different irradiations.
+pub(crate) fn evidence(line: &ReportDose, image: &Pictured) -> Option<u32> {
+    if !line.event.is_empty() && !image.event.is_empty() {
+        return (line.event == image.event).then_some(100);
+    }
+    let near = apart(&line.started, image).is_some_and(|seconds| seconds <= 5);
+    let value = (0..3)
+        .find(|&rule| image.value > 0.0 && agrees(rule, line, image, true))
+        .map_or(0, |rule| 3 - rule as u32);
+    let weight = u32::from(near) * 10 + value;
+    (weight > 0).then_some(weight)
+}
+
 /// Seconds since midnight. `None` without seconds, and for the zeros that stand
 /// for "unknown".
 fn of_day(time: &str) -> Option<u32> {
@@ -116,7 +130,7 @@ fn of_day(time: &str) -> Option<u32> {
 }
 
 /// Seconds between a line and an image. Their clocks may differ a little.
-fn apart(started: &Option<Moment>, image: &Pictured) -> Option<u32> {
+pub(crate) fn apart(started: &Option<Moment>, image: &Pictured) -> Option<u32> {
     let (date, time) = started.as_ref()?;
     if date != image.taken.0 {
         return None;
@@ -132,6 +146,8 @@ pub struct Pairs {
     pub instead: Vec<Option<usize>>,
     /// For each image: a line of the report is its own.
     pub stated: Vec<bool>,
+    /// For each image: which line that is.
+    pub line_of: Vec<Option<usize>>,
     /// Image and report give different values for one shot, and nothing explains
     /// it, or one of each is left over. The exam has to be named.
     pub contradict: bool,
@@ -147,6 +163,7 @@ pub fn pair(images: &[Pictured], report: &[ReportDose], settled: bool) -> Pairs 
         on_image: vec![false; report.len()],
         instead: vec![None; images.len()],
         stated: vec![false; images.len()],
+        line_of: vec![None; images.len()],
         contradict: false,
     };
     // The lines as they happened: by their start if all have one, or else as the
@@ -219,6 +236,7 @@ pub fn pair(images: &[Pictured], report: &[ReportDose], settled: bool) -> Pairs 
                 continue;
             }
             (pairs.on_image[r], pairs.stated[i]) = (true, true);
+            pairs.line_of[i] = Some(r);
             let blank = images[i].value <= 0.0 && report[r].value > 0.0;
             if blank || (!same(r, i) && sums(r, i)) {
                 pairs.instead[i] = Some(r);

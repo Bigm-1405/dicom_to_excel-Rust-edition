@@ -884,7 +884,7 @@ impl App {
                         ui.horizontal_wrapped(|ui| {
                             for (year, count) in &s.years {
                                 let mut on = s.selected.contains(year);
-                                let label = format!("{year}  ({})", t.studies_count(*count));
+                                let label = format!("{year}  ({})", t.exams_count(*count));
                                 if ui.checkbox(&mut on, label).changed() {
                                     if on {
                                         s.selected.insert(year.clone());

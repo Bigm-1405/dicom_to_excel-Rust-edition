@@ -437,15 +437,16 @@ impl Name {
     }
 }
 
+/// What one tag says.
+fn read_tag(text: Option<&str>) -> Name {
+    // The standard allows 64 characters. A crafted file may hold far more.
+    Name::read(&text.unwrap_or("").chars().take(200).collect::<String>())
+}
+
 /// The name that one file gives its exam. `texts` are its description tags as `DESCRIPTION_TAGS` lists them: how the
 /// picture was processed, then the descriptions of series, study and so on, and last the body part.
 pub fn of_file(texts: &[Option<&str>]) -> Name {
-    // The standard allows 64 characters. A crafted file may hold far more.
-    let cut = |text: &str| text.chars().take(200).collect::<String>();
-    let names: Vec<Name> = texts
-        .iter()
-        .map(|text| Name::read(&cut(text.unwrap_or(""))))
-        .collect();
+    let names: Vec<Name> = texts.iter().map(|&text| read_tag(text)).collect();
     let [processing, descriptions @ .., body_part] = names.as_slice() else {
         return Name::default();
     };
@@ -490,6 +491,303 @@ pub fn of_exam(names: &[Name]) -> (Name, bool) {
         exam.views.clear();
     }
     (exam, false)
+}
+
+/// The one entry of a set, if it has just one.
+fn only(set: &BTreeSet<usize>) -> Option<usize> {
+    set.first().copied().filter(|_| set.len() == 1)
+}
+
+/// The projections and sides that descriptions state. Two that differ settle nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Stated {
+    views: BTreeSet<usize>,
+    sides: BTreeSet<usize>,
+}
+
+impl Stated {
+    /// What `name` states of the exam called `of`: nothing if it speaks of another body part. A side that stands
+    /// alone is not taken: DX is also a kind of device.
+    fn by(name: &Name, of: &Name) -> Stated {
+        if of.is_known() && name.is_known() && name.parts.is_disjoint(&of.parts) {
+            return Stated::default();
+        }
+        let has_context = name.is_known() || !name.views.is_empty();
+        Stated {
+            views: name.views.clone(),
+            sides: name.sides.iter().copied().filter(|_| has_context).collect(),
+        }
+    }
+
+    pub(crate) fn add(&mut self, other: &Stated) {
+        self.views.extend(&other.views);
+        self.sides.extend(&other.sides);
+    }
+
+    fn view(&self) -> Option<usize> {
+        only(&self.views).filter(|&n| VIEWS[n][0] != SEVERAL)
+    }
+}
+
+/// What ViewPosition states. It holds codes such as AP, PA, LL, RL or LLO.
+fn view_position(text: &str) -> Stated {
+    let code = text.trim().to_uppercase();
+    // Left and right lateral oblique.
+    let name = read_tag(Some(match code.as_str() {
+        "LLO" | "RLO" => "OBL",
+        other => other,
+    }));
+    Stated {
+        views: name.views,
+        sides: BTreeSet::new(),
+    }
+}
+
+/// What the tags of one picture say of its exam, for sorting a study into rows.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Label {
+    /// What `of_file` makes of them.
+    name: Name,
+    /// What the descriptions of the picture itself state: of its processing and its series.
+    own: Stated,
+    /// Of its ViewPosition.
+    position: Stated,
+    /// Of its ProtocolName.
+    protocol: Stated,
+    /// What pictures of the same shot without a value state.
+    twins: Stated,
+}
+
+/// The label of a picture, from its description tags and its ViewPosition.
+pub(crate) fn label(texts: &[Option<&str>; 7], position: Option<&str>) -> Label {
+    let name = of_file(texts);
+    let [processing, series, _, _, _, protocol, _] = *texts;
+    let stated = |text| Stated::by(&read_tag(text), &name);
+    let mut own = stated(processing);
+    own.add(&stated(series));
+    let protocol = stated(protocol);
+    Label {
+        position: view_position(position.unwrap_or("")),
+        own,
+        protocol,
+        name,
+        twins: Stated::default(),
+    }
+}
+
+/// What the descriptions of the whole study state: of the study, the requested and the performed procedure.
+pub(crate) fn study_wide(texts: &[Option<&str>; 7]) -> Stated {
+    let name = of_file(texts);
+    let [_, _, study, requested, performed, _, _] = *texts;
+    let mut stated = Stated::default();
+    for text in [study, requested, performed] {
+        stated.add(&Stated::by(&read_tag(text), &name));
+    }
+    stated
+}
+
+impl Label {
+    /// The label of a line of a dose report that no picture has, from its Acquisition Protocol.
+    pub(crate) fn of_line(protocol: &str) -> Label {
+        let name = read_tag(Some(protocol));
+        Label {
+            own: Stated::by(&name, &name),
+            name,
+            ..Label::default()
+        }
+    }
+
+    /// Adds what another file of the same shot says. The result is the same whichever comes first.
+    pub(crate) fn add(&mut self, other: &Label) {
+        let rank = |name: &Name| (!name.is_known(), name.is_empty(), name.clone());
+        if rank(&other.name) < rank(&self.name) {
+            self.name.clone_from(&other.name);
+        }
+        self.own.add(&other.own);
+        self.position.add(&other.position);
+        self.protocol.add(&other.protocol);
+    }
+
+    /// Adds what a picture without a value says of the same shot. What this one states itself stays.
+    pub(crate) fn fill(&mut self, twin: &Label) {
+        if !self.name.is_known() && twin.name.is_known() {
+            self.name.clone_from(&twin.name);
+        }
+        if !twin.name.is_known() || twin.name.parts == self.name.parts {
+            self.twins.add(&twin.own);
+            self.twins.add(&twin.position);
+        }
+    }
+
+    /// The projection that each field of this picture states: its own descriptions, its line of the dose report (`line`
+    /// is that one's Acquisition Protocol), its ViewPosition, its ProtocolName, and pictures without a value of the
+    /// same shot.
+    pub(crate) fn views(&self, line: &str) -> [Option<usize>; SOURCES] {
+        let line = read_tag(Some(line));
+        let line = Stated::by(
+            &line,
+            if self.name.is_known() {
+                &self.name
+            } else {
+                &line
+            },
+        );
+        [
+            self.own.view(),
+            line.view(),
+            self.position.view(),
+            self.protocol.view(),
+            self.twins.view(),
+        ]
+    }
+
+    /// The name of this one picture. Of the fields that state a projection, the first in `weight` is believed. What
+    /// only the descriptions of the whole study state is left to [`settle`].
+    pub(crate) fn name(&self, line: &str, weight: &[usize; SOURCES]) -> Name {
+        let views = self.views(line);
+        let line = read_tag(Some(line));
+        let mut name = if !self.name.is_known() && line.is_known() {
+            line.clone()
+        } else {
+            self.name.clone()
+        };
+        name.views.clear();
+        if let Some(view) = weight.iter().find_map(|&field| views[field]) {
+            name.views = BTreeSet::from([view]);
+        }
+        let line = Stated::by(&line, &name);
+        let fields = [
+            &self.own,
+            &line,
+            &self.position,
+            &self.protocol,
+            &self.twins,
+        ];
+        if name.has_sides()
+            && let Some(side) = fields.iter().find_map(|field| only(&field.sides))
+        {
+            name.sides = BTreeSet::from([side]);
+        }
+        name
+    }
+}
+
+/// The fields of a picture that can state its projection.
+pub(crate) const SOURCES: usize = 5;
+
+/// Which field to believe where they disagree: the one that tells the most pictures of the study apart. A projection
+/// that one field states alike for several pictures and no other for any is likely that of the visit, not of one
+/// picture. Where this is even, the order of [`Label::views`] stands.
+pub(crate) fn weight(views: &[[Option<usize>; SOURCES]]) -> [usize; SOURCES] {
+    let mut order = std::array::from_fn(|field| field);
+    order.sort_by_key(|&field| {
+        let stated: Vec<usize> = views.iter().filter_map(|picture| picture[field]).collect();
+        let different = stated.iter().collect::<BTreeSet<_>>().len();
+        let shared = different == 1 && stated.len() > 1;
+        std::cmp::Reverse((different, !shared))
+    });
+    order
+}
+
+/// Gives the names of one study's pictures what the study as a whole settles.
+///
+/// A name without a body part takes the study's, if it has just one. A name without a side takes the one side that
+/// the other names of its body part and the study's descriptions state. The projection that the study's descriptions
+/// state holds for every picture, unless one of them states another: then it says nothing of the rest.
+pub(crate) fn settle(names: &mut [Name], general: &Stated, study: &Name) {
+    let mut parts: Vec<BTreeSet<usize>> = names
+        .iter()
+        .filter(|name| name.is_known())
+        .map(|name| name.parts.clone())
+        .collect();
+    parts.sort();
+    parts.dedup();
+    for name in names.iter_mut().filter(|name| !name.is_known()) {
+        match parts.as_slice() {
+            [one] => name.parts.clone_from(one),
+            // No picture says more than the study's name does. What the picture states itself stays.
+            [] if name.is_empty() => {
+                let own = std::mem::replace(name, study.clone());
+                if own.has_view() {
+                    name.views = own.views;
+                }
+                if !own.sides.is_empty() {
+                    name.sides = own.sides;
+                }
+            }
+            _ => {}
+        }
+    }
+    for part in &parts {
+        let mut sides = general.sides.clone();
+        sides.extend(
+            names
+                .iter()
+                .filter(|name| name.parts == *part)
+                .filter_map(|name| only(&name.sides)),
+        );
+        if let Some(side) = only(&sides) {
+            for name in names.iter_mut() {
+                if name.parts == *part && name.sides.is_empty() && name.has_sides() {
+                    name.sides.insert(side);
+                }
+            }
+        }
+    }
+    // What the descriptions of the whole study state holds for every picture, unless one of them says otherwise.
+    if parts.len() <= 1
+        && let Some(view) = general.view()
+        && (names.iter()).all(|name| !name.has_view() || only(&name.views) == Some(view))
+    {
+        for name in names.iter_mut() {
+            name.views = BTreeSet::from([view]);
+        }
+    }
+}
+
+impl Name {
+    /// Whether it states one projection.
+    pub(crate) fn has_view(&self) -> bool {
+        only(&self.views).is_some_and(|n| VIEWS[n][0] != SEVERAL)
+    }
+
+    /// Whether the two state the same projection.
+    pub(crate) fn same_view(&self, other: &Name) -> bool {
+        self.views == other.views
+    }
+
+    pub(crate) fn drop_view(&mut self) {
+        self.views.clear();
+    }
+
+    /// What sets a row apart: the body parts, the sides and the projection; of an exam that no table knows, its words.
+    pub(crate) fn row_key(&self) -> Name {
+        let mut key = self.clone();
+        if key.is_known() {
+            key.others.clear();
+        }
+        if !key.has_view() {
+            key.views.clear();
+        }
+        key
+    }
+
+    /// Whether this says nothing that `other` does not: the same body parts, and no other side or projection.
+    pub(crate) fn says_no_more(&self, other: &Name) -> bool {
+        self.may_be_of(other) && (!self.has_view() || self.views == other.views)
+    }
+
+    /// Whether two names can be of one shot: the same body parts, and no two sides or projections that differ.
+    pub(crate) fn may_be_one_shot(&self, other: &Name) -> bool {
+        self.parts == other.parts
+            && (self.sides.is_empty() || other.sides.is_empty() || self.sides == other.sides)
+            && (!self.has_view() || !other.has_view() || self.views == other.views)
+    }
+
+    /// Whether this may be a shot of `other`: the same body parts, and the same side if this one states a side.
+    pub(crate) fn may_be_of(&self, other: &Name) -> bool {
+        self.parts == other.parts && (self.sides.is_empty() || self.sides == other.sides)
+    }
 }
 
 #[cfg(test)]

@@ -135,6 +135,9 @@ pub struct ReportDose {
     pub started: Option<Moment>,
     /// Irradiation Event UID, empty if the report names none.
     pub event: String,
+    /// Its Acquisition Protocol, which names this one exposure; empty if the
+    /// report names none.
+    pub protocol: String,
 }
 
 impl ReportDose {
@@ -238,6 +241,9 @@ pub fn add_report(all: &mut Vec<ReportDose>, doses: Vec<ReportDose>) -> bool {
         if kept.event.is_empty() {
             kept.event = dose.event;
         }
+        if kept.protocol.is_empty() {
+            kept.protocol = dose.protocol;
+        }
         if dose.digits > kept.digits {
             (kept.value, kept.digits, kept.step) = (dose.value, dose.digits, dose.step);
         }
@@ -334,6 +340,7 @@ fn dose(number: &str, unit: &str) -> Option<ReportDose> {
         step,
         started: None,
         event: String::new(),
+        protocol: String::new(),
     })
 }
 
@@ -514,6 +521,8 @@ struct Item {
     started: Option<Moment>,
     /// The Irradiation Event UID of one of its children.
     event: String,
+    /// The Acquisition Protocol of one of its children.
+    protocol: String,
     /// Figures stated here or below, each with whether it is a total.
     found: Vec<(bool, ReportDose)>,
     /// An exposure's value here or below is not understood.
@@ -630,10 +639,11 @@ impl Collector {
             if item.uid.len() <= MAX_EVENT {
                 parent.event = std::mem::take(&mut item.uid);
             }
-        } else if (item.code == CODE_PROTOCOL || meaning == "acquisition protocol")
-            && self.report.protocol.is_empty()
-        {
-            self.report.protocol = cut(&item.text, MAX_TEXT).to_string();
+        } else if item.code == CODE_PROTOCOL || meaning == "acquisition protocol" {
+            parent.protocol = cut(&item.text, MAX_TEXT).to_string();
+            if self.report.protocol.is_empty() {
+                self.report.protocol.clone_from(&parent.protocol);
+            }
         }
         // The container of accumulated data holds nothing but sums, whatever
         // they are called; one that cannot be read loses no exposure.
@@ -653,6 +663,13 @@ impl Collector {
             for (_, dose) in &mut item.found {
                 if dose.event.is_empty() {
                     dose.event.clone_from(&item.event);
+                }
+            }
+        }
+        if !item.protocol.is_empty() {
+            for (_, dose) in &mut item.found {
+                if dose.protocol.is_empty() {
+                    dose.protocol.clone_from(&item.protocol);
                 }
             }
         }
@@ -772,6 +789,7 @@ mod tests {
             step: value / 100.0,
             started: started.map(|time| ("20240101".to_string(), time.to_string())),
             event: String::new(),
+            protocol: String::new(),
         }
     }
 
