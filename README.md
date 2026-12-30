@@ -1,10 +1,9 @@
 # DICOM to Excel — Rust edition
 
 Reads the DICOM headers in an OsiriX MD study folder and writes a formatted
-Excel archive of X-ray exams: one row per study, plus a summary by month or
-by day. One
-program with a graphical interface and a command line, for Windows, Linux and
-macOS. A rewrite of [`dicom_to_excel`](https://github.com/Bigm-1405/dicom_to_excel)
+Excel archive of X-ray exams: one row for each exam and projection, plus a
+summary by month or by day. One program with a graphical interface and a
+command line, for Windows, Linux and macOS. A rewrite of [`dicom_to_excel`](https://github.com/Bigm-1405/dicom_to_excel)
 by Bigm.
 
 *Legge i metadati DICOM di una cartella OsiriX MD e produce un archivio Excel
@@ -107,8 +106,8 @@ dicom_to_excel [OPTIONS] [FOLDER]
                                 unit of the dose in the files (default auto)
       --dap-values <N|all>      DAP values per exam, from the first (default all)
       --group-by <day|month>    count exams by month (default) or by day
-      --from <DATE>             only studies from this date on (inclusive)
-      --to <DATE>               only studies up to this date (inclusive)
+      --from <DATE>             only exams from this date on (inclusive)
+      --to <DATE>               only exams up to this date (inclusive)
       --gui                     open the graphical interface
       --licenses                print the licences and exit
 ```
@@ -165,23 +164,24 @@ Italian result, so switching language never changes which studies are counted.
 
 ## What is exported
 
-- One row per exam, for the modalities DX, CR, RF, XA, MG, DR, PX, IO, RG, DF
-  and images with no modality, and one for each exam that only a dose report
-  knows of. Other files, photographs of the eye (OP) among them, are no exams:
-  the program says how many it skipped, by modality.
-- An exam is one `StudyInstanceUID`. Files without one are grouped by series,
-  or else by folder, date and manufacturer, and the notes sheet counts them.
-- Left out, and counted on the notes sheet: exams without a date, and dose
+- Rows are made for the modalities DX, CR, RF, XA, MG, DR, PX, IO, RG, DF and
+  images with no modality, and for exams that only a dose report knows of. Other
+  files, photographs of the eye (OP) among them, are no exams: the program says
+  how many it skipped, by modality.
+- A study has [one row for each exam and projection](#exam-type-and-rows).
+  Files without a `StudyInstanceUID` are grouped by series, or else by folder,
+  date and manufacturer, and the notes sheet counts them.
+- Left out, and counted on the notes sheet: studies without a date, and dose
   reports of studies with CT, MR, ultrasound or nuclear medicine images and no
   radiograph.
 - Columns: exam date, exam type, age group (`0 - 1`, `1 - 16`, `16 - 60`,
   `> 60`), then the dose-area product in Gy·m², one column for each value of
-  the exam (`Gy·m² 1`, `Gy·m² 2`, …). Doses are numbers and dates are dates, so
+  the row (`Gy·m² 1`, `Gy·m² 2`, …). Doses are numbers and dates are dates, so
   a column can be added up and the sheet sorted; what cannot be one stays
   text.
 - The age group comes from the age that the files state (days and weeks count),
   or else from the date of birth, if the files that give one agree and it makes
-  the age 120 at most. If the files of an exam disagree on the date or the age
+  the age 120 at most. If the files of a study disagree on the date or the age
   group, what most radiographs say is used, and the notes sheet names the exam.
 - A second sheet counts exams per type and month, and under that [the images
   taken](#the-image-count).
@@ -189,29 +189,50 @@ Italian result, so switching language never changes which studies are counted.
   sheet follows it: one row per day, one column per exam type. The other sheets
   are the same either way.
 - A last sheet, *Note* / *Notes*, says how the dose was read and what to check.
-- **From / To** limit the whole workbook. A study whose date cannot be read is
+- **From / To** limit the whole workbook. An exam whose date cannot be read is
   then left out, and the program says how many.
-- A workbook that holds only some of the studies, because of the years, exam
+- A workbook that holds only some of the exams, because of the years, exam
   types or dates chosen, says so in a highlighted first line of the notes sheet.
-- **Exam type**: `RX` (`XR` in English) with body part, side and projection,
+
+### Exam type and rows
+
+A **study** is one `StudyInstanceUID`, as a rule one visit. It has **one row
+for each name** that its pictures give: each body part, side and projection. A
+chest in two projections is a row `RX TORACE PA` and a row `RX TORACE LL`, each
+with its own values, and counts once under each in the summaries.
+
+- **The name** is `RX` (`XR` in English) with body part, side and projection,
   such as `RX MANO SX AP`. The words that devices use for one thing count as
   one: `CHEST LAT`, `THORAX LATERAL` and `TORACE LL` are all `RX TORACE LL`.
-  - It is read from these tags: `AcquisitionDeviceProcessingDescription`,
-    `SeriesDescription`, `StudyDescription`, `RequestedProcedureDescription`,
-    `PerformedProcedureStepDescription`, `ProtocolName`. The first that names a
-    known body part counts. If none does, the first that says anything counts:
-    the descriptions, then `BodyPartExamined`, the processing description last.
-  - The projection is part of the name only if all pictures of the exam share
-    it: a chest with PA and LL is `RX TORACE`.
-  - `KNEE RIGHT/KNEE LEFT` is one exam of both sides, `RX GINOCCHIO DX/SX`.
-    Several body parts are joined with `+`. An exam whose pictures show
-    different body parts is named after the earliest one, without its
-    projection, and the notes sheet says so.
-  - Radiographs decide the name; without one that has a name, the other
-    pictures, then the dose reports.
-  - Words that the program does not know stay in the name as they are.
-  - An exam without a description is `RX (senza descrizione)` (`XR (no
-    description)`). The names of folders and files are never used.
+- **It is read from** `AcquisitionDeviceProcessingDescription`,
+  `SeriesDescription`, `StudyDescription`, `RequestedProcedureDescription`,
+  `PerformedProcedureStepDescription` and `ProtocolName`. The first that names a
+  known body part counts. If none does, the first that says anything counts:
+  the descriptions, then `BodyPartExamined`, the processing description last.
+- **The projection** of a picture comes from its own processing or series
+  description, from the `Acquisition Protocol` of its line in the dose report,
+  from `ViewPosition`, from `ProtocolName`, or from a picture of the same shot
+  that has no dose. Where these disagree, the one that tells the pictures of the
+  study apart counts. A projection that only the descriptions of the whole study
+  state holds for all its pictures, unless one of them states another. It is
+  never taken over from a neighbouring picture.
+- **A value that only the dose report has** goes on the row that its line names.
+  One that names no projection goes on the study's only row of that body part,
+  if there is just one, and otherwise on a row without a projection.
+- **A study stays on one row** where the files do not tell which value is whose:
+  the only value is a total on a screenshot; the lines of the dose report cannot
+  be matched to the pictures with certainty; a report line and a picture without
+  a value may be one shot or two; or nothing names a body part that the program
+  knows. That row lists all the values, without a projection if the pictures
+  state more than one. If they show different body parts, it is named after the
+  earliest one, and the notes sheet says so.
+- A description such as `KNEE RIGHT/KNEE LEFT` is one exam of both sides,
+  `RX GINOCCHIO DX/SX`; pictures that name their own side have their own rows.
+  Several body parts are joined with `+`.
+- Radiographs decide the name; without one that has a name, the other pictures,
+  then the dose reports. Words that the program does not know stay in the name
+  as they are. An exam without a description is `RX (senza descrizione)` (`XR
+  (no description)`). The names of folders and files are never used.
 
 ### The image count
 
@@ -260,8 +281,8 @@ console: its count may be wrong too.
   and the notes sheet says so. In two cases the report's value of the shot is
   listed instead: the image states zero, or its value includes the fluoroscopy
   before the shot.
-- **An exam with no saved image at all** gets a row from its report, named from
-  `Acquisition Protocol` or the report's descriptions.
+- **An exam with no saved image at all** gets its rows from its report, named
+  from `Acquisition Protocol` or the report's descriptions.
 - **A value kept in a list inside an image file** (such as the Exposure Dose
   Sequence) is used only when the usual field is empty or zero and the listed
   values agree. Values listed for source or referenced images are not used. The
@@ -317,8 +338,12 @@ is not remembered. The workbook is always in Gy·m².
 
 ### Verify these before you trust the numbers
 
-The application flags the affected studies where it can.
+The application flags the affected exams where it can.
 
+- **The projection a value is under** is what the files say. If a device
+  writes `TORACE PA` on both pictures of a chest and nothing says otherwise, the
+  lateral is listed as PA; if it writes no projection, the name has none. Check
+  an exam taken in two projections, from each device, against the console.
 - **Exams whose report matches none of their images** are counted by the
   program and named on the notes sheet (date and exam type).
 - **Exams whose pictures and dose report do not agree** are named there too:
@@ -438,6 +463,7 @@ src/
   dicom_read.rs, scan.rs        header reader and folder walk
   dose_report.rs                the device's dose reports (DICOM SR)
   names.rs, matching.rs         exam names; report lines and images
+  rows.rs                       one row for each name a study gives
   domain.rs, summary.rs         dose, age, dates, summaries
   excel.rs                      workbook and locked-file fallback
   i18n.rs                       every string, in both languages
@@ -448,7 +474,8 @@ src/
   gui/theme.rs, about.rs, worker.rs
 tests/
   cli.rs, gui.rs, reports.rs, units.rs, finding.rs, images.rs,
-  robustness.rs, audit_findings.rs, common/mod.rs, audit_support/mod.rs
+  robustness.rs, audit_findings.rs, views.rs, common/mod.rs,
+  audit_support/mod.rs
   simulation.rs                 random exams with a known truth
 tools/
   smoke_test.py                 checks a packaged download

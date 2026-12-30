@@ -57,6 +57,9 @@ scans them and compares every row with what really happened. It fails if more
 than one exam in two hundred is wrong and neither the notes sheet nor a
 highlight says so, or if renaming the files and folders changes anything.
 
+A second run gives each exam two projections, written in the ways rooms write
+them, and fails if a value stands beside the other projection.
+
 `cargo test` runs 400 archives. For a longer run:
 
 ```bash
@@ -80,6 +83,8 @@ with a **copy** of real data.
 - [ ] The exam totals of one month agree with the department's own records,
       such as the RIS.
 - [ ] With the right unit chosen, a few doses match the device console.
+- [ ] For an exam in two projections from each device, each row's projection
+      and value match the console.
 - [ ] The image counts of a few exams match the console. Choose exams from each
       device, a stitched one (long-leg or full-spine), a fluoroscopy one and one
       that has only a dose report.
