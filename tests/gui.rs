@@ -108,8 +108,8 @@ fn a_filtered_export_from_the_window_says_so() {
     assert!(!first_note(&target).contains("FILTERED"));
 
     let filtered =
-        |kept| format!("FILTERED EXPORT: this file holds only {kept} of the 3 studies found.");
-    click(&mut window, "2023  (1 study)");
+        |kept| format!("FILTERED EXPORT: this file holds only {kept} of the 3 exams found.");
+    click(&mut window, "2023  (1 exam)");
     click(&mut window, "Export Excel");
     click(&mut window, "Overwrite");
     assert_eq!(first_note(&target), format!("{} Years: 2024.", filtered(2)));
@@ -278,7 +278,7 @@ fn the_dap_value_field_limits_what_is_exported() {
     click(&mut window, "All values");
     assert_eq!(window.state().dap_values(), DapValues::First(1));
     assert!(!field(&window));
-    assert!(shows(&window, "Studies with more than one DAP value: 1."));
+    assert!(shows(&window, "Exams with more than one DAP value: 1."));
     export(&mut window);
     assert_eq!(doses(&target), [gy(1)]);
     assert!(first_note(&target).contains("only the first DAP value"));
@@ -292,13 +292,13 @@ fn the_dap_value_field_limits_what_is_exported() {
     window.key_press(Key::Enter);
     settle(&mut window);
     assert_eq!(window.state().dap_values(), DapValues::First(2));
-    assert!(shows(&window, "Studies with more than 2 DAP values: 1."));
+    assert!(shows(&window, "Exams with more than 2 DAP values: 1."));
     export(&mut window);
     assert_eq!(doses(&target), [gy(1), gy(2)]);
 
     click(&mut window, "All values");
     assert_eq!(window.state().dap_values(), DapValues::All);
-    assert!(!shows(&window, "Studies with more than"));
+    assert!(!shows(&window, "Exams with more than"));
     export(&mut window);
     assert_eq!(doses(&target), [gy(1), gy(2), gy(3)]);
     assert!(!first_note(&target).contains("DOSES LEFT OUT"));
@@ -319,7 +319,7 @@ fn the_day_month_toggle_changes_the_summary_and_the_export() {
         assert!(shows(&window, day), "{day}");
     }
     // The year filter applies to days too.
-    click(&mut window, "2023  (1 study)");
+    click(&mut window, "2023  (1 exam)");
     assert!(!shows(&window, "15/01/2023"));
     assert!(shows(&window, "10/02/2024"));
     click(&mut window, "Export Excel");
@@ -394,8 +394,8 @@ fn year_checkboxes_decide_what_is_exported() {
         [("2023".to_string(), 1), ("2024".to_string(), 2)]
     );
 
-    click(&mut window, "2024  (2 studies)");
-    assert!(shows(&window, "1 of 3 studies selected"));
+    click(&mut window, "2024  (2 exams)");
+    assert!(shows(&window, "1 of 3 exams selected"));
     click(&mut window, "Export Excel");
     assert_eq!(sheet_rows(&target).1, 1);
 
@@ -831,20 +831,20 @@ fn pick(window: &mut Window, list: &str, entry: &str) {
 #[test]
 fn from_and_to_limit_what_is_exported_by_month_or_day() {
     let (_dir, mut window, target) = scanned(Lang::En, Lang::En);
-    assert!(shows(&window, "3 of 3 studies selected"));
+    assert!(shows(&window, "3 of 3 exams selected"));
 
     // Months while the summary is by month.
     pick(&mut window, "From:", "02/2024");
-    assert!(shows(&window, "2 of 3 studies selected"));
+    assert!(shows(&window, "2 of 3 exams selected"));
     assert!(!shows(&window, "01/2023"), "the summary follows");
     click(&mut window, "Export Excel");
     assert_eq!(sheet_rows(&target).1, 2);
 
     // Switching to days keeps the selection, and offers days.
     click(&mut window, "Day");
-    assert!(shows(&window, "2 of 3 studies selected"));
+    assert!(shows(&window, "2 of 3 exams selected"));
     pick(&mut window, "To:", "10/02/2024");
-    assert!(shows(&window, "1 of 3 studies selected"));
+    assert!(shows(&window, "1 of 3 exams selected"));
     assert!(shows(&window, "10/02/2024"));
     assert!(!shows(&window, "05/03/2024"));
     click(&mut window, "Export Excel");
@@ -853,28 +853,28 @@ fn from_and_to_limit_what_is_exported_by_month_or_day() {
 
     // Back to months: a day bound stays a day bound.
     click(&mut window, "Month");
-    assert!(shows(&window, "1 of 3 studies selected"));
+    assert!(shows(&window, "1 of 3 exams selected"));
 
     // A start after the end is said, and nothing can be exported.
     pick(&mut window, "From:", "03/2024");
     assert!(shows(&window, "The start date is after the end date."));
-    assert!(shows(&window, "0 of 3 studies selected"));
-    assert!(shows(&window, "No studies in the chosen dates"));
+    assert!(shows(&window, "0 of 3 exams selected"));
+    assert!(shows(&window, "No exams in the chosen dates"));
     let export = window.get_by_label("Export Excel");
     assert!(export.accesskit_node().is_disabled());
 
     pick(&mut window, "From:", "Any");
     assert!(!shows(&window, "The start date is after the end date."));
-    assert!(shows(&window, "2 of 3 studies selected"));
+    assert!(shows(&window, "2 of 3 exams selected"));
 
     // Years and dates both apply.
-    click(&mut window, "2023  (1 study)");
-    assert!(shows(&window, "1 of 3 studies selected"));
+    click(&mut window, "2023  (1 exam)");
+    assert!(shows(&window, "1 of 3 exams selected"));
 
     // A new scan starts from everything again.
     click(&mut window, "Scan");
     settle(&mut window);
-    assert!(shows(&window, "3 of 3 studies selected"));
+    assert!(shows(&window, "3 of 3 exams selected"));
 }
 
 #[test]
@@ -897,15 +897,15 @@ fn undated_studies_left_out_by_a_range_are_reported() {
         folder: Some(dir.path().to_path_buf()),
         ..GuiOverrides::default()
     });
-    let warning = "⚠  Studies without a usable date, left out by the date range: 1";
-    assert!(shows(&window, "2 of 2 studies selected"));
+    let warning = "⚠  Exams without a usable date, left out by the date range: 1";
+    assert!(shows(&window, "2 of 2 exams selected"));
     assert!(!shows(&window, warning));
     pick(&mut window, "From:", "01/2024");
     assert!(shows(&window, warning));
-    assert!(shows(&window, "1 of 2 studies selected"));
+    assert!(shows(&window, "1 of 2 exams selected"));
     pick(&mut window, "From:", "Any");
     assert!(!shows(&window, warning));
-    assert!(shows(&window, "2 of 2 studies selected"));
+    assert!(shows(&window, "2 of 2 exams selected"));
 }
 
 /// Years of days make a long list; only what is in view is built.
@@ -940,7 +940,7 @@ fn a_long_list_of_days_builds_only_the_rows_in_view() {
         .get_by_role_and_label(Role::Button, "01/01/2024")
         .click();
     window.run();
-    assert!(shows(&window, "240 of 240 studies selected"));
+    assert!(shows(&window, "240 of 240 exams selected"));
 }
 
 /// Replace what is in the search box of the exam list: the one text field with

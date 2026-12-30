@@ -12,5 +12,6 @@ pub mod licenses;
 pub mod matching;
 pub mod names;
 pub mod platform;
+mod rows;
 pub mod scan;
 pub mod summary;

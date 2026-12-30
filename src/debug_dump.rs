@@ -12,7 +12,7 @@ use crate::domain::{self, DapChoice, DapUnit, printable};
 use crate::i18n::UiLang;
 use crate::scan::{Cancelled, walk_files};
 
-const SHOWN_TAGS: [(Tag, &str); 18] = [
+const SHOWN_TAGS: [(Tag, &str); 19] = [
     (tags::SOP_CLASS_UID, "SOPClassUID"),
     (tags::MODALITY, "Modality"),
     (tags::STUDY_DATE, "StudyDate"),
@@ -32,6 +32,7 @@ const SHOWN_TAGS: [(Tag, &str); 18] = [
         "AcquisitionDeviceProcessingDescription",
     ),
     (tags::BODY_PART_EXAMINED, "BodyPartExamined"),
+    (tags::VIEW_POSITION, "ViewPosition"),
     (tags::PATIENT_AGE, "PatientAge"),
     (
         tags::IMAGE_AND_FLUOROSCOPY_AREA_DOSE_PRODUCT,

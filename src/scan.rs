@@ -18,7 +18,8 @@ use crate::domain::{
 use crate::dose_report::{self, DoseReport, ReportDose, read_dose_report};
 use crate::i18n::UiLang;
 use crate::matching::{self, Pictured, Source};
-use crate::names::{self, Name};
+use crate::names::{self, Label, Name, Stated};
+use crate::rows::{self, Member, Picture, Rows, Sorted};
 
 /// Exam description tags, highest priority first.
 const DESCRIPTION_TAGS: [dicom_core::Tag; 7] = [
@@ -37,7 +38,8 @@ const MAX_EXAMPLES: usize = 5;
 const MAX_MODALITIES: usize = 20;
 const MAX_MODALITY_NAME: usize = 16;
 
-/// One exam: one row of the archive sheet.
+/// One exam: one row of the archive sheet. A study with several exams, such as
+/// two projections, makes a row for each.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StudyRecord {
     /// Raw `StudyDate`, used for ordering and for the year and month.
@@ -46,7 +48,7 @@ pub struct StudyRecord {
     /// What the exam is called, in Italian; see [`crate::names`].
     pub exam_type: String,
     pub age: Option<AgeGroup>,
-    /// The study's dose-area products with the images' values (0018,115E) read
+    /// The exam's dose-area products with the images' values (0018,115E) read
     /// as dGy·cm²: every image's, first taken first, and those that only the
     /// device's dose report has. An entrance dose is a different quantity and
     /// is never put here.
@@ -227,6 +229,8 @@ impl FromReports {
     }
 }
 
+/// What a scan saw. `studies_found` and `studies_without_date` count studies; the other counts of studies here count
+/// rows of the sheet, of which a study has one for each exam that it names.
 #[derive(Debug, Clone, Default)]
 pub struct ScanReport {
     pub files_scanned: u64,
@@ -721,6 +725,8 @@ struct Study {
     said: Vec<Said>,
     /// What its files call it, each name with the first file that gives it.
     names: BTreeMap<Name, (Origin, Taken)>,
+    /// What the descriptions of the whole study state.
+    general: Stated,
     doses: Vec<Dose>,
     /// Pictures that state no value of their own.
     undosed: Vec<Undosed>,
@@ -806,6 +812,11 @@ struct Dose {
     copy: bool,
     /// The device that wrote it.
     device: Device,
+    /// What its tags call it.
+    label: Label,
+    /// It, or a copy of it, holds an entrance dose, or a value that is not a number.
+    entrance: bool,
+    unreadable: bool,
 }
 
 /// A saved picture with no dose value of its own: it was taken all the same.
@@ -818,6 +829,12 @@ struct Undosed {
     instance: String,
     /// Not a radiograph, as for [`Dose`].
     copy: bool,
+    /// When it was taken: date, time and instance number.
+    taken: (String, String, u64),
+    /// As for [`Dose`].
+    label: Label,
+    entrance: bool,
+    unreadable: bool,
 }
 
 /// The exposures already listed, by what tells one from another. Two images are
@@ -908,6 +925,20 @@ fn exposures(mut doses: Vec<Dose>) -> Vec<Dose> {
         if rank(&doses[place]) < rank(&doses[best[of]]) {
             best[of] = place;
         }
+    }
+    let copies: Vec<(usize, Label, bool, bool)> = of
+        .iter()
+        .enumerate()
+        .filter(|&(place, &of)| place != of)
+        .map(|(place, &of)| {
+            let dose = &doses[place];
+            (of, dose.label.clone(), dose.entrance, dose.unreadable)
+        })
+        .collect();
+    for (of, label, entrance, unreadable) in copies {
+        doses[of].label.add(&label);
+        doses[of].entrance |= entrance;
+        doses[of].unreadable |= unreadable;
     }
     for (place, &from) in best.iter().enumerate() {
         if from != place {
@@ -1028,37 +1059,109 @@ impl<'a> Seen<'a> {
     }
 }
 
-/// How many shots are known only from pictures without a dose value: those that
-/// are not of the same irradiation, moment or file as one another or as a
-/// picture that has a value. A screenshot counts only if there is nothing else.
-fn silent_shots(doses: &[Dose], others: &[Undosed]) -> usize {
+/// A radiograph without a value that is of the same shot as a listed one may say what that one does not: its
+/// projection, for one. `counted` are the places of the shots known only from such pictures.
+fn share_labels(images: &mut [Dose], others: &mut [Undosed], counted: &[usize]) {
+    // By identifier: the one listed shot that bears it, the images first, then the counted pictures.
+    fn one_of<'a>(ids: impl Iterator<Item = &'a str>) -> HashMap<&'a str, Option<usize>> {
+        let mut found = HashMap::new();
+        for (shot, id) in ids.enumerate().filter(|(_, id)| !id.is_empty()) {
+            found
+                .entry(id)
+                .and_modify(|one| *one = None)
+                .or_insert(Some(shot));
+        }
+        found
+    }
+    let shared: Vec<(usize, Label, bool, bool)> = {
+        let listed = |image: fn(&Dose) -> &str, picture: fn(&Undosed) -> &str| {
+            let pictures = counted.iter().map(|&place| picture(&others[place]));
+            one_of(images.iter().map(image).chain(pictures))
+        };
+        let files = listed(|dose| &dose.instance, |picture| &picture.instance);
+        let events = listed(|dose| &dose.event, |picture| &picture.event);
+        let moments = listed(|dose| &dose.acquired, |picture| &picture.acquired);
+        let found = |map: &HashMap<&str, Option<usize>>, id: &str| map.get(id).copied().flatten();
+        let named = |shot: usize| match shot.checked_sub(images.len()) {
+            None => !images[shot].event.is_empty(),
+            Some(picture) => !others[counted[picture]].event.is_empty(),
+        };
+        let listed_already: HashSet<usize> = counted.iter().copied().collect();
+        (others.iter().enumerate())
+            .filter(|(place, picture)| !picture.copy && !listed_already.contains(place))
+            .filter_map(|(_, picture)| {
+                // As `Seen` tells that two files are of one shot.
+                let of = found(&files, &picture.instance)
+                    .or_else(|| found(&events, &picture.event))
+                    .or_else(|| {
+                        found(&moments, &picture.acquired)
+                            .filter(|&of| picture.event.is_empty() || !named(of))
+                    })?;
+                Some((
+                    of,
+                    picture.label.clone(),
+                    picture.entrance,
+                    picture.unreadable,
+                ))
+            })
+            .collect()
+    };
+    for (of, label, entrance, unreadable) in shared {
+        let (to_label, to_entrance, to_unreadable) = match of.checked_sub(images.len()) {
+            None => {
+                let dose = &mut images[of];
+                (&mut dose.label, &mut dose.entrance, &mut dose.unreadable)
+            }
+            Some(picture) => {
+                let picture = &mut others[counted[picture]];
+                (
+                    &mut picture.label,
+                    &mut picture.entrance,
+                    &mut picture.unreadable,
+                )
+            }
+        };
+        to_label.fill(&label);
+        *to_entrance |= entrance;
+        *to_unreadable |= unreadable;
+    }
+}
+
+/// The shots that are known only from pictures without a dose value, each by one
+/// of them: those that are not of the same irradiation, moment or file as one
+/// another or as a picture that has a value. A screenshot counts only if there
+/// is nothing else.
+fn silent_shots(doses: &[Dose], others: &[Undosed]) -> Vec<usize> {
     let radiographs = has_radiographs(doses, others);
     let mut seen = Seen::default();
     for dose in doses.iter().filter(|dose| !(dose.copy && radiographs)) {
         seen.add(&dose.event, &dose.acquired, &dose.instance);
     }
-    let mut pictures: Vec<&Undosed> = others
+    let mut pictures: Vec<(usize, &Undosed)> = others
         .iter()
-        .filter(|picture| !(picture.copy && radiographs))
+        .enumerate()
+        .filter(|(_, picture)| !(picture.copy && radiographs))
         .collect();
     // Those with an irradiation id first, so that a twin without one finds them
     // in whatever order the files were read; the rest by their identifiers.
-    pictures.sort_by_key(|picture| {
+    pictures.sort_by_key(|(_, picture)| {
         let id = (&picture.acquired, &picture.instance);
         (picture.event.is_empty(), &picture.event, id)
     });
-    let mut count = 0;
-    for picture in pictures {
+    let mut shots = Vec::new();
+    for (place, picture) in pictures {
         let Undosed {
             event,
             acquired,
             instance,
             ..
         } = picture;
-        count += usize::from(!seen.knows(event, acquired, instance));
+        if !seen.knows(event, acquired, instance) {
+            shots.push(place);
+        }
         seen.add(event, acquired, instance);
     }
-    count
+    shots
 }
 
 /// How many images were taken: every shot a picture was saved of, with a value
@@ -1095,7 +1198,7 @@ fn list(
     reported: &[ReportDose],
     units: &[DapUnit],
     doubtful: &[bool],
-) -> Vec<Dap> {
+) -> Vec<(Member, Dap)> {
     // A report names its unit, so nothing about it is doubtful.
     let of_report = |r: usize, from_report| Dap {
         cell: domain::format_gym2(reported[r].value),
@@ -1108,18 +1211,21 @@ fn list(
     matching::listing(&pictures, reported, true)
         .into_iter()
         .map(|source| match source {
-            Source::Image(i) => Dap {
-                cell: domain::format_dose(&images[i].raw, units[i]),
-                value: domain::parse_dose(&images[i].raw)
-                    .map(|value| units[i].in_gym2(value))
-                    .filter(|value| value.is_finite()),
-                suspicious: domain::dose_is_suspicious(&images[i].raw, units[i]),
-                doubtful: doubtful[i],
-                from_report: false,
-            },
-            // The report's value of a shot that has an image: it is the image's.
-            Source::Instead(r) => of_report(r, false),
-            Source::Report(r) => of_report(r, true),
+            Source::Image(i) => {
+                let dap = Dap {
+                    cell: domain::format_dose(&images[i].raw, units[i]),
+                    value: domain::parse_dose(&images[i].raw)
+                        .map(|value| units[i].in_gym2(value))
+                        .filter(|value| value.is_finite()),
+                    suspicious: domain::dose_is_suspicious(&images[i].raw, units[i]),
+                    doubtful: doubtful[i],
+                    from_report: false,
+                };
+                (Member::Image(i), dap)
+            }
+            // The report's value of a shot that has an image.
+            Source::Instead(r) => (Member::Line(r), of_report(r, false)),
+            Source::Report(r) => (Member::Line(r), of_report(r, true)),
         })
         .collect()
 }
@@ -1200,9 +1306,6 @@ pub fn scan(
         let (age, other_ages) = exam_age(&study.said);
         let age = age.or_else(|| age_from_birth(&study.said, &date));
         let (name, mixed_names) = study.name();
-        if name.is_empty() {
-            report.studies_without_type += 1;
-        }
         mark_composites(&mut study.doses, &mut study.undosed);
         let radiographs = has_radiographs(&study.doses, &study.undosed);
         // A screenshot's or composite's dose is that of the exam or of several
@@ -1235,17 +1338,13 @@ pub fn scan(
             study.unread_report = true;
             report.note_unread(study.report_file.as_deref());
         }
-        let pictured = images
-            .iter()
-            .filter(|dose| !(dose.copy && radiographs))
-            .count();
         let proven = judge_devices(&images, &study.reported);
         // What was left aside still shows which unit its device writes.
         let shown = judge_devices(&set_aside, &study.reported);
         judged.push(Judged {
             study,
             images,
-            pictured,
+            radiographs,
             silent,
             proven,
             set_aside: set_aside.into_iter().zip(shown).collect(),
@@ -1269,140 +1368,7 @@ pub fn scan(
     let mut records = Vec::with_capacity(judged.len());
     for (judged, decided) in judged.into_iter().zip(units) {
         check(cancel)?;
-        let Judged {
-            study,
-            images,
-            pictured,
-            silent,
-            proven,
-            set_aside: _,
-            says_more,
-            date,
-            age,
-            contradictory,
-            name,
-            mixed_names,
-        } = judged;
-        let Decided {
-            units,
-            doubtful,
-            unit: auto_unit,
-            basis: auto_basis,
-            size_guessed,
-            device_agrees,
-            factors,
-        } = decided;
-        let in_auto = for_matching(images.iter().zip(units.iter().copied()));
-        let uniform = |unit| for_matching(images.iter().map(move |dose| (dose, unit)));
-        let disagrees = none_agrees(&in_auto, &study.reported);
-        // A screenshot's value counts only if no radiograph has one and the
-        // report does not list the shots.
-        let unreadable_dose = study.unreadable_dose
-            || study.unreadable_copy_dose
-                && !images.iter().any(|dose| !dose.copy && dose.value > 0.0)
-                && !study.reported.iter().any(|line| line.value > 0.0);
-        let no_dose = !unreadable_dose
-            && images.iter().all(|dose| dose.value <= 0.0)
-            && study.reported.iter().all(|dose| dose.value <= 0.0);
-        let nested_dose = images.iter().any(|dose| dose.nested);
-        let shots = shots(&images, &study.reported);
-        let pictured_events = images
-            .iter()
-            .filter(|dose| !dose.copy)
-            .map(|dose| &dose.event)
-            .chain(study.undosed.iter().filter(|p| !p.copy).map(|p| &p.event))
-            .filter(|event| !event.is_empty())
-            .cloned()
-            .collect();
-        let reported_events = study
-            .reported
-            .iter()
-            .map(|line| &line.event)
-            .filter(|event| !event.is_empty())
-            .cloned()
-            .collect();
-        report.no_dose_studies += usize::from(no_dose);
-        report.nested_dose_studies += usize::from(nested_dose);
-        report.unreadable_dose_studies += usize::from(unreadable_dose);
-        report.contradictory_studies += usize::from(contradictory);
-        let unit_uncertain = doubtful.contains(&true);
-        report.unit_uncertain_studies += usize::from(unit_uncertain);
-        report.size_guessed_studies += usize::from(size_guessed);
-        // A unit that the user forces is certain: it is their choice.
-        let forced = |unit| {
-            let units = vec![unit; images.len()];
-            list(&images, &study.reported, &units, &vec![false; images.len()])
-        };
-        let daps_dgycm2 = forced(DapUnit::DGyCm2);
-        let daps_gym2 = forced(DapUnit::GyM2);
-        // Such a value is highlighted like one in a doubtful unit.
-        let marked: Vec<bool> = doubtful
-            .iter()
-            .zip(&factors)
-            .map(|(&doubtful, factor)| doubtful || factor.is_some())
-            .collect();
-        let daps_auto = list(&images, &study.reported, &units, &marked);
-        let device_factor = factors.iter().copied().flatten().next();
-        report.device_factor_studies += usize::from(device_factor.is_some());
-        let entrance_only = daps_dgycm2.is_empty() && study.has_entrance_dose;
-        let proven_units: Vec<DapUnit> = [DapUnit::DGyCm2, DapUnit::GyM2]
-            .into_iter()
-            .filter(|&unit| proven.contains(&Some(unit)))
-            .collect();
-        report.unit_doubt_dgycm2 += usize::from(proven_units.contains(&DapUnit::GyM2));
-        report.unit_doubt_gym2 += usize::from(proven_units.contains(&DapUnit::DGyCm2));
-        report.report_disagrees += usize::from(disagrees);
-        report.entrance_only_studies += usize::from(entrance_only);
-        report.report_only_studies += usize::from(study.report_only);
-        report.from_reports_dgycm2.add(&daps_dgycm2);
-        report.from_reports_gym2.add(&daps_gym2);
-        let suspicious = |daps: &[Dap]| usize::from(daps.iter().any(|dap| dap.suspicious));
-        report.suspicious_as_dgycm2 += suspicious(&daps_dgycm2);
-        report.suspicious_as_gym2 += suspicious(&daps_gym2);
-        report.suspicious_auto += suspicious(&daps_auto);
-        report.from_reports_auto.add(&daps_auto);
-        // A line of the report is that of a picture if it agrees in either
-        // unit: the unit chosen must not change how many shots there were.
-        let unmatched = |daps: &[Dap]| daps.iter().filter(|dap| dap.from_report).count();
-        let report_only = unmatched(&daps_dgycm2)
-            .min(unmatched(&daps_gym2))
-            .min(unmatched(&daps_auto));
-        let unrelated = !device_agrees
-            && none_agrees(&uniform(DapUnit::DGyCm2), &study.reported)
-            && none_agrees(&uniform(DapUnit::GyM2), &study.reported);
-        let images_taken = images_taken(pictured, silent, report_only, unrelated);
-        let pairs = matching::pair(&in_auto, &study.reported, true);
-        let indistinct_doses = indistinct(&images, &pairs.stated);
-        records.push(StudyRecord {
-            date: domain::format_date(&date),
-            age,
-            exam_type: name.write(false),
-            sort_date: date,
-            daps_dgycm2,
-            daps_gym2,
-            daps_auto,
-            entrance_only,
-            report_only: study.report_only,
-            unread_report: study.unread_report,
-            proven_units,
-            auto_unit,
-            auto_basis,
-            size_guessed,
-            report_disagrees: disagrees,
-            no_dose,
-            nested_dose,
-            unreadable_dose,
-            shots,
-            images_taken,
-            contradictory,
-            mixed_names,
-            indistinct_doses,
-            report_conflict: pairs.contradict || says_more,
-            pictured_events,
-            reported_events,
-            unit_uncertain,
-            device_factor,
-        });
+        add_rows(judged, decided, &mut report, &mut records);
     }
     report.shared_shots = same_shots(&records.iter().collect::<Vec<_>>())
         .iter()
@@ -1418,7 +1384,7 @@ pub fn scan(
 /// What tells each of a study's shots from every other shot: the same one in
 /// two studies means it was saved, or reported, twice. A shot is known by what
 /// the device calls it, or by when it was taken together with its value.
-fn shots(images: &[Dose], reported: &[ReportDose]) -> Vec<String> {
+fn shots<'a>(images: impl Iterator<Item = &'a Dose>, reported: &[&ReportDose]) -> Vec<String> {
     let exact = |date: &str, time: &str| !date.is_empty() && to_the_second(time);
     let mut shots = Vec::new();
     for dose in images {
@@ -1538,6 +1504,286 @@ fn recorded_dose(header: &DicomHeader) -> Option<(String, f64, bool)> {
     }
 }
 
+/// Adds a study's rows to the sheet: one, or one for each name its exams have.
+fn add_rows(
+    judged: Judged,
+    decided: Decided,
+    report: &mut ScanReport,
+    records: &mut Vec<StudyRecord>,
+) {
+    let Judged {
+        mut study,
+        mut images,
+        radiographs,
+        silent,
+        proven,
+        set_aside: _,
+        says_more,
+        date,
+        age,
+        contradictory,
+        name,
+        mixed_names,
+    } = judged;
+    let Decided {
+        units,
+        doubtful,
+        unit: study_unit,
+        basis,
+        size_guessed,
+        device_agrees,
+        factors,
+    } = decided;
+    share_labels(&mut images, &mut study.undosed, &silent);
+    let in_auto = for_matching(images.iter().zip(units.iter().copied()));
+    let uniform = |unit| for_matching(images.iter().map(move |dose| (dose, unit)));
+    let disagrees = none_agrees(&in_auto, &study.reported);
+    let measured = images.iter().any(|dose| !dose.copy && dose.value > 0.0);
+    // A screenshot's value counts only if no radiograph has one and the report
+    // does not list the shots.
+    let unreadable = study.unreadable_dose
+        || study.unreadable_copy_dose
+            && !measured
+            && !study.reported.iter().any(|line| line.value > 0.0);
+    // A unit that the user forces is certain: it is their choice.
+    let forced = |unit| {
+        let units = vec![unit; images.len()];
+        list(&images, &study.reported, &units, &vec![false; images.len()])
+    };
+    let listed_dgycm2 = forced(DapUnit::DGyCm2);
+    let listed_gym2 = forced(DapUnit::GyM2);
+    // Such a value is highlighted like one in a doubtful unit.
+    let marked: Vec<bool> = doubtful
+        .iter()
+        .zip(&factors)
+        .map(|(&doubtful, factor)| doubtful || factor.is_some())
+        .collect();
+    let listed_auto = list(&images, &study.reported, &units, &marked);
+    let proven_units: Vec<DapUnit> = [DapUnit::DGyCm2, DapUnit::GyM2]
+        .into_iter()
+        .filter(|&unit| proven.contains(&Some(unit)))
+        .collect();
+    let pairs = matching::pair(&in_auto, &study.reported, true);
+    let indistinct_doses = indistinct(&images, &pairs.stated);
+    let unrelated = !device_agrees
+        && none_agrees(&uniform(DapUnit::DGyCm2), &study.reported)
+        && none_agrees(&uniform(DapUnit::GyM2), &study.reported);
+
+    // The pictures without a value, first taken first.
+    let mut quiet: Vec<&Undosed> = silent.iter().map(|&place| &study.undosed[place]).collect();
+    quiet.sort_by(|a, b| (&a.taken, &a.instance).cmp(&(&b.taken, &b.instance)));
+    let order: Vec<Member> = listed_auto.iter().map(|&(member, _)| member).collect();
+    let sorted = Sorted {
+        images: images
+            .iter()
+            .map(|dose| Picture {
+                label: &dose.label,
+                event: &dose.event,
+                taken: (&dose.taken.0, &dose.taken.1),
+            })
+            .collect(),
+        silent: quiet
+            .iter()
+            .map(|picture| Picture {
+                label: &picture.label,
+                event: &picture.event,
+                taken: (&picture.taken.0, &picture.taken.1),
+            })
+            .collect(),
+        lines: &study.reported,
+        line_of: &pairs.line_of,
+        instead: &pairs.instead,
+        pictured: &in_auto,
+        order: &order,
+        name: &name,
+        general: &study.general,
+    };
+    // A dose of several shots, and values that may be of the same shots twice,
+    // cannot be shared out between rows.
+    let of_several_shots = radiographs && images.iter().any(|dose| dose.copy && dose.value > 0.0);
+    let maybe_twice = unrelated
+        && measured
+        && (pairs.on_image.iter().zip(&study.reported))
+            .any(|(&on_image, line)| !on_image && line.value > 0.0);
+    // A line of the report is that of a picture if it agrees in either unit: the unit chosen must not change how many
+    // shots there were. Rows count their own lines, which works only if the chosen unit pairs as many as any.
+    let unmatched =
+        |listed: &[(Member, Dap)]| listed.iter().filter(|(_, dap)| dap.from_report).count();
+    let report_only_lines = unmatched(&listed_dgycm2)
+        .min(unmatched(&listed_gym2))
+        .min(unmatched(&listed_auto));
+    let uncounted = unmatched(&listed_auto) != report_only_lines;
+    let rows = if of_several_shots || maybe_twice || uncounted {
+        Rows::whole(&sorted)
+    } else {
+        rows::split(&sorted)
+    };
+
+    // What one file shows goes to its row; to every row if none of them has it.
+    let count = rows.names.len();
+    let mut entrance = vec![false; count];
+    let mut unread = vec![false; count];
+    for (dose, &row) in images.iter().zip(&rows.images) {
+        entrance[row] |= dose.entrance;
+        unread[row] |= dose.unreadable;
+    }
+    for (picture, &row) in quiet.iter().zip(&rows.silent) {
+        entrance[row] |= picture.entrance;
+        unread[row] |= picture.unreadable;
+    }
+    let shared_out = |in_study: bool, mut of_rows: Vec<bool>| {
+        if !in_study {
+            of_rows.fill(false);
+        } else if !of_rows.contains(&true) {
+            of_rows.fill(true);
+        }
+        of_rows
+    };
+    let entrance = shared_out(study.has_entrance_dose, entrance);
+    let unread = shared_out(unreadable, unread);
+    // Every picture's irradiation, also of those that are no shot of their own.
+    let mut row_of_event: HashMap<&str, usize> = HashMap::new();
+    let image_events = images.iter().zip(&rows.images);
+    let quiet_events = quiet.iter().zip(&rows.silent);
+    let line_events = study.reported.iter().zip(&rows.lines);
+    for (event, &row) in image_events
+        .map(|(dose, row)| (&dose.event, row))
+        .chain(quiet_events.map(|(picture, row)| (&picture.event, row)))
+        .chain(line_events.map(|(line, row)| (&line.event, row)))
+    {
+        row_of_event.entry(event).or_insert(row);
+    }
+    // One irradiation is on one row, or it would look as if it had been saved twice.
+    let mut reported_events = vec![BTreeSet::new(); count];
+    for event in study
+        .reported
+        .iter()
+        .map(|line| &line.event)
+        .filter(|event| !event.is_empty())
+    {
+        reported_events[row_of_event[event.as_str()]].insert(event.clone());
+    }
+    let mut pictured_events = vec![BTreeSet::new(); count];
+    for event in images
+        .iter()
+        .filter(|dose| !dose.copy)
+        .map(|dose| &dose.event)
+        .chain(study.undosed.iter().filter(|p| !p.copy).map(|p| &p.event))
+        .filter(|event| !event.is_empty())
+    {
+        let row = row_of_event.get(event.as_str()).copied().unwrap_or(0);
+        pictured_events[row].insert(event.clone());
+    }
+
+    let events = pictured_events.into_iter().zip(reported_events);
+    for (row, (name, (pictured_events, reported_events))) in
+        rows.names.iter().zip(events).enumerate()
+    {
+        let here: Vec<(usize, &Dose)> = images
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| rows.images[i] == row)
+            .collect();
+        let lines_here: Vec<&ReportDose> = study
+            .reported
+            .iter()
+            .zip(&rows.lines)
+            .filter(|&(_, &of)| of == row)
+            .map(|(line, _)| line)
+            .collect();
+        let values = |listed: &[(Member, Dap)]| -> Vec<Dap> {
+            listed
+                .iter()
+                .filter(|(member, _)| {
+                    row == match *member {
+                        Member::Image(i) => rows.images[i],
+                        Member::Line(r) => rows.lines[r],
+                    }
+                })
+                .map(|(_, dap)| dap.clone())
+                .collect()
+        };
+        let daps_dgycm2 = values(&listed_dgycm2);
+        let daps_gym2 = values(&listed_gym2);
+        let daps_auto = values(&listed_auto);
+        let first_valued = here.iter().find(|(_, dose)| dose.value != 0.0);
+        let auto_unit = first_valued.map_or(study_unit, |&(i, _)| units[i]);
+        let auto_basis = basis.filter(|_| first_valued.is_some());
+        let size_guessed = size_guessed && first_valued.is_some();
+        let unreadable_dose = unread[row];
+        let no_dose = !unreadable_dose
+            && here.iter().all(|(_, dose)| dose.value <= 0.0)
+            && lines_here.iter().all(|line| line.value <= 0.0);
+        let nested_dose = here.iter().any(|(_, dose)| dose.nested);
+        let unit_uncertain = here.iter().any(|&(i, _)| doubtful[i]);
+        let device_factor = here.iter().find_map(|&(i, _)| factors[i]);
+        let entrance_only = daps_dgycm2.is_empty() && entrance[row];
+        let without_value = rows.silent.iter().filter(|&&of| of == row).count();
+        let report_only = study.report_only || radiographs && here.is_empty() && without_value == 0;
+        let report_lines = if rows.whole {
+            report_only_lines
+        } else {
+            daps_auto.iter().filter(|dap| dap.from_report).count()
+        };
+        let pictured = here
+            .iter()
+            .filter(|(_, dose)| !(dose.copy && radiographs))
+            .count();
+        let images_taken = images_taken(pictured, without_value, report_lines, unrelated);
+
+        report.studies_without_type += usize::from(name.is_empty());
+        report.no_dose_studies += usize::from(no_dose);
+        report.nested_dose_studies += usize::from(nested_dose);
+        report.unreadable_dose_studies += usize::from(unreadable_dose);
+        report.contradictory_studies += usize::from(contradictory);
+        report.unit_uncertain_studies += usize::from(unit_uncertain);
+        report.size_guessed_studies += usize::from(size_guessed);
+        report.device_factor_studies += usize::from(device_factor.is_some());
+        report.unit_doubt_dgycm2 += usize::from(proven_units.contains(&DapUnit::GyM2));
+        report.unit_doubt_gym2 += usize::from(proven_units.contains(&DapUnit::DGyCm2));
+        report.report_disagrees += usize::from(disagrees);
+        report.entrance_only_studies += usize::from(entrance_only);
+        report.report_only_studies += usize::from(report_only);
+        report.from_reports_dgycm2.add(&daps_dgycm2);
+        report.from_reports_gym2.add(&daps_gym2);
+        let suspicious = |daps: &[Dap]| usize::from(daps.iter().any(|dap| dap.suspicious));
+        report.suspicious_as_dgycm2 += suspicious(&daps_dgycm2);
+        report.suspicious_as_gym2 += suspicious(&daps_gym2);
+        report.suspicious_auto += suspicious(&daps_auto);
+        report.from_reports_auto.add(&daps_auto);
+        records.push(StudyRecord {
+            date: domain::format_date(&date),
+            age,
+            exam_type: name.write(false),
+            sort_date: date.clone(),
+            daps_dgycm2,
+            daps_gym2,
+            daps_auto,
+            entrance_only,
+            report_only,
+            unread_report: study.unread_report,
+            proven_units: proven_units.clone(),
+            auto_unit,
+            auto_basis,
+            size_guessed,
+            report_disagrees: disagrees,
+            no_dose,
+            nested_dose,
+            unreadable_dose,
+            shots: shots(here.iter().map(|&(_, dose)| dose), &lines_here),
+            images_taken,
+            contradictory,
+            mixed_names: rows.whole && mixed_names,
+            indistinct_doses: indistinct_doses && !here.is_empty(),
+            report_conflict: pairs.contradict || says_more,
+            reported_events,
+            pictured_events,
+            unit_uncertain,
+            device_factor,
+        });
+    }
+}
+
 /// A study with what its own dose report says about its images' unit.
 struct Judged {
     study: Study,
@@ -1546,10 +1792,11 @@ struct Judged {
     set_aside: Vec<(Dose, Option<DapUnit>)>,
     /// One of them states more than the report's lines add up to.
     says_more: bool,
-    /// How many of those are pictures of a shot.
-    pictured: usize,
-    /// Shots known only from pictures without a value.
-    silent: usize,
+    /// Whether it has a radiograph.
+    radiographs: bool,
+    /// The shots known only from pictures without a value, each by the place of
+    /// one of them.
+    silent: Vec<usize>,
     /// For each image, the unit that the study's report proves for its device.
     proven: Vec<Option<DapUnit>>,
     date: String,
@@ -1827,6 +2074,8 @@ enum Key {
 
 /// One dose report, as far as its study needs it.
 struct ReportFile {
+    /// What the descriptions of the whole study state.
+    general: Stated,
     /// Content date and time and SOP Instance UID: the order in which the
     /// reports of a study were written.
     written: (String, String, String),
@@ -1872,6 +2121,7 @@ fn add_report(path: &Path, header: &DicomHeader, dose_report: DoseReport, found:
             taken: (written.0.clone(), written.1.clone(), 0, written.2.clone()),
         },
         written,
+        general: names::study_wide(&DESCRIPTION_TAGS.map(|tag| header.value(tag))),
         name: names::of_file(&texts),
         doses: dose_report.doses,
         unread: dose_report.unread,
@@ -1922,6 +2172,7 @@ fn attach_reports(
         let study = &mut found.studies[index];
         for file in files {
             study.take_name(file.name, Origin::Report, file.said.taken.clone());
+            study.general.add(&file.general);
             study.said.push(file.said);
             let added = dose_report::add_report(&mut study.reported, file.doses);
             if file.unread || !added {
@@ -2156,10 +2407,16 @@ fn add_file(path: &Path, header: &DicomHeader, found: &mut Found, report: &mut S
         taken: taken(header),
     });
     // A report's title is not the name of an exam, with a modality or without.
+    let mut label = Label::default();
     if !dose_report::is_structured_report(header) {
         let texts = DESCRIPTION_TAGS.map(|tag| header.value(tag));
         study.take_name(names::of_file(&texts), origin, taken(header));
+        study.general.add(&names::study_wide(&texts));
+        label = names::label(&texts, header.value(tags::VIEW_POSITION));
     }
+    let entrance = header
+        .first(&[tags::ENTRANCE_DOSE_INM_GY, tags::ENTRANCE_DOSE])
+        .is_some();
 
     // Only a time that says the second tells one shot from another.
     let (day, time) = acquisition(header);
@@ -2172,7 +2429,9 @@ fn add_file(path: &Path, header: &DicomHeader, found: &mut Found, report: &mut S
     let event = text(tags::IRRADIATION_EVENT_UID);
     // Text that is not a number has nothing to export, but must not go unsaid.
     let dose = recorded_dose(header);
-    if dose.as_ref().is_none_or(|(_, value, _)| *value <= 0.0) && unreadable_dose(header) {
+    let unreadable =
+        dose.as_ref().is_none_or(|(_, value, _)| *value <= 0.0) && unreadable_dose(header);
+    if unreadable {
         study.unreadable_dose |= !copy;
         study.unreadable_copy_dose |= copy;
     }
@@ -2189,16 +2448,22 @@ fn add_file(path: &Path, header: &DicomHeader, found: &mut Found, report: &mut S
             instance,
             copy,
             device: DEVICE_TAGS.map(|tag| text(tag).chars().take(MAX_DEVICE_TEXT).collect()),
+            label,
+            entrance,
+            unreadable,
         });
     } else {
+        let (date, time, number, instance) = taken(header);
         study.undosed.push(Undosed {
             event,
             acquired,
-            instance: text(tags::SOP_INSTANCE_UID),
+            instance,
             copy,
+            taken: (date, time, number),
+            label,
+            entrance,
+            unreadable,
         });
     }
-    study.has_entrance_dose |= header
-        .first(&[tags::ENTRANCE_DOSE_INM_GY, tags::ENTRANCE_DOSE])
-        .is_some();
+    study.has_entrance_dose |= entrance;
 }

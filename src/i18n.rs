@@ -94,7 +94,7 @@ const EXCEL_IT: ExcelText = ExcelText {
     note_not_medical: "Questo programma non è un dispositivo medico e non è approvato per diagnosi, trattamenti o decisioni cliniche. Prima di usare un valore, controllarlo sulla console dell'apparecchio.",
     note_unit_dgycm2: "Dose: il prodotto dose-area del tag DICOM (0018,115E) è stato letto in dGy·cm², come previsto dallo standard, e convertito in Gy·m² (× 0,00001). Se l'apparecchio scrive già in Gy·m², i valori di questo file sono 100 000 volte troppo bassi: esportare di nuovo scegliendo Gy·m².",
     note_unit_gym2: "Dose: il prodotto dose-area del tag DICOM (0018,115E) è stato letto come già espresso in Gy·m², senza conversione, per scelta di chi ha esportato. Lo standard DICOM prevede dGy·cm²: se l'apparecchio segue lo standard, i valori di questo file sono 100 000 volte troppo alti.",
-    note_values: "Per ogni studio è riportato un DAP per ogni immagine che ne contiene uno, nell'ordine in cui le immagini sono state acquisite. I valori non vengono sommati. La stessa esposizione salvata due volte compare una sola volta. Compaiono anche i valori presenti solo nel report di dose dell'apparecchio, senza immagine salvata. I totali per esame indicati nel report non sono riportati.",
+    note_values: "Ogni riga riporta un DAP per ogni immagine che ne contiene uno, nell'ordine in cui le immagini sono state acquisite. I valori non vengono sommati. La stessa esposizione salvata due volte compare una sola volta. Compaiono anche i valori presenti solo nel report di dose dell'apparecchio, senza immagine salvata. I totali per esame indicati nel report non sono riportati. Gli esami diversi di una stessa visita, per esempio due proiezioni, hanno una riga ciascuno; se i file non dicono quale valore sia di quale, restano su una sola riga.",
     note_images: "Numero di immagini (seconda tabella dei riepiloghi): si conta ogni scatto, sia quelli di cui è salvata l'immagine, con o senza DAP, sia quelli che risultano solo dal report di dose. La stessa immagine salvata due volte conta una sola volta.",
     note_entrance: "La dose di ingresso (Entrance Dose) non è un prodotto dose-area e non è riportata.",
 };
@@ -119,7 +119,7 @@ const EXCEL_EN: ExcelText = ExcelText {
     note_not_medical: "This program is not a medical device and is not approved for diagnosis, treatment or clinical decisions. Check a value on the device console before using it.",
     note_unit_dgycm2: "Dose: the dose-area product in DICOM tag (0018,115E) was read as dGy·cm², as the standard defines it, and converted to Gy·m² (× 0.00001). If your device already writes Gy·m², the values in this file are 100,000 times too low: export again with Gy·m² selected.",
     note_unit_gym2: "Dose: the dose-area product in DICOM tag (0018,115E) was read as already being in Gy·m², with no conversion, as chosen by whoever exported. The DICOM standard defines dGy·cm²: if your device follows it, the values in this file are 100,000 times too high.",
-    note_values: "Each study shows one DAP for every image that has one, in the order the images were taken. The values are not added up. One exposure stored twice is listed once. Values that only the device's dose report has, with no saved image, are listed too. The exam totals a report states are not.",
+    note_values: "Each row shows one DAP for every image that has one, in the order the images were taken. The values are not added up. One exposure stored twice is listed once. Values that only the device's dose report has, with no saved image, are listed too. The exam totals a report states are not. The different exams of one visit, such as two projections, have a row each; where the files do not tell which value is whose, they stay on one row.",
     note_images: "Number of images (second table of each summary): every shot is counted, those whose picture is saved, with or without a DAP value, and those only the dose report lists. One picture saved twice counts once.",
     note_entrance: "An entrance dose is not a dose-area product and is not reported.",
 };
@@ -136,11 +136,11 @@ impl ExcelLang {
     pub fn note_filtered(self, kept: usize, found: usize) -> String {
         match self.0 {
             Lang::It => format!(
-                "ESPORTAZIONE FILTRATA: questo file contiene solo {kept} dei {found} studi trovati."
+                "ESPORTAZIONE FILTRATA: questo file contiene solo {kept} dei {found} esami trovati."
             ),
-            Lang::En => format!(
-                "FILTERED EXPORT: this file holds only {kept} of the {found} studies found."
-            ),
+            Lang::En => {
+                format!("FILTERED EXPORT: this file holds only {kept} of the {found} exams found.")
+            }
         }
     }
 
@@ -195,16 +195,16 @@ impl ExcelLang {
     pub fn note_first_values(self, shown: usize, studies: usize) -> String {
         match (self.0, shown) {
             (Lang::It, 1) => format!(
-                "DOSI NON MOSTRATE: di ogni studio è riportato solo il primo valore DAP. Studi che ne hanno altri: {studies}."
+                "DOSI NON MOSTRATE: di ogni esame è riportato solo il primo valore DAP. Esami che ne hanno altri: {studies}."
             ),
             (Lang::It, _) => format!(
-                "DOSI NON MOSTRATE: di ogni studio sono riportati solo i primi {shown} valori DAP. Studi che ne hanno altri: {studies}."
+                "DOSI NON MOSTRATE: di ogni esame sono riportati solo i primi {shown} valori DAP. Esami che ne hanno altri: {studies}."
             ),
             (Lang::En, 1) => format!(
-                "DOSES LEFT OUT: only the first DAP value of each study is shown. Studies with more: {studies}."
+                "DOSES LEFT OUT: only the first DAP value of each exam is shown. Exams with more: {studies}."
             ),
             (Lang::En, _) => format!(
-                "DOSES LEFT OUT: only the first {shown} DAP values of each study are shown. Studies with more: {studies}."
+                "DOSES LEFT OUT: only the first {shown} DAP values of each exam are shown. Exams with more: {studies}."
             ),
         }
     }
@@ -608,8 +608,8 @@ impl ExcelLang {
 
     pub fn note_entrance_only(self, n: usize) -> String {
         match self.0 {
-            Lang::It => format!("Studi con la sola dose di ingresso, lasciati senza dose: {n}."),
-            Lang::En => format!("Studies with only an entrance dose, left without a dose: {n}."),
+            Lang::It => format!("Esami con la sola dose di ingresso, lasciati senza dose: {n}."),
+            Lang::En => format!("Exams with only an entrance dose, left without a dose: {n}."),
         }
     }
 
@@ -733,7 +733,7 @@ ui_strings! {
     range_hint:
         "Mesi o giorni, secondo «Conta e filtra per». Si aggiunge alla scelta degli anni.",
         "Months or days, following “Count and filter by”. Applies on top of the year choice.";
-    range_empty: "Nessuno studio nelle date scelte", "No studies in the chosen dates";
+    range_empty: "Nessun esame nelle date scelte", "No exams in the chosen dates";
     range_reversed: "La data iniziale è successiva a quella finale.", "The start date is after the end date.";
     group_by_label: "Conta e filtra per:", "Count and filter by:";
     group_day: "Giorno", "Day";
@@ -767,8 +767,8 @@ ui_strings! {
 
     about_title: "Informazioni e avvertenza", "About & Disclaimer";
     about_description:
-        "Estrae i metadati DICOM da una cartella OsiriX e produce un archivio Excel degli esami radiografici, una riga per studio.",
-        "Reads DICOM metadata from an OsiriX folder and builds an Excel archive of X-ray exams, one row per study.";
+        "Estrae i metadati DICOM da una cartella OsiriX e produce un archivio Excel degli esami radiografici, una riga per esame.",
+        "Reads DICOM metadata from an OsiriX folder and builds an Excel archive of X-ray exams, one row per exam.";
     about_based_on:
         "Edizione Rust di dicom_to_excel di Bigm. Licenza MIT © 2026 Bigm.",
         "Rust edition of dicom_to_excel by Bigm. MIT License © 2026 Bigm.";
@@ -814,14 +814,14 @@ ui_strings! {
         "Unità del DAP nei file DICOM: auto (predefinita, ricavata dai report di dose), dgycm2 o gym2",
         "Unit of the DAP in the DICOM files: auto (default, worked out from the dose reports), dgycm2 or gym2";
     cli_help_dap_values:
-        "Quanti valori DAP per studio, dal primo acquisito: un numero o all (tutti, predefinito)",
-        "How many DAP values per study, from the first taken: a number or all (default)";
+        "Quanti valori DAP per esame, dal primo acquisito: un numero o all (tutti, predefinito)",
+        "How many DAP values per exam, from the first taken: a number or all (default)";
     cli_help_from:
-        "Solo gli studi da questa data, compresa (AAAA-MM o AAAA-MM-GG)",
-        "Only studies from this date on, inclusive (YYYY-MM or YYYY-MM-DD)";
+        "Solo gli esami da questa data, compresa (AAAA-MM o AAAA-MM-GG)",
+        "Only exams from this date on, inclusive (YYYY-MM or YYYY-MM-DD)";
     cli_help_to:
-        "Solo gli studi fino a questa data, compresa (AAAA-MM o AAAA-MM-GG)",
-        "Only studies up to this date, inclusive (YYYY-MM or YYYY-MM-DD)";
+        "Solo gli esami fino a questa data, compresa (AAAA-MM o AAAA-MM-GG)",
+        "Only exams up to this date, inclusive (YYYY-MM or YYYY-MM-DD)";
     cli_help_group_by:
         "Riepilogo per month (mese, predefinito) o day (giorno, che aggiunge un foglio Excel)",
         "Summary by month (default) or day (which also adds a workbook sheet)";
@@ -842,8 +842,8 @@ ui_strings! {
         "Input non interattivo: esporto tutti gli anni (usa --year per filtrare).",
         "Non-interactive input: exporting every year (use --year to filter).";
     cli_no_studies_after_filter:
-        "Nessuno studio rimasto dopo i filtri per anno e data.",
-        "No studies left after the year and date filters.";
+        "Nessun esame rimasto dopo i filtri per anno e data.",
+        "No exams left after the year and date filters.";
     cli_folder_required:
         "Indica la cartella OsiriX (oppure usa --gui).",
         "Give the OsiriX folder (or use --gui).";
@@ -855,10 +855,10 @@ fn plural(n: usize, one: &'static str, many: &'static str) -> &'static str {
 }
 
 impl UiLang {
-    pub fn studies_count(self, n: usize) -> String {
+    pub fn exams_count(self, n: usize) -> String {
         let word = match self.0 {
-            Lang::It => plural(n, "studio", "studi"),
-            Lang::En => plural(n, "study", "studies"),
+            Lang::It => plural(n, "esame", "esami"),
+            Lang::En => plural(n, "exam", "exams"),
         };
         format!("{n} {word}")
     }
@@ -883,8 +883,8 @@ impl UiLang {
 
     pub fn selection_count(self, selected: usize, total: usize) -> String {
         match self.0 {
-            Lang::It => format!("{selected} studi selezionati su {total}"),
-            Lang::En => format!("{selected} of {total} studies selected"),
+            Lang::It => format!("{selected} esami selezionati su {total}"),
+            Lang::En => format!("{selected} of {total} exams selected"),
         }
     }
 
@@ -968,8 +968,8 @@ impl UiLang {
 
     pub fn exporting_studies(self, n: usize) -> String {
         match self.0 {
-            Lang::It => format!("Esportazione di {}…", self.studies_count(n)),
-            Lang::En => format!("Exporting {}…", self.studies_count(n)),
+            Lang::It => format!("Esportazione di {}…", self.exams_count(n)),
+            Lang::En => format!("Exporting {}…", self.exams_count(n)),
         }
     }
 
@@ -1112,10 +1112,10 @@ impl UiLang {
     pub fn warn_no_type(self, n: usize) -> String {
         match self.0 {
             Lang::It => format!(
-                "Studi senza descrizione: {n}. Archivio e riepiloghi li mostrano come tipo a sé."
+                "Esami senza descrizione: {n}. Archivio e riepiloghi li mostrano come tipo a sé."
             ),
             Lang::En => format!(
-                "Studies without a description: {n}. Archive and summaries show them as a type of their own."
+                "Exams without a description: {n}. Archive and summaries show them as a type of their own."
             ),
         }
     }
@@ -1157,16 +1157,16 @@ impl UiLang {
     pub fn warn_more_values(self, studies: usize, limit: u32) -> String {
         match (self.0, limit) {
             (Lang::It, 1) => {
-                format!("Studi con più di un valore DAP: {studies}. Viene esportato solo il primo.")
+                format!("Esami con più di un valore DAP: {studies}. Viene esportato solo il primo.")
             }
             (Lang::It, _) => format!(
-                "Studi con più di {limit} valori DAP: {studies}. Vengono esportati solo i primi {limit}."
+                "Esami con più di {limit} valori DAP: {studies}. Vengono esportati solo i primi {limit}."
             ),
             (Lang::En, 1) => format!(
-                "Studies with more than one DAP value: {studies}. Only the first is exported."
+                "Exams with more than one DAP value: {studies}. Only the first is exported."
             ),
             (Lang::En, _) => format!(
-                "Studies with more than {limit} DAP values: {studies}. Only the first {limit} are exported."
+                "Exams with more than {limit} DAP values: {studies}. Only the first {limit} are exported."
             ),
         }
     }
@@ -1337,10 +1337,10 @@ impl UiLang {
     pub fn warn_entrance_only(self, n: usize) -> String {
         match self.0 {
             Lang::It => format!(
-                "Studi con la sola dose di ingresso (Entrance Dose): {n}. Non è un prodotto dose-area, quindi la dose resta vuota."
+                "Esami con la sola dose di ingresso (Entrance Dose): {n}. Non è un prodotto dose-area, quindi la dose resta vuota."
             ),
             Lang::En => format!(
-                "Studies with only an entrance dose: {n}. It is not a dose-area product, so their dose is left empty."
+                "Exams with only an entrance dose: {n}. It is not a dose-area product, so their dose is left empty."
             ),
         }
     }
@@ -1349,26 +1349,26 @@ impl UiLang {
         let Some(unit) = choice.into().fixed() else {
             return match self.0 {
                 Lang::It => {
-                    format!("Studi con un DAP implausibile: {n}. Controllare sulla console.")
+                    format!("Esami con un DAP implausibile: {n}. Controllare sulla console.")
                 }
                 Lang::En => {
-                    format!("Studies with an implausible DAP: {n}. Check them on the console.")
+                    format!("Exams with an implausible DAP: {n}. Check them on the console.")
                 }
             };
         };
         let read_as = unit.symbol();
         match (self.0, unit) {
             (Lang::It, DapUnit::DGyCm2) => format!(
-                "Studi con un DAP implausibile se letto in {read_as}: {n}. Se l'apparecchio scrive già in Gy·m², scegliere quell'unità. Controllare sulla console."
+                "Esami con un DAP implausibile se letto in {read_as}: {n}. Se l'apparecchio scrive già in Gy·m², scegliere quell'unità. Controllare sulla console."
             ),
             (Lang::It, DapUnit::GyM2) => format!(
-                "Studi con un DAP implausibile se letto in {read_as}: {n}. Se l'apparecchio scrive in dGy·cm² (standard DICOM), scegliere quell'unità. Controllare sulla console."
+                "Esami con un DAP implausibile se letto in {read_as}: {n}. Se l'apparecchio scrive in dGy·cm² (standard DICOM), scegliere quell'unità. Controllare sulla console."
             ),
             (Lang::En, DapUnit::DGyCm2) => format!(
-                "Studies with a DAP that is implausible read as {read_as}: {n}. If your device already writes Gy·m², choose that unit. Check on the console."
+                "Exams with a DAP that is implausible read as {read_as}: {n}. If your device already writes Gy·m², choose that unit. Check on the console."
             ),
             (Lang::En, DapUnit::GyM2) => format!(
-                "Studies with a DAP that is implausible read as {read_as}: {n}. If your device writes dGy·cm² (the DICOM standard), choose that unit. Check on the console."
+                "Exams with a DAP that is implausible read as {read_as}: {n}. If your device writes dGy·cm² (the DICOM standard), choose that unit. Check on the console."
             ),
         }
     }
@@ -1448,8 +1448,8 @@ impl UiLang {
 
     pub fn cli_selected_types(self, n: usize, types: &str) -> String {
         match self.0 {
-            Lang::It => format!("{} dei tipi: {types}.", self.studies_count(n)),
-            Lang::En => format!("{} of type(s): {types}.", self.studies_count(n)),
+            Lang::It => format!("{} dei tipi: {types}.", self.exams_count(n)),
+            Lang::En => format!("{} of type(s): {types}.", self.exams_count(n)),
         }
     }
 
@@ -1469,24 +1469,24 @@ impl UiLang {
 
     pub fn cli_exporting_all(self, n: usize) -> String {
         match self.0 {
-            Lang::It => format!("Esporto tutti: {}.", self.studies_count(n)),
-            Lang::En => format!("Exporting all: {}.", self.studies_count(n)),
+            Lang::It => format!("Esporto tutti: {}.", self.exams_count(n)),
+            Lang::En => format!("Exporting all: {}.", self.exams_count(n)),
         }
     }
 
     pub fn cli_selected_years(self, n: usize, years: &str) -> String {
         match self.0 {
-            Lang::It => format!("{} per gli anni: {years}.", self.studies_count(n)),
-            Lang::En => format!("{} for year(s): {years}.", self.studies_count(n)),
+            Lang::It => format!("{} per gli anni: {years}.", self.exams_count(n)),
+            Lang::En => format!("{} for year(s): {years}.", self.exams_count(n)),
         }
     }
 
     pub fn undated_left_out(self, n: usize) -> String {
         match self.0 {
             Lang::It => {
-                format!("Studi senza una data utilizzabile, esclusi dall'intervallo: {n}")
+                format!("Esami senza una data utilizzabile, esclusi dall'intervallo: {n}")
             }
-            Lang::En => format!("Studies without a usable date, left out by the date range: {n}"),
+            Lang::En => format!("Exams without a usable date, left out by the date range: {n}"),
         }
     }
 
@@ -1500,15 +1500,15 @@ impl UiLang {
     /// `from` and `to` are dates, or "…" for an open end.
     pub fn cli_in_range(self, n: usize, from: &str, to: &str) -> String {
         match self.0 {
-            Lang::It => format!("{} nelle date: {from} – {to}.", self.studies_count(n)),
-            Lang::En => format!("{} dated: {from} – {to}.", self.studies_count(n)),
+            Lang::It => format!("{} nelle date: {from} – {to}.", self.exams_count(n)),
+            Lang::En => format!("{} dated: {from} – {to}.", self.exams_count(n)),
         }
     }
 
     pub fn cli_summary_title(self, n: usize) -> String {
         match self.0 {
-            Lang::It => format!("Riepilogo: {n} studi esportati"),
-            Lang::En => format!("Summary: {n} studies exported"),
+            Lang::It => format!("Riepilogo: {n} esami esportati"),
+            Lang::En => format!("Summary: {n} exams exported"),
         }
     }
 
