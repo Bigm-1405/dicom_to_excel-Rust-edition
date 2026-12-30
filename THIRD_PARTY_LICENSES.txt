@@ -8133,11 +8133,11 @@ SOFTWARE.
 --------------------------------------------------------------------------------
 MIT License (MIT)
 
-  zbus 5.19.1  https://crates.io/crates/zbus/5.19.1
-  zbus_macros 5.19.1  https://crates.io/crates/zbus_macros/5.19.1
+  zbus 5.19.2  https://crates.io/crates/zbus/5.19.2
+  zbus_macros 5.19.2  https://crates.io/crates/zbus_macros/5.19.2
   zbus_names 4.3.5  https://crates.io/crates/zbus_names/4.3.5
   zbus_xml 5.2.1  https://crates.io/crates/zbus_xml/5.2.1
-  zvariant 5.15.1  https://crates.io/crates/zvariant/5.15.1
+  zvariant 5.15.2  https://crates.io/crates/zvariant/5.15.2
   zvariant_derive 5.15.1  https://crates.io/crates/zvariant_derive/5.15.1
 --------------------------------------------------------------------------------
 
@@ -8574,7 +8574,7 @@ MIT License (MIT)
   x11-dl 2.21.0  https://crates.io/crates/x11-dl/2.21.0
   zbus-lockstep-macros 0.5.2  https://crates.io/crates/zbus-lockstep-macros/0.5.2
   zbus-lockstep 0.5.2  https://crates.io/crates/zbus-lockstep/0.5.2
-  zvariant_utils 4.2.0  https://crates.io/crates/zvariant_utils/4.2.0
+  zvariant_utils 4.2.1  https://crates.io/crates/zvariant_utils/4.2.1
 --------------------------------------------------------------------------------
 
 Permission is hereby granted, free of charge, to any
